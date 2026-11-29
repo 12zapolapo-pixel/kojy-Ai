@@ -62,7 +62,7 @@ export default function LoginPage() {
         {notice && <p className="or-note" role="status">{notice}</p>}
         {view === "login"
           ? <LoginForm
-              onSuccess={(token, user) => { setSession(token, user); navigate("/studio"); }}
+              onSuccess={(token, user, remember) => { setSession(token, user, remember); navigate("/studio"); }}
               onForgot={(email) => { setPendingEmail(email); setNotice(null); setView("reset"); }}
               onRegister={() => setView("register")} />
           : <RegisterForm onSuccess={(email, verified, message) => {
@@ -100,12 +100,14 @@ export default function LoginPage() {
 // ─── Login Form ───────────────────────────────────────────────────────────────
 
 function LoginForm({ onSuccess, onForgot, onRegister }: {
-  onSuccess: (token: string, user: any) => void; onForgot: (email: string) => void; onRegister: () => void;
+  onSuccess: (token: string, user: any, remember: boolean) => void; onForgot: (email: string) => void; onRegister: () => void;
 }) {
   const [email,    setEmail]    = useState("");
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
+  const [remember, setRemember] = useState(false);
   const pwId = useId();
+  const rememberId = useId();
 
   const mutation = useMutation({
     // Explicit return type: without it `data` resolves to `unknown` in onSuccess.
@@ -114,8 +116,8 @@ function LoginForm({ onSuccess, onForgot, onRegister }: {
       sessionId:  string;
       expiresAt:  string;
       user: { id: string; email: string; username: string; role: string; tier: string };
-    }> => trpcClient.auth.login.mutate({ email, password }),
-    onSuccess:  (data) => onSuccess(data.sessionId, data.user),
+    }> => trpcClient.auth.login.mutate({ email, password, remember }),
+    onSuccess:  (data) => onSuccess(data.sessionId, data.user, remember),
   });
 
   return (
@@ -135,6 +137,12 @@ function LoginForm({ onSuccess, onForgot, onRegister }: {
             aria-label={showPass ? "Hide password" : "Show password"}>{showPass ? "Hide" : "Show"}</button>
         </div>
       </div>
+
+      <label htmlFor={rememberId} className="au-remember" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, cursor: "pointer" }}>
+        <input id={rememberId} type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)}
+          style={{ width: 18, height: 18, accentColor: "var(--co, #3D5AFE)" }} />
+        Remember me on this device (30 days)
+      </label>
 
       {mutation.isError && <ErrorBox message={(mutation.error as any)?.message ?? "Sign in didn’t work. Check your email and password."} />}
 

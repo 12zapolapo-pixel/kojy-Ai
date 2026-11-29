@@ -56,13 +56,37 @@ interface AuthStore {
   error:           string | null;
 
   initialize:  () => Promise<void>;
-  setSession:  (token: string, user: AuthUser) => void;
+  setSession:  (token: string, user: AuthUser, remember?: boolean) => void;
   setUser:     (user: AuthUser) => void;
   logout:      () => Promise<void>;
   clearError:  () => void;
 }
 
 const SESSION_KEY = "kojyai_session_token";
+
+/**
+ * Where the token is kept: this tab only (sessionStorage, gone when the tab
+ * or app closes) or, with "Remember me", this device (localStorage, until
+ * the session expires or the owner signs out). Storage can be blocked
+ * (private mode), so every access is guarded.
+ */
+const stores = (): Storage[] => {
+  const out: Storage[] = [];
+  try { out.push(sessionStorage); } catch { /* blocked */ }
+  try { out.push(localStorage); } catch { /* blocked */ }
+  return out;
+};
+function readToken(): string | null {
+  for (const s of stores()) { try { const t = s.getItem(SESSION_KEY); if (t) return t; } catch { /* blocked */ } }
+  return null;
+}
+function forgetToken(): void {
+  for (const s of stores()) { try { s.removeItem(SESSION_KEY); } catch { /* blocked */ } }
+}
+function keepToken(token: string, remember: boolean): void {
+  forgetToken();
+  try { (remember ? localStorage : sessionStorage).setItem(SESSION_KEY, token); } catch { /* kept in memory only */ }
+}
 
 // ─── Typed tRPC-compatible fetcher ────────────────────────────────────────────
 // Uses the correct tRPC v11 GET query format and handles superjson-wrapped responses.
@@ -122,7 +146,7 @@ export const useAuthStore = create<AuthStore>()(
       set((s) => { s.isLoading = true; });
 
       try {
-        const storedToken = sessionStorage.getItem(SESSION_KEY);
+        const storedToken = readToken();
         const user = await trpcGet<AuthUser>("auth.me", storedToken);
 
         if (user) {
@@ -134,7 +158,7 @@ export const useAuthStore = create<AuthStore>()(
             s.error           = null;
           });
         } else {
-          sessionStorage.removeItem(SESSION_KEY);
+          forgetToken();
           set((s) => { s.user = null; s.token = null; s.isAuthenticated = false; s.isLoading = false; });
         }
       } catch {
@@ -146,8 +170,8 @@ export const useAuthStore = create<AuthStore>()(
       }
     },
 
-    setSession: (token, user) => {
-      sessionStorage.setItem(SESSION_KEY, token);
+    setSession: (token, user, remember = false) => {
+      keepToken(token, remember);
       set((s) => { s.token = token; s.user = user; s.isAuthenticated = true; s.error = null; });
     },
 
@@ -159,7 +183,7 @@ export const useAuthStore = create<AuthStore>()(
       } catch {
         // Clear local state regardless of network error
       } finally {
-        sessionStorage.removeItem(SESSION_KEY);
+        forgetToken();
         set((s) => { s.user = null; s.token = null; s.isAuthenticated = false; });
         window.location.href = "/login";
       }
