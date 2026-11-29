@@ -567,7 +567,11 @@ export class Supervisor {
     const host = hostRef(payload?.["host"]);
     const orgId = payload?.["orgId"];
     if (host && typeof orgId === "number") {
-      await this.hosts.purge(uuid, orgId, host).catch((err: unknown) => log.warn({ err, uuid }, "Couldn't clean up the bot on its bot host"));
+      // What KojyAI put there (code, data); plain relative paths only.
+      const files = Array.isArray(payload?.["files"])
+        ? (payload["files"] as unknown[]).filter((f): f is string => typeof f === "string" && !!f && !f.startsWith("/") && !f.split("/").includes("..")).slice(0, 2000)
+        : [];
+      await this.hosts.purge(uuid, orgId, host, files).catch((err: unknown) => log.warn({ err, uuid }, "Couldn't clean up the bot on its bot host"));
     }
     await this.kill(uuid);
     const venv = path.join(VENVS_DIR, uuid);

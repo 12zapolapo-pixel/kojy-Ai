@@ -41,6 +41,7 @@ export class Station {
   private recentBytes: { at: number; bytes: Uint8Array }[] = [];
   private recentIds: string[] = [];
   private running = false;
+  private stopped = false;
   private skipRequested = false;
   private lastListenerAt = 0;
   private readonly now: () => number;
@@ -84,6 +85,14 @@ export class Station {
     return n;
   }
 
+  /** The bot was deleted: hang up on every listener and stop playing. */
+  stop(): void {
+    this.stopped = true;
+    this.queue.length = 0;
+    for (const l of this.listeners) l.close();
+    this.listeners.clear();
+  }
+
   skip(): boolean {
     if (!this.playing) return false;
     this.skipRequested = true;
@@ -100,7 +109,7 @@ export class Station {
   }
 
   private idleTooLong(): boolean {
-    return this.listeners.size === 0 && this.now() - this.lastListenerAt > IDLE_STOP_MS;
+    return this.stopped || (this.listeners.size === 0 && this.now() - this.lastListenerAt > IDLE_STOP_MS);
   }
 
   private async nextTrack(): Promise<Track | null> {
