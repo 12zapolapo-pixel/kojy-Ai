@@ -58,6 +58,8 @@ import { PLAN_LIMITS } from "@kojyai/shared/constants";
 const log = createLogger("auth-module");
 
 const SESSION_EXPIRY_DAYS = 7;
+/** A session the owner asked to keep on this device ("Remember me"). */
+const REMEMBER_DAYS = 30;
 
 // SECURITY FIX (M-06): login used to return instantly when the email didn't
 // exist (no bcrypt) but spend ~350ms in a real bcrypt.compare when it did —
@@ -83,6 +85,8 @@ const RegisterInput = z.object({
 const LoginInput = z.object({
   email:    z.string().email(),
   password: z.string().min(1).max(128),
+  /** "Remember me on this device": the session lasts REMEMBER_DAYS instead of SESSION_EXPIRY_DAYS. */
+  remember: z.boolean().optional(),
 });
 
 const ChangePassInput = z.object({
@@ -380,7 +384,7 @@ export const authRouter = router({
 
       // Create session
       const sessionId = nanoid(128);
-      const expiresAt = new Date(Date.now() + SESSION_EXPIRY_DAYS * 24 * 3600 * 1000);
+      const expiresAt = new Date(Date.now() + (input.remember ? REMEMBER_DAYS : SESSION_EXPIRY_DAYS) * 24 * 3600 * 1000);
 
       await ctx.db.insert(schema.sessions).values({
         id:        sessionId,
