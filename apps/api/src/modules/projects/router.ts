@@ -26,8 +26,9 @@ import { encryptApiKey, signBotControlMessage } from "@kojyai/shared/crypto";
 import {
   ProjectFileError, MAX_UPLOAD_BYTES, ensureProjectDir, removeProjectDir, listFiles, readProjectFile,
   writeProjectFile, deleteProjectPath, extractZip, zipProject, detectEntrypoint, readLogs, cleanRelPath, removeSnapshots, listSnapshots, restoreSnapshot, BOT_TEMPLATES,
-  snapshotUnlessRecent, compareSnapshot,
+  snapshotUnlessRecent, compareSnapshot, isPersistentData,
 } from "@kojyai/shared/projects";
+import { stopRadio } from "../radio/routes.js";
 import { listDatabases, describeDatabase, readTable } from "./data.js";
 import { listThread, addToThread, agentProgress, noteOwnerEdit } from "./chat.js";
 import { hostError, loadHost } from "./hosts.js";
@@ -60,6 +61,18 @@ async function loadProject(ctx: Ctx, uuid: string) {
     .where(and(eq(botProjects.uuid, uuid), eq(botProjects.orgId, orgId))).limit(1);
   if (!project) throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
   return project as typeof botProjects.$inferSelect;
+}
+
+/** What KojyAI put on the bot's host: the files it uploaded, plus the bot's data/ and database files. */
+function hostFilesOf(project: { uuid: string; hostSync?: { files?: Record<string, string> } | null }): string[] {
+  const out = new Set(Object.keys(project.hostSync?.files ?? {}));
+  try {
+    for (const f of listFiles(project.uuid)) {
+      if (!isPersistentData(f.path)) continue;
+      out.add(f.path === "data" || f.path.startsWith("data/") ? "data" : f.path);
+    }
+  } catch { /* no local copy */ }
+  return [...out].filter((f) => f && !f.startsWith("/") && !f.split("/").includes("..")).slice(0, 2000);
 }
 
 async function control(uuid: string, action: string, payload?: Record<string, unknown>) {
@@ -216,8 +229,14 @@ export const projectsRouter = router({
     const project = await loadProject(ctx, input.id);
     // Stops the bot (here or on its bot host) and removes its Python environment on the runner.
     const where = placement(project);
-    await control(project.uuid, "purge", where ? { host: where, orgId: project.orgId } : undefined).catch(() => undefined);
+    // On a bot host: everything KojyAI put there goes too — the code it uploaded and the bot's
+    // data/ and database files (the server itself is the owner's and stays).
+    const hostFiles = where ? hostFilesOf(project) : [];
+    await control(project.uuid, "purge", where ? { host: where, orgId: project.orgId, files: hostFiles } : undefined).catch(() => undefined);
+    stopRadio(project.uuid);
     await ctx.db.delete(projectSecrets).where(eq(projectSecrets.projectId, project.id));
+    await ctx.db.delete(schema.botIncidents).where(eq(schema.botIncidents.projectId, project.id));
+    await ctx.db.delete(schema.botActivity).where(and(eq(schema.botActivity.source, "project"), eq(schema.botActivity.sourceId, project.id)));
     await ctx.db.delete(projectMessages).where(eq(projectMessages.projectId, project.id));
     await ctx.db.delete(schema.agentMemories).where(eq(schema.agentMemories.projectId, project.id));
     await ctx.db.delete(schema.agentWorkLog).where(eq(schema.agentWorkLog.thread, `project:${project.id}`));
