@@ -201,3 +201,11 @@ radioRoutes.post("/:uuid/clear", async (c) => {
   if (!uuid) return c.json({ error: "Not allowed." }, 403);
   return c.json({ removed: stations.get(uuid)?.clear() ?? 0 });
 });
+
+/** The bot was deleted: its station stops at once and forgets its settings. */
+export function stopRadio(uuid: string): void {
+  stations.get(uuid)?.stop();
+  stations.delete(uuid);
+  clientIds.delete(uuid);
+  lastRequest.delete(uuid);
+}

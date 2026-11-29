@@ -374,13 +374,20 @@ export class HostRunner {
     this.hooks.console(uuid, "system", `■ Moved off ${where}${copied ? `; copied ${copied} data file(s) back` : ""}.`);
   }
 
-  /** The project was deleted: stop the bot on its host and remove its settings there. */
-  async purge(uuid: string, orgId: number, from: HostRef): Promise<void> {
+  /**
+   * The project was deleted: stop the bot on its host and remove everything
+   * KojyAI put there — its settings, launcher, the code it uploaded and the
+   * bot's data (`files`). The server itself is the owner's and stays.
+   */
+  async purge(uuid: string, orgId: number, from: HostRef, files: string[] = []): Promise<void> {
     const current = this.sessions.get(uuid);
     if (current) this.close(current);
     const { client } = await this.clientFor(from.hostId, orgId);
     await client.power(from.server, "kill").catch(() => undefined);
-    await client.deleteFiles(from.server, [".kojy", START_FILE, LAUNCHER_FILE]).catch(() => undefined);
+    const all = [...new Set([".kojy", START_FILE, LAUNCHER_FILE, ...files])];
+    for (let i = 0; i < all.length; i += 100) {
+      await client.deleteFiles(from.server, all.slice(i, i + 100)).catch(() => undefined);
+    }
   }
 
   /**

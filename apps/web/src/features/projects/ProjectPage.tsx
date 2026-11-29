@@ -441,7 +441,7 @@ export function SettingsTab({ project }: { project: Project }) {
     },
   });
   const detect = trpc.projects.detectEntrypoint.useQuery({ id: project.id }, { enabled: false });
-  const remove = trpc.projects.delete.useMutation({ onSuccess: () => { void utils.projects.list.invalidate(); navigate("/projects"); } });
+  const remove = trpc.projects.delete.useMutation({ onSuccess: () => { void utils.projects.list.invalidate(); void utils.studio.bots.invalidate(); navigate("/projects"); } });
   const [downloading, setDownloading] = useState(false);
 
   const download = async () => {
@@ -509,12 +509,23 @@ export function SettingsTab({ project }: { project: Project }) {
         </section>
 
         <section className="space-y-2 border-t border-line pt-5">
-          <p className="text-xs text-ink-3">Delete this project: stops the bot and removes its code, data and secrets.</p>
+          <h2 className="text-sm font-medium text-red-700">Delete bot completely</h2>
+          <p className="text-xs text-ink-3">
+            Stops the bot and removes everything about it for good: its code, saved data and database files, secrets, chat with Kojy
+            and what Kojy learned, undo points, logs, saved tests, problem history, room statistics and its radio station.
+            On a bot host, the files KojyAI put on that server are removed too (the server itself stays yours).
+            This can't be undone — download a backup first if you might want it back.
+          </p>
           {remove.isError && <p className="text-xs text-red-700">{remove.error.message}</p>}
           <button className="px-3 py-1.5 border border-red-500/30 text-red-700 text-sm rounded-lg hover:bg-red-500/10 disabled:opacity-50"
             disabled={remove.isPending}
-            onClick={() => { if (window.prompt(`Type ${project.name} to delete it and all its data`) === project.name) remove.mutate({ id: project.id }); }}>
-            {remove.isPending ? "Deleting…" : "Delete project"}
+            onClick={() => {
+              const typed = window.prompt(`This deletes ${project.name} and all its data for good. Type its name to confirm:`);
+              if (typed === null) return;
+              if (typed.trim() === project.name) remove.mutate({ id: project.id });
+              else window.alert("The name didn't match, so nothing was deleted.");
+            }}>
+            {remove.isPending ? "Deleting…" : "Delete bot completely"}
           </button>
         </section>
       </div>

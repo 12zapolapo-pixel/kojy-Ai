@@ -345,4 +345,17 @@ describe("a bot on a bot host", () => {
     expect(project.status).toBe("stopped");
     await sup.shutdown();
   });
+
+  it("deleting the bot completely removes everything KojyAI put on the host: code, data, settings", async () => {
+    for (const f of ["bot.py", "requirements.txt", "data/players.json", "scores.db", ".kojy/env.json", "kojy_start.py", "kojy_launcher.py", "owner-notes.txt"]) {
+      fake.files.set(f, Buffer.from("x"));
+    }
+    const s = new Supervisor(db as never, testing);
+    await s.handle(UUID, "purge", { host: { hostId: 7, server: "abcd1234" }, orgId: 1, files: ["bot.py", "requirements.txt", "data", "scores.db", "../escape", "/etc/passwd"] });
+    expect(fake.calls).toContain("power kill");
+    // Only what KojyAI put there goes; a file of the owner's own on that server stays.
+    expect([...fake.files.keys()]).toEqual(["owner-notes.txt"]);
+    expect(fake.calls.some((c) => c.includes("../escape") || c.includes("/etc/passwd"))).toBe(false);
+    await s.shutdown();
+  });
 });

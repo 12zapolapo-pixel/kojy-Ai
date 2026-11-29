@@ -49,6 +49,12 @@ export const BOTCHECK = path.join(path.dirname(new URL(import.meta.url).pathname
 export const CODECHECK = path.join(path.dirname(new URL(import.meta.url).pathname), "codecheck.py");
 /** test_discord's fake Discord (discordtest.py). */
 export const DISCORDTEST = path.join(path.dirname(new URL(import.meta.url).pathname), "discordtest.py");
+/** profile_code and benchmark (perftools.py). */
+export const PERFTOOLS = path.join(path.dirname(new URL(import.meta.url).pathname), "perftools.py");
+/** run_unit_tests' built-in runner (testrunner.py). */
+export const TESTRUNNER = path.join(path.dirname(new URL(import.meta.url).pathname), "testrunner.py");
+/** Kojy's outline_file, find_symbol and inspect_package (codeintel.py). */
+export const CODEINTEL = path.join(path.dirname(new URL(import.meta.url).pathname), "codeintel.py");
 /** What a bot host runs (uploaded as kojy_start.py, see hoststart.py). */
 export const HOSTSTART = path.join(path.dirname(new URL(import.meta.url).pathname), "hoststart.py");
 const LOG_DIR     = path.join(PROJECTS_DIR, ".logs");
@@ -467,6 +473,11 @@ export class Supervisor {
     return this.procs.size + this.hosts.runningCount();
   }
 
+  /** The process id of a bot running on this server (undefined when it isn't, or runs on an outside host). */
+  pidOf(uuid: string): number | undefined {
+    return this.procs.get(uuid)?.child.pid;
+  }
+
   isRunning(uuid: string): boolean {
     return this.procs.has(uuid) || this.hosts.isRunning(uuid);
   }
@@ -556,7 +567,11 @@ export class Supervisor {
     const host = hostRef(payload?.["host"]);
     const orgId = payload?.["orgId"];
     if (host && typeof orgId === "number") {
-      await this.hosts.purge(uuid, orgId, host).catch((err: unknown) => log.warn({ err, uuid }, "Couldn't clean up the bot on its bot host"));
+      // What KojyAI put there (code, data); plain relative paths only.
+      const files = Array.isArray(payload?.["files"])
+        ? (payload["files"] as unknown[]).filter((f): f is string => typeof f === "string" && !!f && !f.startsWith("/") && !f.split("/").includes("..")).slice(0, 2000)
+        : [];
+      await this.hosts.purge(uuid, orgId, host, files).catch((err: unknown) => log.warn({ err, uuid }, "Couldn't clean up the bot on its bot host"));
     }
     await this.kill(uuid);
     const venv = path.join(VENVS_DIR, uuid);

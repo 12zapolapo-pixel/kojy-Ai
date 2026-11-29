@@ -128,3 +128,21 @@ describe("matching requests", () => {
     expect(strictMatches("Café Música", [t("Cafe Musica", "Ana")])).toHaveLength(1);
   });
 });
+
+describe("deleting a bot", () => {
+  it("its station hangs up on listeners and stops at once", async () => {
+    let closed = 0;
+    const station = new st.Station("gone", {
+      download: async () => new Uint8Array(0), nextFromMix: async () => null, log: () => undefined,
+      sleep: async () => { await new Promise((r) => setImmediate(r)); },
+    });
+    station.addListener({ send: () => true, close: () => { closed++; } });
+    station.request({ id: "s", title: "s", artist: "a", audio: "x", seconds: 1, requestedBy: null });
+    station.stop();
+    for (let i = 0; i < 50 && station.isRunning; i++) await new Promise((r) => setImmediate(r));
+    expect(closed).toBe(1);
+    expect(station.listenerCount).toBe(0);
+    expect(station.queue).toHaveLength(0);
+    expect(station.isRunning).toBe(false);
+  });
+});
