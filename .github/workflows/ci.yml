@@ -68,6 +68,12 @@ jobs:
           for i in $(seq 1 60); do curl -sf localhost:3001/health && exit 0; sleep 1; done
           cat api.log; exit 1
       - run: pnpm test:integration
+      # Tests that need a real Redis; in the plain test job they skip. Here a
+      # missing Redis fails them instead of skipping.
+      - name: Redis-backed security tests (rate limiter, account lockout)
+        run: pnpm vitest run tests/security/rate-limiter-lockout.test.ts tests/security/account-lockout.test.ts
+        env:
+          REQUIRE_REDIS_TESTS: "true"
       - if: failure()
         run: cat api.log
 

@@ -15,8 +15,8 @@
  *
  * SECURITY:
  * - Passwords hashed with bcrypt (12 rounds)
- * - Failed logins increment failedLoginCount
- * - Account locked after 5 failures for 15 minutes
+ * - Failed logins increment failedLoginCount (a statistic; it locks nothing)
+ * - 5 wrong passwords from one address slow down THAT address only (lockout.ts)
  * - All failures emit SecurityEvent (category: "auth")
  * - Session ID is cryptographically random (not derived from user data)
  * - SESSION MODEL (current, as implemented): the session ID is returned as a
@@ -37,8 +37,13 @@
  * - Per-IP rate limit: 10 attempts/min via RATE_LIMITS.AUTH_LOGIN, layered on
  *   top of (not a replacement for) per-account lockout (enforced directly in
  *   the `login` procedure below, not in shared middleware)
- * - Account lockout: 5 failures → locked 15min → exponential backoff
- * - Lockout also applies to OTP verification
+ * - Per account + address: 5 failures → that address waits 15min, doubling.
+ *   Other addresses (the owner's) are unaffected, so a stranger who knows
+ *   your email can't lock you out. Unknown emails are counted and answered
+ *   exactly the same way.
+ * - Codes have their own limit: 5 tries per code, then it's used up and a new
+ *   one is needed. Sign-in slowdowns never block a password reset, and a
+ *   reset clears them.
  */
 
 import { z }           from "zod";
@@ -52,8 +57,14 @@ import { createLogger } from "../../utils/logger.js";
 import { getRedis } from "../../utils/redis.js";
 import { checkRateLimit, RATE_LIMITS, lookupIpIntelligence } from "@kojyai/security";
 import { emitSecurityEvent } from "../../events/security.js";
-import { issueCode, deliverCode } from "./codes.js";
+import { issueCode, deliverCode, type CodePurpose } from "./codes.js";
+import {
+  signInWaitMs, recordSignInFailure, clearSignIn, clearAllSignIn, waitMessage, SIGN_IN,
+  codeAttempt, clearCodeAttempts, CODES_USED_UP, resetRequestAllowed,
+  MemoryLockStore, type LockStore,
+} from "./lockout.js";
 import { PLAN_LIMITS } from "@kojyai/shared/constants";
+import type { Database } from "@kojyai/db";
 
 const log = createLogger("auth-module");
 
@@ -99,6 +110,45 @@ const VerifyOtpInput = z.object({
   code:    z.string().length(6),
   purpose: z.enum(["verify_email", "password_reset", "mfa"]),   // strict enum — no free strings
 });
+
+// ─── Code helpers ─────────────────────────────────────────────────────────────
+
+/** Without Redis (a single-process install) the limits live in this process. */
+const memoryLocks = new MemoryLockStore();
+function lockStore(): LockStore { return getRedis() ?? memoryLocks; }
+
+/** Marks every outstanding code of this kind used: an older code must not stay live. */
+async function burnCodes(db: Database, userId: number, purpose: string): Promise<void> {
+  await db
+    .update(schema.otpCodes)
+    .set({ used: true })
+    .where(and(
+      eq(schema.otpCodes.userId, userId),
+      eq(schema.otpCodes.purpose, purpose),
+      eq(schema.otpCodes.used, false),
+    ));
+}
+
+/** Throws once this account's code tries are used up (see lockout.ts). */
+async function checkCodeTries(db: Database, ip: string, email: string, purpose: string, userId: number | undefined): Promise<void> {
+  const attempt = await codeAttempt(lockStore(), email, purpose);
+  if (attempt.allowed) return;
+  if (attempt.ranOut && userId !== undefined) {
+    await burnCodes(db, userId, purpose);
+    await emitSecurityEvent(db, {
+      orgId: null, severity: "medium", category: "auth", actorId: userId, ip,
+      payload: { reason: "codes_used_up", purpose },
+    });
+  }
+  throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: CODES_USED_UP });
+}
+
+/** A new code replaces the older ones and gets all its tries. */
+async function newCode(db: Database, userId: number, email: string, purpose: CodePurpose): Promise<string> {
+  await burnCodes(db, userId, purpose);
+  await clearCodeAttempts(lockStore(), email, purpose);
+  return issueCode(db, userId, purpose);
+}
 
 // ─── Router ───────────────────────────────────────────────────────────────────
 
@@ -224,7 +274,7 @@ export const authRouter = router({
         return { success: true, verified: true, message: "Owner account created — you can log in now." };
       }
 
-      const code = await issueCode(ctx.db, result.userId, "verify_email");
+      const code = await newCode(ctx.db, result.userId, email.toLowerCase(), "verify_email");
       await deliverCode("verify_email", email.toLowerCase(), code);
       return { success: true, verified: false, message: "Check your email for a 6-digit code to verify your account." };
     }),
@@ -246,7 +296,7 @@ export const authRouter = router({
         .from(schema.users).where(eq(schema.users.email, email)).limit(1);
       if (!user || user.status !== "pending_verification") return GENERIC_OK;
 
-      const code = await issueCode(ctx.db, user.id, "verify_email");
+      const code = await newCode(ctx.db, user.id, email, "verify_email");
       await deliverCode("verify_email", email, code);
       return GENERIC_OK;
     }),
@@ -272,10 +322,16 @@ export const authRouter = router({
         throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many login attempts. Please try again later." });
       }
 
+      // Checked before the lookup so known and unknown emails answer the same.
+      const locks = lockStore();
+      const normEmail = email.toLowerCase();
+      const waitMs = await signInWaitMs(locks, normEmail, ctx.ip);
+      if (waitMs > 0) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: waitMessage(waitMs) });
+
       const [user] = await ctx.db
         .select()
         .from(schema.users)
-        .where(eq(schema.users.email, email.toLowerCase()))
+        .where(eq(schema.users.email, normEmail))
         .limit(1);
 
       // Generic error message — don't leak whether email exists
@@ -288,38 +344,31 @@ export const authRouter = router({
         // M-06: burn the same bcrypt time a real account would, so response
         // latency can't be used to enumerate registered emails.
         await bcrypt.compare(password, DUMMY_BCRYPT_HASH);
+        // Counted like a real account, so the 6th try gets the same "wait" answer.
+        const miss = await recordSignInFailure(locks, normEmail, ctx.ip);
         await emitSecurityEvent(ctx.db, {
           orgId:    null, // no user identified — genuinely no org context available
-          severity: "low",
+          severity: miss.waitMs > 0 ? "medium" : "low",
           category: "auth",
           actorId:  null,
           ip:       ctx.ip,
-          payload:  { reason: "email_not_found", email },
+          payload:  { reason: "email_not_found", email, failCount: miss.fails },
         });
         throw INVALID_CREDS;
       }
 
-      // Check lockout
-      if (user.lockedUntil && user.lockedUntil > new Date()) {
-        const minutesLeft = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60_000);
-        throw new TRPCError({
-          code:    "TOO_MANY_REQUESTS",
-          message: `Account locked. Try again in ${minutesLeft} minutes.`,
-        });
-      }
+      // (The old account-wide lock, users.lockedUntil, is no longer checked:
+      // it let anyone who knew the email lock its owner out.)
 
       const validPassword = await bcrypt.compare(password, user.passwordHash);
 
       if (!validPassword) {
         const newFailCount = (user.failedLoginCount ?? 0) + 1;
-        const lockedUntil = newFailCount >= 5
-          ? new Date(Date.now() + 15 * 60_000 * Math.pow(2, newFailCount - 5))
-          : undefined;
-
         await ctx.db
           .update(schema.users)
-          .set({ failedLoginCount: newFailCount, ...(lockedUntil ? { lockedUntil } : {}) })
+          .set({ failedLoginCount: newFailCount })
           .where(eq(schema.users.id, user.id));
+        const miss = await recordSignInFailure(locks, normEmail, ctx.ip);
 
         const [failedLoginMember] = await ctx.db
           .select({ orgId: schema.orgMembers.orgId })
@@ -329,11 +378,17 @@ export const authRouter = router({
 
         await emitSecurityEvent(ctx.db, {
           orgId:    failedLoginMember?.orgId ?? null,
-          severity: newFailCount >= 5 ? "medium" : "low",
+          // Many misses from many addresses: someone is guessing. Flag it loudly
+          // (the owner can still sign in; only the guessing addresses wait).
+          severity: miss.accountFails >= SIGN_IN.alertAt ? "high" : miss.waitMs > 0 ? "medium" : "low",
           category: "auth",
           actorId:  user.id,
           ip:       ctx.ip,
-          payload:  { reason: "invalid_password", failCount: newFailCount },
+          payload:  {
+            reason: "invalid_password", failCount: newFailCount,
+            fromThisAddress: miss.fails, fromAllAddresses: miss.accountFails,
+            ...(miss.waitMs > 0 ? { addressWaitMinutes: Math.ceil(miss.waitMs / 60_000) } : {}),
+          },
         });
 
         throw INVALID_CREDS;
@@ -395,6 +450,7 @@ export const authRouter = router({
       });
 
       // Reset failed login count
+      await clearSignIn(locks, normEmail, ctx.ip);
       await ctx.db
         .update(schema.users)
         .set({
@@ -463,34 +519,25 @@ export const authRouter = router({
     .input(VerifyOtpInput)
     .mutation(async ({ input, ctx }) => {
       const { email, code, purpose } = input;
+      const normEmail = email.toLowerCase();
 
       const [user] = await ctx.db
-        // FIX-AUDIT: lockedUntil + failedLoginCount were missing from this select,
-        // so the lockout check below always read `undefined` and silently never
-        // triggered — OTP brute force was unprotected despite the comment saying
-        // otherwise. Both columns are required for the lockout logic to function.
-        .select({
-          id:               schema.users.id,
-          status:           schema.users.status,
-          lockedUntil:      schema.users.lockedUntil,
-          failedLoginCount: schema.users.failedLoginCount,
-        })
+        .select({ id: schema.users.id, status: schema.users.status })
         .from(schema.users)
-        .where(eq(schema.users.email, email.toLowerCase()))
+        .where(eq(schema.users.email, normEmail))
         .limit(1);
 
-      if (!user) throw new TRPCError({ code: "NOT_FOUND", message: "User not found." });
+      // ── Code guessing protection ──────────────────────────────────────────
+      // 5 tries per code (counted before checking, so parallel guesses can't
+      // slip past), then the outstanding codes are used up and a new one is
+      // needed. Unknown emails are counted and answered the same way. This is
+      // separate from sign-in: wrong passwords never block a code.
+      await checkCodeTries(ctx.db, ctx.ip, normEmail, purpose, user?.id);
 
-      // ── OTP brute-force protection ─────────────────────────────────────────
-      // Track failed OTP attempts per userId+purpose in the same lockout columns
-      // used by login. After 5 failures → lock for 15 minutes.
-      if (user.lockedUntil && user.lockedUntil > new Date()) {
-        const minutesLeft = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60_000);
-        throw new TRPCError({
-          code:    "TOO_MANY_REQUESTS",
-          message: `Account locked. Try again in ${minutesLeft} minutes.`,
-        });
-      }
+      // Same answer as a wrong code: "User not found" told strangers which
+      // emails have accounts.
+      const INVALID_CODE = new TRPCError({ code: "BAD_REQUEST", message: "Invalid or expired code." });
+      if (!user) throw INVALID_CODE;
 
       const [otp] = await ctx.db
         .select()
@@ -505,26 +552,9 @@ export const authRouter = router({
         )
         .limit(1);
 
-      if (!otp || otp.expiresAt < new Date()) {
-        // Increment OTP failure counter — same lockout logic as login
-        const newFailCount = (user.failedLoginCount ?? 0) + 1;
-        const lockedUntil  = newFailCount >= 5
-          ? new Date(Date.now() + 15 * 60_000 * Math.pow(2, newFailCount - 5))
-          : undefined;
+      if (!otp || otp.expiresAt < new Date()) throw INVALID_CODE;
 
-        await ctx.db
-          .update(schema.users)
-          .set({ failedLoginCount: newFailCount, ...(lockedUntil ? { lockedUntil } : {}) })
-          .where(eq(schema.users.id, user.id));
-
-        throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid or expired code." });
-      }
-
-      // Reset failure counter on success
-      await ctx.db
-        .update(schema.users)
-        .set({ failedLoginCount: 0, lockedUntil: null })
-        .where(eq(schema.users.id, user.id));
+      await clearCodeAttempts(lockStore(), normEmail, purpose);
 
       // Mark used + activate user
       await ctx.db
@@ -552,32 +582,24 @@ export const authRouter = router({
       // Always return the same response — don't leak whether email exists
       const GENERIC_OK = { success: true, message: "If that email is registered, a reset link has been sent." };
 
+      const normEmail = email.toLowerCase();
+
+      // Limited per address (3 an hour) and in total (6 an hour, 20 a day).
+      // This used to be 3 an hour per email from anywhere, so a stranger could
+      // use up the owner's resets. Counted before the lookup: unknown emails
+      // behave the same.
+      if (!(await resetRequestAllowed(lockStore(), normEmail, ctx.ip))) return GENERIC_OK;
+
       const [user] = await ctx.db
         .select({ id: schema.users.id, status: schema.users.status })
         .from(schema.users)
-        .where(eq(schema.users.email, email.toLowerCase()))
+        .where(eq(schema.users.email, normEmail))
         .limit(1);
 
       if (!user || user.status === "suspended") return GENERIC_OK;
 
-      // Rate limit: max 3 reset requests per hour per email
-      const oneHourAgo = new Date(Date.now() - 3_600_000);
-      const recentCountRows = await ctx.db
-        .select({ recentCount: sql<number>`COUNT(*)`.mapWith(Number) })
-        .from(schema.otpCodes)
-        .where(
-          and(
-            eq(schema.otpCodes.userId, user.id),
-            eq(schema.otpCodes.purpose, "password_reset"),
-            sql`${schema.otpCodes.createdAt} > ${oneHourAgo}`,
-          ),
-        );
-
-      const recentCount = recentCountRows[0]?.recentCount ?? 0;
-
-      if (Number(recentCount) >= 3) return GENERIC_OK;
-
-      const code = await issueCode(ctx.db, user.id, "password_reset");
+      // One live reset code at a time, with fresh tries.
+      const code = await newCode(ctx.db, user.id, normEmail, "password_reset");
       // The code travels in the reset link's query string; consuming it needs
       // the resetPassword mutation, so a mail scanner merely opening the link
       // can't burn it.
@@ -598,25 +620,22 @@ export const authRouter = router({
     .mutation(async ({ input, ctx }) => {
       const { email, code, newPassword } = input;
 
+      const normEmail = email.toLowerCase();
       const [user] = await ctx.db
-        .select({ id: schema.users.id, failedLoginCount: schema.users.failedLoginCount, lockedUntil: schema.users.lockedUntil })
+        .select({ id: schema.users.id })
         .from(schema.users)
-        .where(eq(schema.users.email, email.toLowerCase()))
+        .where(eq(schema.users.email, normEmail))
         .limit(1);
+
+      // Reset codes have their own limit; wrong passwords never block a reset
+      // (that let a stranger keep the owner out of both).
+      await checkCodeTries(ctx.db, ctx.ip, normEmail, "password_reset", user?.id);
 
       // SECURITY FIX: this was NOT_FOUND while a wrong code is BAD_REQUEST — the
       // differing error CODE told an attacker which emails are registered even
       // though the message text was identical. Same code and message for both.
-      if (!user) throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid or expired reset code." });
-
-      // Check lockout
-      if (user.lockedUntil && user.lockedUntil > new Date()) {
-        const minutesLeft = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60_000);
-        throw new TRPCError({
-          code:    "TOO_MANY_REQUESTS",
-          message: `Account locked. Try again in ${minutesLeft} minutes.`,
-        });
-      }
+      const INVALID_RESET = new TRPCError({ code: "BAD_REQUEST", message: "Invalid or expired reset code." });
+      if (!user) throw INVALID_RESET;
 
       // Verify OTP
       const [otp] = await ctx.db
@@ -632,19 +651,7 @@ export const authRouter = router({
         )
         .limit(1);
 
-      if (!otp || otp.expiresAt < new Date()) {
-        // Increment failure count
-        const newFail = (user.failedLoginCount ?? 0) + 1;
-        const lockedUntil = newFail >= 5
-          ? new Date(Date.now() + 15 * 60_000 * Math.pow(2, newFail - 5))
-          : undefined;
-        await ctx.db
-          .update(schema.users)
-          .set({ failedLoginCount: newFail, ...(lockedUntil ? { lockedUntil } : {}) })
-          .where(eq(schema.users.id, user.id));
-
-        throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid or expired reset code." });
-      }
+      if (!otp || otp.expiresAt < new Date()) throw INVALID_RESET;
 
       // SECURITY FIX: claim the code ATOMICALLY. This used to be a plain
       // "UPDATE ... SET used = true WHERE id = ?" after a separate SELECT, so two
@@ -657,9 +664,7 @@ export const authRouter = router({
         .where(and(eq(schema.otpCodes.id, otp.id), eq(schema.otpCodes.used, false)))
         .returning({ id: schema.otpCodes.id });
 
-      if (claimed.length !== 1) {
-        throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid or expired reset code." });
-      }
+      if (claimed.length !== 1) throw INVALID_RESET;
 
       // Hash and save new password
       const newHash = await bcrypt.hash(newPassword, 12);
@@ -668,16 +673,13 @@ export const authRouter = router({
         .set({ passwordHash: newHash, failedLoginCount: 0, lockedUntil: null })
         .where(eq(schema.users.id, user.id));
 
-      // Burn any OTHER outstanding reset codes (up to 3 can be live at once) —
-      // after a successful reset an older emailed code must not still work.
-      await ctx.db
-        .update(schema.otpCodes)
-        .set({ used: true })
-        .where(and(
-          eq(schema.otpCodes.userId, user.id),
-          eq(schema.otpCodes.purpose, "password_reset"),
-          eq(schema.otpCodes.used, false),
-        ));
+      // Burn any OTHER outstanding reset codes — after a successful reset an
+      // older emailed code must not still work.
+      await burnCodes(ctx.db, user.id, "password_reset");
+      // The owner just proved who they are: forget every sign-in slowdown
+      // and code try on the account.
+      await clearAllSignIn(lockStore(), normEmail);
+      await clearCodeAttempts(lockStore(), normEmail, "password_reset");
 
       // Invalidate ALL existing sessions — security best practice after reset
       await ctx.db

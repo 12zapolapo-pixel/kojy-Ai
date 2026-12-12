@@ -7,8 +7,8 @@
  *
  * COVERAGE:
  *   - Register → verify OTP → login
- *   - Login failure increments lockout counter
- *   - Account locks after 5 consecutive failures
+ *   - Login failure increments the failed-login counter
+ *   - 5 misses slow down that address only (the account stays open)
  *   - Session is invalidated after logout
  *   - Password change invalidates all other sessions
  */
@@ -158,7 +158,7 @@ describe("Auth — login flow", () => {
 });
 
 describe("Auth — lockout enforcement", () => {
-  skipIfNoInfra("locks account after 5 consecutive failures", async () => {
+  skipIfNoInfra("after 5 misses this address waits, but the account itself stays open", async () => {
     // Drive total failures to 5+ (already have 2 from previous test)
     for (let i = 0; i < 4; i++) {
       await callTrpc("auth.login", { email: TEST_EMAIL, password: "BadPass!" });
@@ -169,16 +169,15 @@ describe("Auth — lockout enforcement", () => {
       password: "BadPass!",
     });
 
-    expect(result.error).toBeDefined();
-    // Verify account is now locked in DB
+    expect(result.error?.code).toBe("TOO_MANY_REQUESTS");
+    expect(result.error?.message).toMatch(/Too many wrong passwords from this network\. Try again in \d+ minutes?/);
+    // The slowdown is per address (Redis), never an account-wide lock that a
+    // stranger could use to keep the owner out.
     const { rows } = await db.query(
       "SELECT status, locked_until FROM users WHERE email = $1",
       [TEST_EMAIL],
     );
-    // Either status=locked OR locked_until is set
-    const isLocked =
-      rows[0]?.status === "locked" || rows[0]?.locked_until != null;
-    expect(isLocked).toBe(true);
+    expect(rows[0]?.locked_until ?? null).toBeNull();
   });
 });
 

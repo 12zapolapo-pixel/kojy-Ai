@@ -1,6 +1,7 @@
 /**
  * V-07: rejected requests must not extend a sliding-window lockout.
- * Needs a Redis (RATE_LIMIT_TEST_REDIS_URL or REDIS_URL); skipped otherwise.
+ * Needs a Redis (RATE_LIMIT_TEST_REDIS_URL or REDIS_URL); skipped otherwise,
+ * except in CI's integration job, which has Redis and sets REQUIRE_REDIS_TESTS.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Redis } from "ioredis";
@@ -11,7 +12,10 @@ const test = URL ? it : it.skip;
 let redis: Redis;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-beforeAll(() => { if (URL) redis = new Redis(URL); });
+beforeAll(() => {
+  if (URL) redis = new Redis(URL);
+  else if (process.env.REQUIRE_REDIS_TESTS === "true") throw new Error("REQUIRE_REDIS_TESTS is set but no REDIS_URL was given");
+});
 afterAll(async () => { await redis?.quit(); });
 
 describe("sliding-window rate limiter (V-07)", () => {
