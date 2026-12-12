@@ -42,6 +42,9 @@ let terminal: typeof import("../../../apps/runner/src/terminal.js");
 
 beforeAll(async () => {
   mkdirSync(projectDir, { recursive: true });
+  // The static import above loaded the shared folders before PROJECTS_DIR was
+  // set; load everything again so the runner's modules see the test folder.
+  vi.resetModules();
   const schema = await import("../../../packages/db/src/schema.js");
   isProjects = (t) => t === schema.botProjects;
   git = await import("../../../apps/runner/src/git.js");

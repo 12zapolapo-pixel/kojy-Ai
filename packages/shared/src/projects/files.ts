@@ -16,8 +16,9 @@ import path from "node:path";
 import { unzip, unzipSync, zip, zipSync, strFromU8, type Unzipped } from "fflate";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { lineDiff, type FileDiff } from "./diff.js";
+import { PROJECTS_DIR } from "./folders.js";
 
-export const PROJECTS_DIR = path.resolve(process.env.PROJECTS_DIR ?? "./data/projects");
+export { PROJECTS_DIR };
 export const LOG_DIR = path.join(PROJECTS_DIR, ".logs");
 const SNAPSHOT_DIR = path.join(PROJECTS_DIR, ".snapshots");
 /** The code each bot last ran fine with (see saveKnownGood) — apart from Undo's snapshots. */

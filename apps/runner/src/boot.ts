@@ -18,6 +18,8 @@ import { verifyBotControlMessage } from "@kojyai/shared/crypto";
 import { createLogger } from "./logger.js";
 import { configureErrorReporting, flushErrors, installCrashReporting } from "@kojyai/shared/error-reporting";
 import { Supervisor, PROJECTS_DIR, VENVS_DIR } from "./supervisor.js";
+import { RunnerLock, describeRunner } from "./runnerLock.js";
+import { FOLDER_KEY, folderId, folderMismatch, type FolderAnnouncement } from "@kojyai/shared/projects";
 import { initSandbox, sandboxReport } from "./sandbox.js";
 import { Agent } from "./agent/agent.js";
 import { setUsageSink } from "./agent/groq.js";
@@ -29,6 +31,20 @@ const log = createLogger("runner-boot");
 // Errors to Sentry when SENTRY_DSN is set (see @kojyai/shared/error-reporting).
 if (configureErrorReporting({ service: "kojyai-runner" })) installCrashReporting();
 const CONTROL_PREFIX = "project_control:";
+
+/**
+ * Is this runner's PROJECTS_DIR the folder the website announced? At boot,
+ * with nothing announced yet, the folder gets its id (the API then finds and
+ * announces the same one when it shares the folder).
+ */
+async function checkFolder(redis: Redis, boot: boolean): Promise<{ problem: string | null }> {
+  const raw = await redis.get(FOLDER_KEY);
+  let api: FolderAnnouncement | null = null;
+  try { api = raw ? JSON.parse(raw) as FolderAnnouncement : null; } catch { api = null; }
+  const id = folderId(PROJECTS_DIR, boot && !api);
+  if (!api && boot) log.warn(`The website hasn't announced its bot folder yet; using ${PROJECTS_DIR}.`);
+  return { problem: folderMismatch({ path: PROJECTS_DIR, id }, api) };
+}
 
 async function main(): Promise<void> {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set");
@@ -43,10 +59,6 @@ async function main(): Promise<void> {
   // can start first without failing on a missing table.
   if (process.env.DB_AUTO_MIGRATE !== "false") await runMigrations(db);
 
-  const supervisor = new Supervisor(db);
-  // V-01: per-project users for Python code; closes the shared folders to other users.
-  initSandbox([PROJECTS_DIR, VENVS_DIR]);
-
   const url = process.env.REDIS_URL ?? "redis://localhost:6379";
   const redisOptions = {
     ...resolveRedisTls(url, (f, m) => log.warn(f, m)).options,
@@ -56,6 +68,44 @@ async function main(): Promise<void> {
   const sub = new Redis(url, redisOptions);
   const redis = new Redis(url, redisOptions); // a subscribed connection can't run commands
   for (const c of [sub, redis]) c.on("error", (e: Error) => log.warn(`Redis error: ${e.message}`));
+
+  // The same bot folder as the website, or nothing would run the right code.
+  // Checked first, so a runner pointed at the wrong folder says so at once.
+  const ready0 = (c: Redis) => (c.status === "ready" ? Promise.resolve() : new Promise<void>((res) => c.once("ready", () => res())));
+  await ready0(redis);
+  const early = await checkFolder(redis, true);
+  if (early.problem) throw new Error(early.problem);
+
+  // One runner at a time: wait here until no other runner works. Nothing
+  // below (bots, Kojy, shells, timers) starts before this runner has the lock.
+  const lock = new RunnerLock(redis);
+  let closing = false;
+  const standby = setInterval(() => void redis.set(`runner:standby:${lock.me.id}`, JSON.stringify(lock.me), "EX", 30).catch(() => undefined), 10_000);
+  standby.unref();
+  // Stopped while waiting: nothing has started yet, so just leave.
+  const leaveWhileWaiting = () => { closing = true; void redis.del(`runner:standby:${lock.me.id}`).finally(() => process.exit(0)); };
+  process.once("SIGTERM", leaveWhileWaiting);
+  process.once("SIGINT", leaveWhileWaiting);
+  const got = await lock.acquire((holder) => log.warn(
+    `Another runner is active (${holder ? describeRunner(holder) : "unknown"}). This one (${describeRunner(lock.me)}) waits and takes over if it stops.`,
+  ), () => closing);
+  clearInterval(standby);
+  process.off("SIGTERM", leaveWhileWaiting);
+  process.off("SIGINT", leaveWhileWaiting);
+  await redis.del(`runner:standby:${lock.me.id}`).catch(() => undefined);
+  if (!got) return;
+  log.info(`This is the active runner: ${describeRunner(lock.me)}`);
+
+  // Checked again: the website may have moved while this runner waited.
+  const folder = await checkFolder(redis, false);
+  if (folder.problem) {
+    await lock.release();
+    throw new Error(folder.problem);
+  }
+
+  const supervisor = new Supervisor(db);
+  // V-01: per-project users for Python code; closes the shared folders to other users.
+  initSandbox([PROJECTS_DIR, VENVS_DIR]);
 
   setUsageSink(redis); // per-model AI usage for the chat's "AI models" circle
   const agent = new Agent(db, supervisor, redis);
@@ -104,8 +154,12 @@ async function main(): Promise<void> {
 
   // Heartbeat + host stats for the Infrastructure page (the runner sees the
   // bots' volume, so it reports disk space too). Expires if the runner dies.
-  const projectsDir = process.env.PROJECTS_DIR ?? "/app/projects";
+  const projectsDir = PROJECTS_DIR;
+  let folderProblem: string | null = null;
   const beat = async () => {
+    // The website may have been moved to another folder since this runner started.
+    folderProblem = (await checkFolder(redis, false).catch(() => ({ problem: folderProblem }))).problem;
+    if (folderProblem) log.error(folderProblem);
     let disk: { totalGb: number; freeGb: number } | null = null;
     try {
       const st = await statfs(projectsDir);
@@ -116,23 +170,30 @@ async function main(): Promise<void> {
       load: os.loadavg().map((n) => +n.toFixed(2)), cpus: os.cpus().length,
       memTotalMb: Math.round(os.totalmem() / 1048576), memFreeMb: Math.round(os.freemem() / 1048576),
       uptimeS: Math.round(process.uptime()), hostUptimeS: Math.round(os.uptime()), disk, sandbox: sandboxReport(),
+      runner: lock.me, projectsDir: PROJECTS_DIR, folderProblem,
     }), "EX", 60).catch(() => undefined);
   };
   void beat();
   setInterval(() => void beat(), 15_000).unref();
 
-  let closing = false;
-  const shutdown = async (signal: string) => {
+  const shutdown = async (signal: string, code = 0) => {
     if (closing) return;
     closing = true;
     log.info(`${signal} — stopping bots`);
     terminals.closeAll();
     await supervisor.shutdown();
+    await lock.release();
     await Promise.allSettled([sub.quit(), redis.quit(), pool.end()]);
-    process.exit(0);
+    process.exit(code);
   };
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
   process.on("SIGINT",  () => void shutdown("SIGINT"));
+  // Another runner has the lock now (this one was frozen or cut off for longer
+  // than the lock lasts): stop at once, so two never run the same bots.
+  lock.keepAlive((holder) => {
+    log.fatal(`Another runner took over (${holder ? describeRunner(holder) : "unknown"}) — stopping this one.`);
+    void shutdown("lost the runner lock", 1);
+  });
 }
 
 main().catch((err) => {

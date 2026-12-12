@@ -42,7 +42,8 @@ import { resolveClientIp, getTrustedProxies } from "./utils/clientIp.js";
 // NOTE: initJobQueues lives in apps/worker — the API process only enqueues jobs,
 // it never initialises queue workers. Removing the dead import prevents a boot crash.
 import { connectDB } from "./db/client.js";
-import { connectRedis } from "./utils/redis.js";
+import { connectRedis, getRedis } from "./utils/redis.js";
+import { FOLDER_KEY, PROJECTS_DIR, folderId, type FolderAnnouncement } from "@kojyai/shared/projects";
 import { handleStripeWebhook } from "./modules/billing/webhook.js";
 import { radioRoutes } from "./modules/radio/routes.js";
 
@@ -293,6 +294,17 @@ async function main() {
     log.info("Redis connected");
   } catch (err) {
     log.warn({ err }, "Redis unavailable — WS fan-out disabled, rate limiting degraded");
+  }
+
+  // Announce the bot folder, so a runner pointed at another folder refuses
+  // to start instead of running old or missing code (see folders.ts).
+  try {
+    const id = folderId(PROJECTS_DIR, true);
+    const announcement: FolderAnnouncement = { id: id!, path: PROJECTS_DIR, at: Date.now() };
+    await getRedis()?.set(FOLDER_KEY, JSON.stringify(announcement));
+    log.info({ projectsDir: PROJECTS_DIR }, "Bot files folder");
+  } catch (err) {
+    log.warn({ err, projectsDir: PROJECTS_DIR }, "Could not announce the bot files folder");
   }
 
   // HTTP + WS Server

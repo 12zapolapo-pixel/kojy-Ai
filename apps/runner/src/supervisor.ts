@@ -36,12 +36,12 @@ import { IncidentLedger, ROOM_TROUBLE, classifyExit, parseReport, reportToTail, 
 import { askHighrise, highriseMessage, ownersRefusal, refusalAdvice, refusalKind, type HighriseAnswer } from "./roomDoctor.js";
 import { PresenceTracker, SILENT_MS, parsePresence, type PresenceEvent } from "./presence.js";
 import { lastException } from "./agent/autoFix.js";
-import { isStartCommand, restoreKnownGood, saveKnownGood, startCommand } from "@kojyai/shared/projects";
+import { isStartCommand, restoreKnownGood, saveKnownGood, startCommand, PROJECTS_DIR, VENVS_DIR } from "@kojyai/shared/projects";
 
 const log = createLogger("supervisor");
 
-export const PROJECTS_DIR = process.env.PROJECTS_DIR ?? "/app/projects";
-export const VENVS_DIR = process.env.VENVS_DIR ?? "/app/venvs";
+// One default with the API and the worker (see @kojyai/shared/projects folders.ts).
+export { PROJECTS_DIR, VENVS_DIR };
 const PYTHON_BIN  = process.env.PYTHON_BIN ?? "python3";
 export const LAUNCHER = path.join(path.dirname(new URL(import.meta.url).pathname), "launcher.py");
 /** check_code's loader check (see botcheck.py). */

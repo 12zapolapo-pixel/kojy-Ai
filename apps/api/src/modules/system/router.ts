@@ -50,6 +50,11 @@ export const systemRouter = router({
       ctx.db.select({ status: schema.bots.status, n: count() }).from(schema.bots).groupBy(schema.bots.status),
       ctx.db.select({ status: schema.botProjects.status, n: count() }).from(schema.botProjects).groupBy(schema.botProjects.status),
     ]);
+    // Runners waiting to take over if the active one stops (step 9: one runner at a time).
+    const standbyKeys = redis ? await redis.keys("runner:standby:*").catch(() => [] as string[]) : [];
+    const standby = standbyKeys.length && redis ? ((await redis.mget(...standbyKeys).catch(() => [])) as (string | null)[])
+      .map((v) => { try { return v ? JSON.parse(v) as { id: string; host: string; pid: number; startedAt: number } : null; } catch { return null; } })
+      .filter((v): v is { id: string; host: string; pid: number; startedAt: number } => !!v) : [];
     const parse = (v: string | null | undefined) => { try { return v ? JSON.parse(v) as Heartbeat : null; } catch { return null; } };
     const [worker, runner, backup] = (beats as (string | null)[]).map(parse);
     const fresh = (h: Heartbeat | null | undefined) => !!h && Date.now() - h.ts < 45_000;
@@ -61,7 +66,7 @@ export const systemRouter = router({
       database: { ok: dbCheck.ok, latencyMs: dbCheck.ms, sizeMb: dbCheck.value ?? null, error: dbCheck.error ?? null },
       redis: { ok: redisCheck.ok, latencyMs: redisCheck.ms, usedMb: redisCheck.value ?? null, error: redisCheck.error ?? null },
       worker: { ok: fresh(worker), heartbeat: worker },
-      runner: { ok: fresh(runner), heartbeat: runner },
+      runner: { ok: fresh(runner), heartbeat: runner, standby },
       backup,
       queues,
       bots: { js: tally(jsBots), python: tally(pyBots) },

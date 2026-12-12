@@ -19,6 +19,8 @@ const ago = (ts: number) => {
 };
 const dur = (s: number) => (s < 3600 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`);
 
+interface RunnerId { id: string; host: string; pid: number; startedAt: number }
+
 function Service({ name, ok, detail, hint }: { name: string; ok: boolean; detail: string; hint?: string | undefined }) {
   return (
     <div className={clsx("rounded-xl border p-4", ok ? "border-line bg-ink/[0.03]" : "border-red-500/30 bg-red-500/5")}>
@@ -54,7 +56,9 @@ export default function InfraPage() {
   if (isError || !data) return <p className="p-6 text-sm text-red-700">{error?.message ?? "Couldn't load status"}</p>;
 
   const runner = data.runner.heartbeat as null | { bots: number; rssMb: number; load: number[]; cpus: number; memTotalMb: number; memFreeMb: number; hostUptimeS: number; uptimeS: number; disk: { totalGb: number; freeGb: number } | null;
-    sandbox?: { enabled: boolean; mode: string; reason: string; commandsAllowed: boolean } };
+    sandbox?: { enabled: boolean; mode: string; reason: string; commandsAllowed: boolean };
+    runner?: RunnerId; projectsDir?: string; folderProblem?: string | null };
+  const standby = ((data.runner as { standby?: RunnerId[] }).standby ?? []);
   const worker = data.worker.heartbeat as null | { rssMb: number; uptimeS: number };
   const backup = data.backup as null | { ok: boolean; file?: string; size?: number; at: number; entries?: number; error?: string; drill?: Record<string, number> | null; drillAt?: number | null };
   const py = data.bots.python as Record<string, number>;
@@ -80,11 +84,19 @@ export default function InfraPage() {
             </p>
           </div>
         )}
+        {runner?.folderProblem && (
+          <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+            <p className="font-semibold">The runner and the website use different folders for bot files.</p>
+            <p className="mt-1">{runner.folderProblem}</p>
+          </div>
+        )}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <Service name="API" ok detail={`Up ${dur(data.api.uptimeS)} · ${data.api.rssMb} MB · Node ${data.api.node}`} />
           <Service name="Database (Postgres)" ok={data.database.ok} detail={data.database.ok ? `${data.database.latencyMs} ms · ${data.database.sizeMb} MB` : data.database.error ?? ""} hint="docker compose logs postgres" />
           <Service name="Redis" ok={data.redis.ok} detail={data.redis.ok ? `${data.redis.latencyMs} ms · ${data.redis.usedMb} MB used` : data.redis.error ?? ""} hint="docker compose logs redis" />
-          <Service name="Python bot runner" ok={data.runner.ok} detail={runner ? `${runner.bots} bots running · ${runner.rssMb} MB · up ${dur(runner.uptimeS)}` : "No heartbeat"} hint="Python bots are not running: docker compose logs runner" />
+          <Service name="Python bot runner" ok={data.runner.ok && !runner?.folderProblem}
+            detail={runner ? `${runner.bots} bots running · ${runner.rssMb} MB · up ${dur(runner.uptimeS)}${runner.runner ? ` · active: ${runner.runner.id} on ${runner.runner.host}` : ""}${standby.length ? ` · ${standby.length} waiting to take over (${standby.map((r) => `${r.id} on ${r.host}`).join(", ")})` : ""}` : standby.length ? `No active runner yet; ${standby.length} waiting` : "No heartbeat"}
+            hint="Python bots are not running: docker compose logs runner" />
           <Service name="Background worker" ok={data.worker.ok} detail={worker ? `${worker.rssMb} MB · up ${dur(worker.uptimeS)}` : "No heartbeat"} hint="Backups, emails and JS bot start/stop need it: docker compose logs worker" />
           <Service name="Live updates (WebSocket)" ok={ws.connected} detail={ws.connected ? `${ws.latency ?? "?"} ms` : "Not connected from this browser"} />
         </div>

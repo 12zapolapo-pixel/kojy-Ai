@@ -70,8 +70,8 @@ jobs:
       - run: pnpm test:integration
       # Tests that need a real Redis; in the plain test job they skip. Here a
       # missing Redis fails them instead of skipping.
-      - name: Redis-backed security tests (rate limiter, account lockout)
-        run: pnpm vitest run tests/security/rate-limiter-lockout.test.ts tests/security/account-lockout.test.ts
+      - name: Redis-backed tests (rate limiter, account lockout, one runner)
+        run: pnpm vitest run tests/security/rate-limiter-lockout.test.ts tests/security/account-lockout.test.ts tests/unit/projects/one-runner.test.ts
         env:
           REQUIRE_REDIS_TESTS: "true"
       - if: failure()
