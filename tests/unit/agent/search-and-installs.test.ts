@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { webSearch, searchSourceNames } from "../../../apps/runner/src/agent/webSearch.js";
-import { checkPackageSite, explainPipFailure, proxyAddress } from "../../../apps/runner/src/pipErrors.js";
+import { checkPackageSite, explainPipFailure, highrisePythonProblem, proxyAddress } from "../../../apps/runner/src/pipErrors.js";
 import type { FetchedPage } from "../../../apps/runner/src/agent/webFetch.js";
 
 type Call = { url: string; method?: string | undefined; headers?: Record<string, string> | undefined; body?: string | undefined };
@@ -172,8 +172,41 @@ ${NOT_FOUND}`;
       .toBe("Installing packages failed: numpy needs Python >=3.12, and this server has Python 3.11.2. Pin an older version of numpy in requirements.txt.");
     expect(explainPipFailure("INFO: pip is looking at multiple versions\nERROR: Ignored the following versions that require a different python version: 2.0 Requires-Python >=3.12\nERROR: No matching distribution found for foo>=2", {})!.kind).toBe("not-found");
     expect(explainPipFailure("error: subprocess-exited-with-error\n  Building wheel for pendulum (pyproject.toml) did not run successfully.\nFailed to build pendulum\nERROR: Could not build wheels for pendulum", {})!)
-      .toMatchObject({ kind: "build", message: expect.stringContaining("pendulum couldn't be built on this server") });
+      .toMatchObject({ kind: "build", message: expect.stringContaining("pendulum couldn't be built on this server's Python") });
     expect(explainPipFailure("Successfully installed six-1.17.0", {})).toBeNull();
+  });
+
+  it("a package pulled in by another one: names both, and doesn't say to pin it (real pip output, Python 3.13)", () => {
+    // Trimmed from `pip install highrise-bot-sdk` on Python 3.13 (2026-12-12).
+    const out = `Collecting highrise-bot-sdk==25.1.0 (from -r /srv/projects/b1/requirements.txt (line 1))
+Collecting pendulum<3.0.0,>=2.1.2 (from highrise-bot-sdk==25.1.0->-r /srv/projects/b1/requirements.txt (line 1))
+  Using cached pendulum-2.1.2.tar.gz (81 kB)
+Collecting python-dateutil<3.0,>=2.6 (from pendulum<3.0.0,>=2.1.2->highrise-bot-sdk)
+Building wheels for collected packages: pendulum
+  error: subprocess-exited-with-error
+  × Building wheel for pendulum (pyproject.toml) did not run successfully.
+        File "/tmp/pip-install-9cnmg1qu/pendulum_21a1/build.py", line 5, in <module>
+          from distutils.command.build_ext import build_ext
+      ModuleNotFoundError: No module named 'distutils'
+        File "/srv/venvs/b1/lib/python3.13/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py", line 389, in <module>
+  ERROR: Failed building wheel for pendulum
+Failed to build pendulum`;
+    expect(explainPipFailure(out, {})!.message).toBe("Installing packages failed: pendulum, which highrise-bot-sdk needs, couldn't be built on Python 3.13 (there's no ready-made version of it for it). Highrise bots need Python 3.11: set PYTHON_BIN in .env to a Python 3.11.");
+
+    const other = "Collecting numpy<2 (from pandas==1.5.3)\n  ERROR: Failed building wheel for numpy\nFailed to build numpy";
+    expect(explainPipFailure(other, {})!.message).toBe("Installing packages failed: numpy, which pandas needs, couldn't be built on this server's Python (there's no ready-made version of it for it). Pin an older version of pandas in requirements.txt, or run bots on an older Python (PYTHON_BIN in .env).");
+
+    // Listed in requirements.txt itself: pinning it there is the fix.
+    const direct = "Collecting pendulum==2.1.2 (from -r requirements.txt (line 2))\nFailed to build pendulum";
+    expect(explainPipFailure(direct, {})!.message).toContain("pendulum couldn't be built on this server's Python (there's no ready-made version of it for it). Pin a version");
+  });
+
+  it("which Python versions Highrise bots can't install on", () => {
+    expect(highrisePythonProblem("3.11")).toBeNull();
+    expect(highrisePythonProblem("3.10")).toBeNull();
+    expect(highrisePythonProblem(null)).toBeNull();
+    expect(highrisePythonProblem("3.12")).toContain("Highrise bots can't install on Python 3.12");
+    expect(highrisePythonProblem("3.13")).toBe("Highrise bots can't install on Python 3.13, which this server runs them with: their SDK needs pendulum 2, which doesn't build on Python 3.12 or newer. Set PYTHON_BIN in .env to a Python 3.11.");
   });
 
   it("proxy addresses are shown without passwords", () => {
@@ -197,6 +230,10 @@ describe.skipIf(!python)("the package-site check (Status page)", () => {
     const port = await listen(http.createServer((_q, res) => { res.end("<html>pip</html>"); }));
     const r = await checkPackageSite(python!, { ...clean, PIP_INDEX_URL: `http://127.0.0.1:${port}/simple` });
     expect(r).toMatchObject({ ok: true, problem: null, index: "127.0.0.1" });
+    // It also says which Python bots run on, and whether Highrise bots install there.
+    const version = spawnSync(python!, ["-c", "import sys; print('%d.%d' % sys.version_info[:2])"]).stdout.toString().trim();
+    expect(r.python).toBe(version);
+    expect(r.pythonProblem).toBe(highrisePythonProblem(version));
   });
 
   it("an unknown host: the DNS explanation", async () => {

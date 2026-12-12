@@ -108,9 +108,50 @@ export function explainPipFailure(output: string, env: NodeJS.ProcessEnv = proce
   }
   const build = /(?:Failed to build|Could not build wheels for|Failed building wheel for) ([\w.-]+)/.exec(output);
   if (build) {
-    return { kind: "build", message: `Installing packages failed: ${build[1]} couldn't be built on this server (there's no ready-made version of it for this Python). Pin a version that has one in requirements.txt, or remove it if the bot doesn't need it.` };
+    const pkg = build[1]!;
+    const python = pythonIn(output);
+    const on = python ? `Python ${python}` : "this server's Python";
+    const parent = neededBy(output, pkg);
+    if (!parent) {
+      return { kind: "build", message: `Installing packages failed: ${pkg} couldn't be built on ${on} (there's no ready-made version of it for it). Pin a version that has one in requirements.txt, or remove it if the bot doesn't need it.` };
+    }
+    // Pulled in by another package: pinning it in requirements.txt won't help.
+    const fix = parent.toLowerCase() === "highrise-bot-sdk"
+      ? `Highrise bots need Python ${HIGHRISE_PYTHON}: set PYTHON_BIN in .env to a Python ${HIGHRISE_PYTHON}.`
+      : `Pin an older version of ${parent} in requirements.txt, or run bots on an older Python (PYTHON_BIN in .env).`;
+    return { kind: "build", message: `Installing packages failed: ${pkg}, which ${parent} needs, couldn't be built on ${on} (there's no ready-made version of it for it). ${fix}` };
   }
   return null;
+}
+
+/**
+ * The Python version Highrise bots install on. highrise-bot-sdk 25.x needs
+ * pendulum 2, which has no ready-made build for Python 3.12 or newer and
+ * can't be built there (it uses distutils, removed in 3.12).
+ */
+export const HIGHRISE_PYTHON = "3.11";
+
+/** Why Highrise bots can't install on this Python version, or null if they can. */
+export function highrisePythonProblem(version: string | null): string | null {
+  const minor = version && /^3\.(\d+)/.exec(version)?.[1];
+  if (!minor || Number(minor) < 12) return null;
+  return `Highrise bots can't install on Python ${version}, which this server runs them with: their SDK needs pendulum 2, which doesn't build on Python 3.12 or newer. Set PYTHON_BIN in .env to a Python ${HIGHRISE_PYTHON}.`;
+}
+
+/** The Python version pip ran on, from the paths in its output ("…/lib/python3.13/…"). */
+function pythonIn(output: string): string | null {
+  return /\/lib\/python(3\.\d+)\//.exec(output)?.[1] ?? null;
+}
+
+/** The package in requirements.txt that pulled `pkg` in, if it isn't there itself. */
+function neededBy(output: string, pkg: string): string | null {
+  const escaped = pkg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const from = new RegExp(`^Collecting ${escaped}(?![\\w.-])[^\\n]*\\(from ([^)\\n]+)\\)`, "im").exec(output)?.[1];
+  if (!from) return null;
+  // "pendulum<3->highrise-bot-sdk==25.1.0->-r requirements.txt (line 1": the
+  // last package in the chain (a "-r file" link means it's listed there).
+  const packages = from.split("->").map((link) => /^[A-Za-z0-9][\w.-]*/.exec(link.trim())?.[0]).filter(Boolean);
+  return packages.at(-1) ?? null;
 }
 
 /**
@@ -120,6 +161,7 @@ export function explainPipFailure(output: string, env: NodeJS.ProcessEnv = proce
  */
 export const PACKAGE_SITE_CHECK = `
 import os, ssl, sys, urllib.request
+print("Python: %d.%d" % sys.version_info[:2])
 url = (os.environ.get("PIP_INDEX_URL") or "https://pypi.org/simple").rstrip("/") + "/pip/"
 print("Looking in indexes: " + url.rsplit("/pip/", 1)[0])
 try:
@@ -143,7 +185,11 @@ except Exception as e:
     sys.exit(1)
 `;
 
-export interface PackageSiteStatus { ok: boolean; checkedAt: number; index: string; problem: string | null }
+export interface PackageSiteStatus {
+  ok: boolean; checkedAt: number; index: string; problem: string | null;
+  /** The Python bots run on ("3.11"), and why Highrise bots can't install on it (null if they can). */
+  python: string | null; pythonProblem: string | null;
+}
 
 /** Runs the check with `python`; never throws. */
 export function checkPackageSite(python: string, env: NodeJS.ProcessEnv, timeoutMs = 20_000): Promise<PackageSiteStatus> {
@@ -153,8 +199,9 @@ export function checkPackageSite(python: string, env: NodeJS.ProcessEnv, timeout
     const done = (ok: boolean, text: string) => {
       if (finished) return;
       finished = true;
-      const problem = ok ? null : explainPipFailure(text, env)?.message ?? `Can't reach ${indexName(text, env)}: ${text.split("\n").filter((l) => l && !l.startsWith("Looking in indexes")).pop()?.slice(0, 200) ?? "no answer"}`;
-      resolve({ ok, checkedAt: Date.now(), index: indexName(text, env), problem });
+      const problem = ok ? null : explainPipFailure(text, env)?.message ?? `Can't reach ${indexName(text, env)}: ${text.split("\n").filter((l) => l && !/^(Looking in indexes|Python): /.test(l)).pop()?.slice(0, 200) ?? "no answer"}`;
+      const python = /^Python: (3\.\d+)$/m.exec(text)?.[1] ?? null;
+      resolve({ ok, checkedAt: Date.now(), index: indexName(text, env), problem, python, pythonProblem: highrisePythonProblem(python) });
     };
     try {
       const child = spawn(python, ["-I", "-c", PACKAGE_SITE_CHECK], { env, stdio: ["ignore", "pipe", "pipe"] });

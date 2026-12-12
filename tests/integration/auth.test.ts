@@ -14,6 +14,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { apiUrl } from "../helpers/liveStack.js";
 import pg                 from "pg";
 import { Redis }          from "ioredis";
 
@@ -40,7 +41,7 @@ async function callTrpc(
   input:     unknown,
   headers?:  Record<string, string>,
 ): Promise<{ data?: unknown; error?: { message: string; code: string } }> {
-  const baseUrl = process.env.API_TEST_URL ?? "http://localhost:3001";
+  const baseUrl = apiUrl();
   const res = await fetch(`${baseUrl}/trpc/${procedure}`, {
     method:  "POST",
     headers: { "Content-Type": "application/json", ...headers },
@@ -183,7 +184,7 @@ describe("Auth — lockout enforcement", () => {
 
 describe("Auth — rate limit headers", () => {
   skipIfNoInfra("rate limit headers are present on auth endpoints", async () => {
-    const baseUrl = process.env.API_TEST_URL ?? "http://localhost:3001";
+    const baseUrl = apiUrl();
     const res = await fetch(`${baseUrl}/trpc/auth.login`, {
       method:  "POST",
       headers: { "Content-Type": "application/json" },

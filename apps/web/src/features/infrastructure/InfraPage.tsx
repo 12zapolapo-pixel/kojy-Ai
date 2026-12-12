@@ -35,7 +35,7 @@ function Service({ name, ok, detail, hint }: { name: string; ok: boolean; detail
   );
 }
 
-interface PackageSite { ok: boolean; checkedAt: number; index: string; problem: string | null }
+interface PackageSite { ok: boolean; checkedAt: number; index: string; problem: string | null; python?: string | null; pythonProblem?: string | null }
 
 /** Step 11: can bots install packages? The runner tries the package site with the bots' proxy and certificate settings. */
 function PackageSiteCard({ site, checking }: { site: PackageSite | null | undefined; checking: boolean }) {
@@ -52,9 +52,10 @@ function PackageSiteCard({ site, checking }: { site: PackageSite | null | undefi
       </div>
       <p className={clsx("text-xs mt-2", ok || !site ? "text-ink-3" : "text-red-700")}>
         {!site ? "The runner checks when it starts and every 10 minutes."
-          : ok ? `Bots can install packages. Checked ${ago(site.checkedAt)}.`
+          : ok ? `Bots can install packages${site.python ? ` (Python ${site.python})` : ""}. Checked ${ago(site.checkedAt)}.`
             : `${site.problem ?? "Bots can't install packages."} (checked ${ago(site.checkedAt)})`}
       </p>
+      {site?.pythonProblem && <p className="text-xs mt-2 text-amber-700" role="alert">{site.pythonProblem}</p>}
       <button type="button" className="mt-2 text-[11px] text-ink-2 underline disabled:opacity-50 disabled:no-underline" disabled={waiting || recheck.isPending}
         onClick={() => recheck.mutate()}>{waiting ? "Checking…" : "Check again"}</button>
       {recheck.isError && <p className="text-[11px] text-red-700 mt-1">{recheck.error.message}</p>}

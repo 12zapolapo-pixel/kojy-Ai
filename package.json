@@ -15,6 +15,8 @@
     "test:coverage": "vitest run --coverage",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:e2e": "pnpm --filter @kojyai/web test:e2e",
+    "test:e2e:stack": "vitest run --config vitest.e2e.config.ts",
+    "fake-ai": "node scripts/fake-llm.mjs",
     "db:migrate": "pnpm --filter @kojyai/db db:migrate",
     "db:studio": "pnpm --filter @kojyai/db db:studio",
     "db:seed": "pnpm --filter @kojyai/api db:seed",

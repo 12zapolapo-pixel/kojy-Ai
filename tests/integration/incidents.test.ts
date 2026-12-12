@@ -50,7 +50,9 @@ describe("incident ledger", () => {
     const a = await ledger.record(project, crash("amy"), "code 1");
     const b = await ledger.record(project, crash("bob"), "code 1");
     expect(a?.id).toBe(b?.id);
-    expect(b).toMatchObject({ count: 2, category: "code", state: "open", summary: "KeyError: '…' in on_chat (highrise_bot/bot.py)", example: "KeyError: 'bob'" });
+    expect(b).toMatchObject({ count: 2, category: "code", state: "open", summary: "KeyError: 'bob' in on_chat (highrise_bot/bot.py)", example: "KeyError: 'bob'" });
+    // One incident: names are hidden only in the grouping key; the summary shows the latest real one.
+    expect(a?.summary).toBe("KeyError: 'amy' in on_chat (highrise_bot/bot.py)");
     expect(b?.data?.timeline?.[0]?.what).toBe("First seen");
   });
 
@@ -131,7 +133,7 @@ describe("incident ledger", () => {
   test("Kojy's get_logs lists them newest first, without the ignored ones", async () => {
     const ledger = new IncidentLedger(db);
     const text = describeIncidents(await ledger.list(project), Date.now());
-    expect(text).toMatch(/^- \[open\] ×\d+ KeyError: '…' in on_chat \(highrise_bot\/bot\.py\)/);
+    expect(text).toMatch(/^- \[open\] ×\d+ KeyError: '\w+' in on_chat \(highrise_bot\/bot\.py\)/);
     const others = describeIncidents(await ledger.list(other), Date.now());
     expect(others).not.toContain("network");
     // Back in its room settled the missing HIGHRISE_* secrets too: it couldn't have got in without them.

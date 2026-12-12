@@ -68,14 +68,97 @@ jobs:
           for i in $(seq 1 60); do curl -sf localhost:3001/health && exit 0; sleep 1; done
           cat api.log; exit 1
       - run: pnpm test:integration
-      # Tests that need a real Redis; in the plain test job they skip. Here a
-      # missing Redis fails them instead of skipping.
-      - name: Redis-backed tests (rate limiter, account lockout, one runner)
-        run: pnpm vitest run tests/security/rate-limiter-lockout.test.ts tests/security/account-lockout.test.ts tests/unit/projects/one-runner.test.ts
+      # Tests that need a real Redis or Postgres; in the plain test job they
+      # skip. Here a missing one fails them instead of skipping.
+      - name: Redis- and Postgres-backed tests (rate limiter, lockout, one runner, Kojy's work log)
+        run: pnpm vitest run tests/security/rate-limiter-lockout.test.ts tests/security/account-lockout.test.ts tests/unit/projects/one-runner.test.ts tests/unit/agent/work-log-db.test.ts
         env:
           REQUIRE_REDIS_TESTS: "true"
+          REQUIRE_DB_TESTS: "true"
+          WORKLOG_TEST_DATABASE_URL: postgres://kojyai:kojyai_ci@localhost:5432/kojyai
       - if: failure()
         run: cat api.log
+
+  e2e:
+    name: Whole stack (API + runner + scripted fake AI + browser)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: kojyai
+          POSTGRES_PASSWORD: kojyai_ci
+          POSTGRES_DB: kojyai
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U kojyai" --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgres://kojyai:kojyai_ci@localhost:5432/kojyai
+      REDIS_URL: redis://localhost:6379
+      JWT_SECRET: ci-only-jwt-secret-0123456789abcdef0123456789abcdef
+      ENCRYPTION_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+      BILLING_DISABLED: "true"
+      SIGNUPS: open
+      # Kojy talks only to scripts/fake-llm.mjs, which follows the "SCRIPT [...]"
+      # in each test's message. The Groq key is a placeholder the API's start
+      # check asks for; AGENT_LANE_ORDER keeps Kojy off it.
+      GROQ_API_KEY: gsk_ci_placeholder
+      LITELLM_BASE_URL: http://127.0.0.1:4000/v1
+      LITELLM_API_KEY: sk-fake
+      LITELLM_MODELS: fake-model
+      AGENT_LANE_ORDER: litellm
+      RUNNER_SANDBOX: "off"
+      PROJECTS_DIR: /tmp/kojy-e2e/projects
+      VENVS_DIR: /tmp/kojy-e2e/venvs
+      BACKUP_DIR: /tmp/kojy-e2e/backups
+      KOJY_E2E: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pnpm install --frozen-lockfile
+      - name: Build the API and the runner
+        run: pnpm --filter @kojyai/api --filter @kojyai/runner build
+      - name: Start the fake AI, the API (applies migrations) and the runner
+        run: |
+          mkdir -p /tmp/kojy-e2e/projects /tmp/kojy-e2e/venvs /tmp/kojy-e2e/backups
+          (node scripts/fake-llm.mjs > fake-ai.log 2>&1 &)
+          (cd apps/api && node dist/boot.js > ../../api.log 2>&1 &)
+          for i in $(seq 1 60); do curl -sf localhost:3001/health > /dev/null && break; sleep 1; done
+          curl -sf localhost:3001/health > /dev/null || { cat api.log; exit 1; }
+          (cd apps/runner && node dist/boot.js > ../../runner.log 2>&1 &)
+          for i in $(seq 1 60); do grep -q "Runner ready" runner.log && exit 0; sleep 1; done
+          cat runner.log; exit 1
+      # The browser goes first: it signs up the empty server's owner.
+      - name: In a browser (first owner, sign-up, build with Kojy, run, stop)
+        run: |
+          pnpm --filter @kojyai/web exec playwright install --with-deps chromium
+          pnpm --filter @kojyai/web test:e2e
+      - name: Kojy's tools and the build-run-stop path (through the API)
+        run: pnpm test:e2e:stack
+      - if: failure()
+        run: |
+          echo "--- api.log";     tail -200 api.log
+          echo "--- runner.log";  tail -200 runner.log
+          echo "--- fake-ai.log"; tail -50 fake-ai.log
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: apps/web/playwright-report
+          retention-days: 7
 
   docker:
     name: Docker image (${{ matrix.target }})

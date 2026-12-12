@@ -1,0 +1,4 @@
+{
+  "//": "ES modules, so the browser tests (Playwright, in apps/web) can import these helpers too.",
+  "type": "module"
+}

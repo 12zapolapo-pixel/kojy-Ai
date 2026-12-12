@@ -161,12 +161,14 @@ async function main(): Promise<void> {
   // every 10 minutes, or right away when the Status page asks.
   let packageSite: PackageSiteStatus | null = null;
   let checkingSite = false;
+  let pythonWarned = false;
   const checkSite = async () => {
     if (checkingSite) return;
     checkingSite = true;
     try {
       packageSite = await supervisor.checkPackageSite();
       if (!packageSite.ok) log.warn(packageSite.problem ?? "Can't reach the package site");
+      if (packageSite.pythonProblem && !pythonWarned) { pythonWarned = true; log.warn(packageSite.pythonProblem); }
     } finally { checkingSite = false; }
   };
   void checkSite();

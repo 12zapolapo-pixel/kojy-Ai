@@ -280,7 +280,8 @@ export function ConsoleTab({ project, onAskKojy }: { project: Project; onAskKojy
         </label>
         <button className={`${ghostBtn} text-xs py-1`} type="button" onClick={download} disabled={!lines.length} title="Download what's shown here as a text file">⬇ Download</button>
       </div>
-      <div ref={box} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
+      <div ref={box} role="region" aria-label="Console output"
+        onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
         className="flex-1 min-h-0 overflow-y-auto bg-ink/[0.04] border border-line rounded-lg p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
         {lines.length === 0 && <span className="text-ink-3">No output yet. Press Run to start the bot.</span>}
         {lines.length > 0 && shown.length === 0 && <span className="text-ink-3">Nothing matches.</span>}
