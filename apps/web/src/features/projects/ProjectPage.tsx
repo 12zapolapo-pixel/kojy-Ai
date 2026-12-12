@@ -421,6 +421,104 @@ async function fileToBase64(file: File): Promise<string> {
   return btoa(bin);
 }
 
+function saveZip(filename: string, zipBase64: string) {
+  const bytes = Uint8Array.from(atob(zipBase64), (c) => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
+  Object.assign(document.createElement("a"), { href: url, download: filename }).click();
+  URL.revokeObjectURL(url);
+}
+
+const sizeText = (bytes: number) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+
+/**
+ * Step 10: every night KojyAI keeps a copy of the whole bot (code + data/ +
+ * bot.db) for 14 nights. Download one, or put the bot back as it was.
+ */
+function BackupsSection({ project }: { project: Project }) {
+  const utils = trpc.useUtils();
+  const list = trpc.projects.backups.useQuery({ id: project.id });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const restore = trpc.projects.restoreBackup.useMutation({
+    onSuccess: (r) => {
+      setDone(!r.changed
+        ? "Nothing to restore: the bot is already exactly as in that backup."
+        : `Restored: ${r.changed} file${r.changed === 1 ? "" : "s"} changed back${r.databases.length ? `, including ${r.databases.join(", ")}` : ""}. Start the bot to use it.`
+          + (r.undoId ? " The bot as it was just before is kept in the list below, so you can undo this." : ""));
+      void utils.projects.backups.invalidate({ id: project.id });
+      void utils.projects.listFiles.invalidate({ id: project.id });
+      void utils.projects.get.invalidate({ id: project.id });
+    },
+    onError: (e) => setError(e.message),
+  });
+  const running = project.desiredState === "running" || ["running", "starting", "installing"].includes(project.status);
+  const backups = list.data ?? [];
+  const lastNight = backups.find((b) => b.kind === "nightly");
+  const when = (b: { kind: string; at: number }) => (b.kind === "nightly"
+    ? `as it was on ${new Date(b.at).toLocaleString()}`
+    : `as it was just before the restore on ${new Date(b.at).toLocaleString()}`);
+
+  const download = async (backupId?: string) => {
+    setBusy(backupId ?? "now"); setError(null);
+    try {
+      const r = backupId
+        ? await trpcClient.projects.downloadBackup.query({ id: project.id, backupId })
+        : await trpcClient.projects.download.query({ id: project.id });
+      saveZip(r.filename, r.zipBase64);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(null); }
+  };
+  const askRestore = (b: { id: string; kind: string; at: number; databases: string[] }) => {
+    setError(null); setDone(null);
+    const data = b.databases.length ? b.databases.join(", ") : "its data/ folder and database files";
+    if (!window.confirm(`Put ${project.name} back exactly ${when(b)}?\n\nIts code AND saved data (${data}) go back to that copy; anything newer is replaced. `
+      + "The bot as it is now is kept as a backup first, so you can undo this.")) return;
+    restore.mutate({ id: project.id, backupId: b.id });
+  };
+
+  return (
+    <section className="space-y-3">
+      <h2 className="text-sm font-medium text-ink">Backups</h2>
+      <p className="text-xs text-ink-3">
+        Every night KojyAI saves a copy of this bot — its code and its saved data (the <span className="font-mono">data/</span> folder,
+        <span className="font-mono"> bot.db</span> and other database files) — and keeps the last 14 nights.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <button className={ghostBtn} type="button" disabled={busy === "now"} onClick={() => void download()}
+          title="The bot as it is right now: code and saved data">{busy === "now" ? "Preparing…" : "Download a backup"}</button>
+        <button className={ghostBtn} type="button" disabled={!lastNight || running || restore.isPending}
+          onClick={() => lastNight && askRestore(lastNight)}>{restore.isPending ? "Restoring…" : "Restore this bot from last night"}</button>
+      </div>
+      {running && lastNight && <p className="text-xs text-ink-3">Stop the bot to restore it: its saved data can't be replaced while it runs.</p>}
+      {list.isSuccess && !backups.length && <p className="text-xs text-ink-3">No nightly copy yet — the first one is made tonight (2am UTC).</p>}
+      {list.isError && <p className="text-xs text-red-700">{list.error.message}</p>}
+      {error && <p className="text-xs text-red-700">{error}</p>}
+      {done && <p className="text-xs text-co-ink">{done}</p>}
+      {backups.length > 0 && (
+        <ul className="divide-y divide-line border border-line rounded-lg text-xs">
+          {backups.map((b) => (
+            <li key={b.id} className="flex items-center gap-2 px-3 py-2">
+              <div className="flex-1 min-w-0">
+                <p className="text-ink-2">{b.kind === "nightly" ? `Night of ${b.id}` : "Before a restore"} · {new Date(b.at).toLocaleString()}</p>
+                <p className="text-ink-3 truncate">
+                  {b.files} file{b.files === 1 ? "" : "s"} · {sizeText(b.size)}{b.databases.length ? ` · ${b.databases.join(", ")}` : ""}
+                  {b.skipped.length ? ` · left out (too big): ${b.skipped.join(", ")}` : ""}
+                </p>
+              </div>
+              <button className={`${ghostBtn} text-xs py-1`} type="button" disabled={busy === b.id} onClick={() => void download(b.id)}>
+                {busy === b.id ? "…" : "Download"}
+              </button>
+              <button className={`${ghostBtn} text-xs py-1`} type="button" disabled={running || restore.isPending}
+                title={running ? "Stop the bot first" : undefined} onClick={() => askRestore(b)}>Restore</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function SettingsTab({ project }: { project: Project }) {
   const navigate = useNavigate();
   const utils = trpc.useUtils();
@@ -442,19 +540,6 @@ export function SettingsTab({ project }: { project: Project }) {
   });
   const detect = trpc.projects.detectEntrypoint.useQuery({ id: project.id }, { enabled: false });
   const remove = trpc.projects.delete.useMutation({ onSuccess: () => { void utils.projects.list.invalidate(); void utils.studio.bots.invalidate(); navigate("/projects"); } });
-  const [downloading, setDownloading] = useState(false);
-
-  const download = async () => {
-    setDownloading(true);
-    try {
-      const { filename, zipBase64 } = await trpcClient.projects.download.query({ id: project.id });
-      const bytes = Uint8Array.from(atob(zipBase64), (c) => c.charCodeAt(0));
-      const url = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
-      const a = Object.assign(document.createElement("a"), { href: url, download: filename });
-      a.click();
-      URL.revokeObjectURL(url);
-    } finally { setDownloading(false); }
-  };
 
   return (
     <div className="h-full overflow-y-auto p-6">
@@ -503,16 +588,13 @@ export function SettingsTab({ project }: { project: Project }) {
 
         <HostSection project={project} />
 
-        <section className="space-y-2">
-          <h2 className="text-sm font-medium text-ink">Backup</h2>
-          <button className={ghostBtn} disabled={downloading} onClick={download}>{downloading ? "Preparing…" : "Download project as .zip"}</button>
-        </section>
+        <BackupsSection project={project} />
 
         <section className="space-y-2 border-t border-line pt-5">
           <h2 className="text-sm font-medium text-red-700">Delete bot completely</h2>
           <p className="text-xs text-ink-3">
-            Stops the bot and removes everything about it for good: its code, saved data and database files, secrets, chat with Kojy
-            and what Kojy learned, undo points, logs, saved tests, problem history, room statistics and its radio station.
+            Stops the bot and removes everything about it for good: its code, saved data and database files, its nightly backups, secrets,
+            chat with Kojy and what Kojy learned, undo points, logs, saved tests, problem history, room statistics and its radio station.
             On a bot host, the files KojyAI put on that server are removed too (the server itself stays yours).
             This can't be undone — download a backup first if you might want it back.
           </p>

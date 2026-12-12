@@ -25,8 +25,9 @@ import { emitAuditLog } from "../../events/audit.js";
 import { encryptApiKey, signBotControlMessage } from "@kojyai/shared/crypto";
 import {
   ProjectFileError, MAX_UPLOAD_BYTES, ensureProjectDir, removeProjectDir, listFiles, readProjectFile,
-  writeProjectFile, deleteProjectPath, extractZip, zipProject, detectEntrypoint, readLogs, cleanRelPath, removeSnapshots, listSnapshots, restoreSnapshot, BOT_TEMPLATES,
+  writeProjectFile, deleteProjectPath, extractZip, detectEntrypoint, readLogs, cleanRelPath, removeSnapshots, listSnapshots, restoreSnapshot, BOT_TEMPLATES,
   snapshotUnlessRecent, compareSnapshot, isPersistentData,
+  botArchive, listBotBackups, readBotBackup, restoreBotBackup, removeBotBackups,
 } from "@kojyai/shared/projects";
 import { stopRadio } from "../radio/routes.js";
 import { listDatabases, describeDatabase, readTable } from "./data.js";
@@ -80,6 +81,10 @@ async function control(uuid: string, action: string, payload?: Record<string, un
   if (!redis) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "The bot runner can't be reached right now (Redis is down)." });
   await redis.publish(`project_control:${uuid}`, signBotControlMessage(uuid, action, payload));
 }
+
+/** A kept copy: "2026-12-11" (nightly) or "r<ms>" (made just before a restore). */
+const backupId = z.string().regex(/^(\d{4}-\d{2}-\d{2}|r\d{10,16})$/);
+const safeName = (name: string) => name.replace(/[^\w.-]+/g, "_") || "project";
 
 /** Turns file errors into a 400 with the message, so the UI can show it. */
 function files<T>(fn: () => T): T {
@@ -244,6 +249,7 @@ export const projectsRouter = router({
     await ctx.db.delete(botProjects).where(eq(botProjects.id, project.id));
     removeProjectDir(project.uuid);
     removeSnapshots(project.uuid);
+    removeBotBackups(project.uuid);
     await emitAuditLog(ctx.db, { orgId: project.orgId, actorId: ctx.user.id, actorType: "user", action: "project.delete", resourceType: "project", resourceId: project.uuid });
     return { success: true };
   }),
@@ -301,13 +307,63 @@ export const projectsRouter = router({
     return { success: true };
   }),
 
-  /** Whole project as a base64 zip. */
+  /**
+   * The whole bot as a base64 zip: code AND saved data (data/, bot.db), with
+   * databases copied safely even while the bot runs. Re-uploading it keeps
+   * the data already on the server (see extractZip).
+   */
   download: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
     await zipThrottle(ctx.user.id);
-    const zip = await filesAsync(() => zipProject(project.uuid));
-    return { filename: `${project.name.replace(/[^\w.-]+/g, "_") || "project"}.zip`, zipBase64: Buffer.from(zip).toString("base64") };
+    const { zip } = await filesAsync(() => botArchive(project.uuid, project.name, false));
+    return { filename: `${safeName(project.name)}.zip`, zipBase64: Buffer.from(zip).toString("base64") };
   }),
+
+  // ── backups (step 10) ──────────────────────────────────────────────────────
+
+  /** The kept copies of this bot (nightly, 14 nights; and the copy made before each restore). */
+  backups: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    return files(() => listBotBackups(project.uuid)).map((b) => ({
+      id: b.id, kind: b.kind, at: b.at, size: b.size, files: b.files, databases: b.databases, skipped: b.skipped, unsteady: b.unsteady,
+    }));
+  }),
+
+  downloadBackup: permittedProc("bots:read").input(projectId.extend({ backupId: backupId }))
+    .query(async ({ ctx, input }) => {
+      const project = await loadProject(ctx, input.id);
+      await zipThrottle(ctx.user.id);
+      const zip = files(() => readBotBackup(project.uuid, input.backupId));
+      const label = input.backupId.startsWith("r") ? `before-restore-${new Date(Number(input.backupId.slice(1))).toISOString().slice(0, 16).replace(/[:T]/g, "-")}` : input.backupId;
+      return { filename: `${safeName(project.name)}-backup-${label}.zip`, zipBase64: Buffer.from(zip).toString("base64") };
+    }),
+
+  /**
+   * Puts the whole bot back as it was in a kept copy: code, data/ and
+   * databases. The bot must be stopped (its database can't be swapped under
+   * it). The bot as it is now is kept first, so this can be undone.
+   */
+  restoreBackup: permittedProc("bots:update").input(projectId.extend({ backupId: backupId }))
+    .mutation(async ({ ctx, input }) => {
+      const project = await loadProject(ctx, input.id);
+      if (project.agentState === "working") throw new TRPCError({ code: "CONFLICT", message: "Stop the AI first." });
+      if (project.desiredState === "running" || ["running", "starting", "installing"].includes(project.status)) {
+        throw new TRPCError({ code: "CONFLICT", message: "Stop the bot first: its saved data can't be replaced while it runs." });
+      }
+      await zipThrottle(ctx.user.id);
+      const result = await filesAsync(() => restoreBotBackup(project.uuid, input.backupId, project.name));
+      if (!result.changed) return { success: true, changed: 0, databases: [], undoId: null };
+      const when = input.backupId.startsWith("r")
+        ? `just before an earlier restore (${new Date(Number(input.backupId.slice(1))).toISOString().replace("T", " ").slice(0, 16)} UTC)`
+        : `the night of ${input.backupId}`;
+      const data = result.databases.length ? `its code and saved data (${result.databases.join(", ")})` : "its code and saved data";
+      await ctx.db.insert(projectMessages).values({
+        thread: `project:${project.id}`, projectId: project.id, role: "user", kind: "event",
+        content: `The owner restored the whole bot from its backup of ${when}: ${data} are back as they were then (${result.changed} file${result.changed === 1 ? "" : "s"} changed). ${result.undoId ? "The bot as it was just before is kept as a backup too. " : ""}Start the bot to use it.`,
+      });
+      await emitAuditLog(ctx.db, { orgId: project.orgId, actorId: ctx.user.id, actorType: "user", action: "project.restore_backup", resourceType: "project", resourceId: project.uuid, afterState: { backupId: input.backupId, changed: result.changed } });
+      return { success: true, changed: result.changed, databases: result.databases, undoId: result.undoId };
+    }),
 
   detectEntrypoint: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);

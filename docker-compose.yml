@@ -62,9 +62,11 @@ services:
     environment:
       <<: *node-env
       PROJECTS_DIR: /app/projects
+      BACKUP_DIR: /app/backups # lists and restores each bot's nightly copies
     volumes:
       - appdata:/app/data
       - projects:/app/projects
+      - backups:/app/backups
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -78,9 +80,11 @@ services:
     environment:
       <<: *node-env
       BACKUP_DIR: /app/backups
+      PROJECTS_DIR: /app/projects # the nightly backup copies every bot's folder
     volumes:
       - appdata:/app/data
       - backups:/app/backups
+      - projects:/app/projects
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }

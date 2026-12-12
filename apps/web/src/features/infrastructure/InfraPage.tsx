@@ -65,6 +65,7 @@ export default function InfraPage() {
   const js = data.bots.js as Record<string, number>;
   const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
   const backupStale = backup?.ok && Date.now() - backup.at > 36 * 3600_000;
+  const botBackup = data.botBackup as null | { ok: boolean; at: number; night?: string; bots?: number; saved?: number; bytes?: number; empty?: number; unsteady?: string[]; copiedToCloud?: boolean; error?: string };
 
   return (
     <div className="h-full overflow-y-auto">
@@ -131,6 +132,16 @@ export default function InfraPage() {
               </>
             )}
             {backup && !backup.ok && <p className="text-xs text-red-700">Last backup FAILED {ago(backup.at)}: {backup.error}</p>}
+            {botBackup?.ok && (
+              <p className="text-xs text-ink-2">
+                Bot files {ago(botBackup.at)}: {botBackup.saved ?? 0} of {botBackup.bots ?? 0} bots saved (code + saved data) · {((botBackup.bytes ?? 0) / 1048576).toFixed(1)} MB
+                {botBackup.empty ? ` · ${botBackup.empty} with no files yet` : ""}{botBackup.copiedToCloud ? " · copied to cloud storage" : ""}
+              </p>
+            )}
+            {botBackup?.ok && !!botBackup.unsteady?.length && (
+              <p className="text-xs text-amber-700">Kept changing while copied (saved anyway): {botBackup.unsteady.slice(0, 5).join(", ")}{botBackup.unsteady.length > 5 ? "…" : ""}</p>
+            )}
+            {botBackup && !botBackup.ok && <p className="text-xs text-red-700">Bot backup FAILED {ago(botBackup.at)}: {botBackup.error}</p>}
           </section>
         </div>
 

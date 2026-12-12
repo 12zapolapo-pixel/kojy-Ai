@@ -18,6 +18,8 @@ import { notifyUser, sendAlert } from "@kojyai/db";
 import { createLogger }      from "../services/logger.js";
 import { eq, and, lt, gte, inArray } from "drizzle-orm"; // FIX-20: gte added for analytics lower bound
 import { compressBatch, groupMemoriesForCompression } from "@kojyai/engine/memory";
+import { BOT_BACKUP_STATUS_KEY, FOLDER_KEY, backupBotFolders } from "./botBackups.js";
+import { BACKUP_DIR } from "@kojyai/shared/projects";
 
 const log       = createLogger("processors");
 // ─── Memory Compression ───────────────────────────────────────────────────────
@@ -259,9 +261,11 @@ export async function processModerationScan(job: Job): Promise<void> {
 // BACKUP_KEEP_DAYS kept. Optionally also copied to S3 when S3_BUCKET (or
 // AWS_S3_BUCKET) is set — a single-server install backs up to its own disk
 // volume and never needs a cloud bucket.
-//   BACKUP_DIR        default /app/backups (a docker volume in production)
+//   BACKUP_DIR        default data/backups in the checkout; /app/backups (a docker volume) in production
 //   BACKUP_KEEP_DAYS  default 14
 // Restore: pg_restore --clean --if-exists -d "$DATABASE_URL" <file>.dump
+// Bots (code + data/ + bot.db) are saved first into BACKUP_DIR/bots/<night>/
+// and restored per bot from its page (Settings → Backups).
 
 const BACKUP_FILE = /^kojyai-(\d{4}-\d{2}-\d{2})T\d{2}-\d{2}-\d{2}-\d{3}Z\.dump$/;
 
@@ -277,7 +281,7 @@ export async function processBackupAutomation(job: Job): Promise<void> {
   const dbUrl = process.env.DATABASE_URL;
   if (!dbUrl) throw new Error("DATABASE_URL is required for backup automation");
 
-  const backupDir = process.env.BACKUP_DIR ?? "/app/backups";
+  const backupDir = BACKUP_DIR; // BACKUP_DIR, else data/backups in the checkout (Docker sets /app/backups)
   const keepDays  = Math.max(1, Number(process.env.BACKUP_KEEP_DAYS ?? 14) || 14);
   const bucket    = process.env.S3_BUCKET ?? process.env.AWS_S3_BUCKET;
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -299,6 +303,32 @@ export async function processBackupAutomation(job: Job): Promise<void> {
   ];
 
   mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+
+  // Step 10: every bot's folder too (code + data/ + bot.db), kept 14 nights.
+  // Never fails the job: the database dump below still runs.
+  const region = process.env.AWS_REGION ?? "us-east-1";
+  const bots = await backupBotFolders({
+    listBots: () => db.select({ uuid: schema.botProjects.uuid, name: schema.botProjects.name }).from(schema.botProjects),
+    readAnnouncement: async () => (await getRedis()?.get(FOLDER_KEY)) ?? null,
+    copyToCloud: bucket
+      ? async (dir, night) => {
+        await execFileAsync("aws", ["s3", "cp", dir, `s3://${bucket}/backups/bots/${night}/`, "--recursive",
+          "--region", region, "--storage-class", "STANDARD_IA", "--no-progress"]);
+      }
+      : undefined,
+  });
+  await getRedis()?.set(BOT_BACKUP_STATUS_KEY, JSON.stringify(bots)).catch(() => undefined);
+  if (bots.ok) {
+    log.info({ night: bots.night, saved: bots.saved, bytes: bots.bytes, unsteady: bots.unsteady?.length ?? 0 }, "Bot backups saved");
+  } else {
+    log.error({ error: bots.error }, "Bot backups failed");
+    if (job.attemptsMade === 0) {
+      const owners = await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.role, "superadmin"));
+      for (const o of owners) await notifyUser(db, o.id, "system", "Bot backup failed", bots.error ?? "Unknown error", "/infrastructure");
+      void sendAlert(`⚠️ KojyAI bot backup failed: ${bots.error ?? "unknown error"}`);
+    }
+  }
+
   log.info({ dumpFile, jobId: job.id }, "Backup starting");
 
   try {
@@ -320,7 +350,6 @@ export async function processBackupAutomation(job: Job): Promise<void> {
     log.info({ dumpFile, sizeBytes: size }, "pg_dump complete");
 
     if (bucket) {
-      const region = process.env.AWS_REGION ?? "us-east-1";
       await execFileAsync("aws", [
         "s3", "cp", dumpFile, `s3://${bucket}/backups/${fileName}`,
         "--region", region, "--storage-class", "STANDARD_IA", "--no-progress",

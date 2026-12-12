@@ -53,10 +53,12 @@ RUN pnpm --filter @kojyai/api deploy --prod /out/api \
 FROM ${NODE_IMAGE} AS api
 ENV NODE_ENV=production \
     API_PORT=3001 \
-    SQLITE_DIR=/app/data/sqlite
+    SQLITE_DIR=/app/data/sqlite \
+    BACKUP_DIR=/app/backups
 WORKDIR /app
 COPY --from=build --chown=node:node /out/api ./
-RUN mkdir -p /app/data/sqlite /app/projects && chown -R node:node /app/data /app/projects
+# /app/backups: each bot's nightly copies, listed and restored from its page.
+RUN mkdir -p /app/data/sqlite /app/projects /app/backups && chown -R node:node /app/data /app/projects /app/backups
 USER node
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
@@ -79,10 +81,12 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
     SQLITE_DIR=/app/data/sqlite \
-    BACKUP_DIR=/app/backups
+    BACKUP_DIR=/app/backups \
+    PROJECTS_DIR=/app/projects
 WORKDIR /app
 COPY --from=build --chown=node:node /out/worker ./
-RUN mkdir -p /app/data/sqlite /app/backups && chown -R node:node /app/data /app/backups
+# /app/projects: the nightly backup copies every bot's folder from it.
+RUN mkdir -p /app/data/sqlite /app/backups /app/projects && chown -R node:node /app/data /app/backups /app/projects
 USER node
 CMD ["node", "--enable-source-maps", "--no-node-snapshot", "dist/boot.js"]
 

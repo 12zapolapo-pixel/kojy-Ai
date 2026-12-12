@@ -27,6 +27,8 @@ const MAX_SNAPSHOTS = 30;
 
 /** Never shown, uploaded or zipped. */
 const SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "venv", "__MACOSX", ".pythonlibs", ".cache", ".upm"]);
+/** KojyAI's own notes inside a backup / snapshot zip: never unpacked into a bot. */
+const KOJY_NOTES = /^\.kojy-(backup|snapshot|known-good)\.json$|^\.kojy-sandbox-uid$/;
 /** The bot's own saved state — an upload never overwrites these. */
 export const isPersistentData = (rel: string) => rel === "data" || rel.startsWith("data/") || /\.(db|sqlite3?)(-wal|-shm|-journal)?$/i.test(rel);
 
@@ -155,7 +157,7 @@ export async function extractZip(uuid: string, data: Uint8Array): Promise<Upload
     let rel: string;
     try { rel = cleanRelPath(name.replace(/\\/g, "/").slice(strip.length)); }
     catch { result.skipped++; continue; }
-    if (rel.split("/").some((part) => SKIP_DIRS.has(part)) || rel.endsWith(".pyc") || rel === ".DS_Store") { result.skipped++; continue; }
+    if (rel.split("/").some((part) => SKIP_DIRS.has(part)) || rel.endsWith(".pyc") || rel === ".DS_Store" || KOJY_NOTES.test(rel)) { result.skipped++; continue; }
     const file = resolveInside(uuid, rel);
     if (existsSync(file)) {
       if (isPersistentData(rel)) { result.keptData.push(rel); continue; }

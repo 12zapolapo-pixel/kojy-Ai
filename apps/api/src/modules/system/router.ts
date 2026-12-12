@@ -45,7 +45,7 @@ export const systemRouter = router({
         const info = await redis.info("memory");
         return Math.round(Number(/used_memory:(\d+)/.exec(info)?.[1] ?? 0) / 1048576);
       }),
-      redis ? redis.mget("worker:heartbeat", "runner:heartbeat", "backup:last").catch(() => [null, null, null]) : Promise.resolve([null, null, null]),
+      redis ? redis.mget("worker:heartbeat", "runner:heartbeat", "backup:last", "backup:bots:last").catch(() => [null, null, null, null]) : Promise.resolve([null, null, null, null]),
       redis ? queueCounts().catch(() => []) : Promise.resolve([]),
       ctx.db.select({ status: schema.bots.status, n: count() }).from(schema.bots).groupBy(schema.bots.status),
       ctx.db.select({ status: schema.botProjects.status, n: count() }).from(schema.botProjects).groupBy(schema.botProjects.status),
@@ -56,7 +56,7 @@ export const systemRouter = router({
       .map((v) => { try { return v ? JSON.parse(v) as { id: string; host: string; pid: number; startedAt: number } : null; } catch { return null; } })
       .filter((v): v is { id: string; host: string; pid: number; startedAt: number } => !!v) : [];
     const parse = (v: string | null | undefined) => { try { return v ? JSON.parse(v) as Heartbeat : null; } catch { return null; } };
-    const [worker, runner, backup] = (beats as (string | null)[]).map(parse);
+    const [worker, runner, backup, botBackup] = (beats as (string | null)[]).map(parse);
     const fresh = (h: Heartbeat | null | undefined) => !!h && Date.now() - h.ts < 45_000;
     const tally = (rows: { status: string; n: number }[]) => Object.fromEntries(rows.map((r) => [r.status, Number(r.n)]));
 
@@ -68,6 +68,8 @@ export const systemRouter = router({
       worker: { ok: fresh(worker), heartbeat: worker },
       runner: { ok: fresh(runner), heartbeat: runner, standby },
       backup,
+      // Each bot's folder (code + data/ + bot.db), saved by the same nightly job (step 10).
+      botBackup,
       queues,
       bots: { js: tally(jsBots), python: tally(pyBots) },
       ai: { groq: !!process.env.GROQ_API_KEY && !process.env.GROQ_API_KEY.includes("placeholder"), alertsWebhook: !!process.env.ALERT_WEBHOOK_URL },

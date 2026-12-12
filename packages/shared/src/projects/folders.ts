@@ -66,10 +66,11 @@ export function folderId(dir: string, create: boolean): string | null {
  * the Status page; null when it's the same folder (or the API hasn't said
  * yet).
  */
-export function folderMismatch(mine: { path: string; id: string | null }, api: FolderAnnouncement | null): string | null {
+export function folderMismatch(mine: { path: string; id: string | null }, api: FolderAnnouncement | null, who: "runner" | "worker" = "runner"): string | null {
   if (!api) return null;
   if (mine.id === api.id) return null;
   const where = mine.path === api.path ? `${mine.path} (the same path, but a different folder: another disk, container or volume)` : mine.path;
-  return `The website keeps bot files in ${api.path}, but this runner's PROJECTS_DIR is ${where}${mine.id ? ", a different folder" : ", which the website has never used"}. `
-    + "Bots would run old or missing code. Set PROJECTS_DIR to the same folder for both (in Docker: the same volume), then start the runner again.";
+  const harm = who === "runner" ? "Bots would run old or missing code." : "Bots' files and saved data would not be backed up.";
+  return `The website keeps bot files in ${api.path}, but this ${who}'s PROJECTS_DIR is ${where}${mine.id ? ", a different folder" : ", which the website has never used"}. `
+    + `${harm} Set PROJECTS_DIR to the same folder for both (in Docker: the same volume), then start the ${who} again.`;
 }
