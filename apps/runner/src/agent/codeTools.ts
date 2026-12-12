@@ -28,7 +28,7 @@ import type { ToolSpec } from "./groq.js";
 import type { ToolContext, ToolResult } from "./tools.js";
 import { CODEINTEL, VENVS_DIR } from "../supervisor.js";
 import { grantDir, sandboxUid } from "../sandbox.js";
-import { fetchPublic } from "./webFetch.js";
+import { webSearch } from "./webSearch.js";
 import { untrusted } from "./prompt.js";
 
 type Args = Record<string, unknown>;
@@ -103,28 +103,8 @@ export function changesSince(uuid: string, snapshotId: string, maxChars = 8000):
   }
 }
 
-/** Results from DuckDuckGo's HTML page: title, the real address (not DuckDuckGo's redirect), snippet. */
-export function parseSearchResults(html: string, max = 8): { title: string; url: string; snippet: string }[] {
-  const text = (h: string) => h.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, " ").trim();
-  const out: { title: string; url: string; snippet: string }[] = [];
-  const blocks = html.split(/<div[^>]+class="[^"]*\bresult\b[^"]*"/i).slice(1);
-  for (const b of blocks) {
-    if (/result--ad\b/.test(b.slice(0, 200))) continue;
-    const a = /<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(b) ?? /<a[^>]*href="([^"]+)"[^>]*class="[^"]*result__a[^"]*"[^>]*>([\s\S]*?)<\/a>/i.exec(b);
-    if (!a) continue;
-    let url = a[1]!.replace(/&amp;/g, "&");
-    const redirect = /[?&]uddg=([^&]+)/.exec(url);
-    if (redirect) { try { url = decodeURIComponent(redirect[1]!); } catch { continue; } }
-    if (url.startsWith("//")) url = `https:${url}`;
-    if (!/^https?:\/\//.test(url) || /duckduckgo\.com\/y\.js/.test(url)) continue;
-    const snip = /class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div|td)>/i.exec(b);
-    out.push({ title: text(a[2]!).slice(0, 140), url, snippet: snip ? text(snip[1]!).slice(0, 260) : "" });
-    if (out.length >= max) break;
-  }
-  return out;
-}
-
-const SEARCH_URL = () => process.env.KOJY_SEARCH_URL ?? "https://html.duckduckgo.com/html/?q=";
+// The DuckDuckGo page parser moved to webSearch.ts with the search services.
+export { parseSearchResults } from "./webSearch.js";
 
 /** Runs one of the code tools; null when `name` isn't one. */
 export async function runCodeTool(name: string, args: Args, ctx: ToolContext, h: CodeToolHelpers): Promise<ToolResult | null> {
@@ -216,17 +196,19 @@ export async function runCodeTool(name: string, args: Args, ctx: ToolContext, h:
     case "web_search": {
       const query = s(args.query).replace(/\s+/g, " ").trim().slice(0, 200);
       if (!query) return { ok: false, output: "Give something to search for.", summary: "Empty search" };
-      try {
-        const page = await fetchPublic(SEARCH_URL() + encodeURIComponent(query), undefined, { raw: true });
-        const results = page.status < 400 ? parseSearchResults(page.text) : [];
-        if (!results.length) {
-          return { ok: false, output: `The search found nothing usable (HTTP ${page.status}). Try other words, or read a known page with fetch_url (the library's docs site, https://pypi.org/pypi/<name>/json, or GitHub).`, summary: `Searched “${query.slice(0, 40)}”: no results` };
-        }
-        const list = results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ""}`).join("\n");
-        return { ok: true, output: `Results for "${query}" (read one with fetch_url):\n${untrusted(list)}`, summary: `Searched the web for “${query.slice(0, 40)}” (${results.length} results)` };
-      } catch (err) {
-        return { ok: false, output: `The search didn't work: ${(err as Error).message}. Read a known page with fetch_url instead.`, summary: "Web search failed" };
+      const found = await webSearch(query);
+      if (found.kind === "results") {
+        const list = found.results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ""}`).join("\n");
+        return { ok: true, output: `Results for "${query}" from ${found.source} (read one with fetch_url):\n${untrusted(list)}`, summary: `Searched the web for “${query.slice(0, 40)}” (${found.results.length} results)` };
       }
+      if (found.kind === "empty") {
+        return { ok: false, output: `The search worked but found nothing for "${query}". Try fewer or other words, or read a known page with fetch_url (the library's docs site, https://pypi.org/pypi/<name>/json, or GitHub).`, summary: `Searched “${query.slice(0, 40)}”: no results` };
+      }
+      return {
+        ok: false,
+        output: `Search is unavailable right now (${found.reasons.join("; ")}). This doesn't mean there are no results. Read a known page with fetch_url instead: the library's docs site, https://pypi.org/pypi/<name>/json, or its GitHub page. Tell the owner if you needed the search.`,
+        summary: "Web search unavailable",
+      };
     }
 
     default:

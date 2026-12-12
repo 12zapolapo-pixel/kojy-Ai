@@ -35,6 +35,33 @@ function Service({ name, ok, detail, hint }: { name: string; ok: boolean; detail
   );
 }
 
+interface PackageSite { ok: boolean; checkedAt: number; index: string; problem: string | null }
+
+/** Step 11: can bots install packages? The runner tries the package site with the bots' proxy and certificate settings. */
+function PackageSiteCard({ site, checking }: { site: PackageSite | null | undefined; checking: boolean }) {
+  const recheck = trpc.system.recheckPackageSite.useMutation();
+  const waiting = checking || (recheck.isSuccess && (!site || site.checkedAt < recheck.data.at));
+  const name = site?.index === "PyPI" || !site ? "PyPI" : site.index;
+  const ok = !!site?.ok;
+  return (
+    <div className={clsx("rounded-xl border p-4", !site || ok ? "border-line bg-ink/[0.03]" : "border-red-500/30 bg-red-500/5")}>
+      <div className="flex items-center gap-2">
+        <span className={clsx("w-2 h-2 rounded-full", !site ? "bg-ink/20" : ok ? "bg-co" : "bg-red-400")} />
+        <span className="text-sm text-ink">Package site ({name})</span>
+        <span className={clsx("ml-auto text-[11px]", !site ? "text-ink-3" : ok ? "text-co-ink" : "text-red-700")}>{!site ? "NOT CHECKED" : ok ? "REACHABLE" : "CAN'T REACH"}</span>
+      </div>
+      <p className={clsx("text-xs mt-2", ok || !site ? "text-ink-3" : "text-red-700")}>
+        {!site ? "The runner checks when it starts and every 10 minutes."
+          : ok ? `Bots can install packages. Checked ${ago(site.checkedAt)}.`
+            : `${site.problem ?? "Bots can't install packages."} (checked ${ago(site.checkedAt)})`}
+      </p>
+      <button type="button" className="mt-2 text-[11px] text-ink-2 underline disabled:opacity-50 disabled:no-underline" disabled={waiting || recheck.isPending}
+        onClick={() => recheck.mutate()}>{waiting ? "Checking…" : "Check again"}</button>
+      {recheck.isError && <p className="text-[11px] text-red-700 mt-1">{recheck.error.message}</p>}
+    </div>
+  );
+}
+
 function Meter({ label, used, total, unit }: { label: string; used: number; total: number; unit: string }) {
   const pct = total ? Math.min(100, Math.round((used / total) * 100)) : 0;
   return (
@@ -57,7 +84,7 @@ export default function InfraPage() {
 
   const runner = data.runner.heartbeat as null | { bots: number; rssMb: number; load: number[]; cpus: number; memTotalMb: number; memFreeMb: number; hostUptimeS: number; uptimeS: number; disk: { totalGb: number; freeGb: number } | null;
     sandbox?: { enabled: boolean; mode: string; reason: string; commandsAllowed: boolean };
-    runner?: RunnerId; projectsDir?: string; folderProblem?: string | null };
+    runner?: RunnerId; projectsDir?: string; folderProblem?: string | null; packageSite?: PackageSite | null; checkingPackageSite?: boolean };
   const standby = ((data.runner as { standby?: RunnerId[] }).standby ?? []);
   const worker = data.worker.heartbeat as null | { rssMb: number; uptimeS: number };
   const backup = data.backup as null | { ok: boolean; file?: string; size?: number; at: number; entries?: number; error?: string; drill?: Record<string, number> | null; drillAt?: number | null };
@@ -100,6 +127,7 @@ export default function InfraPage() {
             hint="Python bots are not running: docker compose logs runner" />
           <Service name="Background worker" ok={data.worker.ok} detail={worker ? `${worker.rssMb} MB · up ${dur(worker.uptimeS)}` : "No heartbeat"} hint="Backups, emails and JS bot start/stop need it: docker compose logs worker" />
           <Service name="Live updates (WebSocket)" ok={ws.connected} detail={ws.connected ? `${ws.latency ?? "?"} ms` : "Not connected from this browser"} />
+          {runner && <PackageSiteCard site={runner.packageSite} checking={!!runner.checkingPackageSite} />}
         </div>
 
         {runner && (
@@ -117,6 +145,7 @@ export default function InfraPage() {
             <p className="text-xs text-ink-2">🐍 Python: {sum(py)} total · {py.running ?? 0} running{py.crashed ? ` · ${py.crashed} crashed` : ""}{py.error ? ` · ${py.error} error` : ""}</p>
             <p className="text-xs text-ink-2">JS: {sum(js)} total · {js.online ?? 0} online{js.error ? ` · ${js.error} error` : ""}{js.suspended ? ` · ${js.suspended} suspended` : ""}</p>
             <p className="text-xs text-ink-3 pt-2">Coder AI: {data.ai.groq ? "Groq key set" : "no Groq key — set GROQ_API_KEY in .env"} · Alerts: {data.ai.alertsWebhook ? "webhook on" : "set ALERT_WEBHOOK_URL in .env to get alerts in Discord"}</p>
+            <p className="text-xs text-ink-3">Kojy's web search: {data.search.join(", then ")}{data.search.length === 1 ? " (set BRAVE_SEARCH_API_KEY, TAVILY_API_KEY or SERPER_API_KEY in .env for a steadier search service)" : ""}</p>
           </section>
 
           <section className={clsx("border rounded-xl p-4 space-y-2", backup && !backup.ok ? "border-red-500/30 bg-red-500/5" : backupStale ? "border-amber-500/30 bg-amber-500/5" : "border-line bg-ink/[0.02]")}>

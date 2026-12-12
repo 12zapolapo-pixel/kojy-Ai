@@ -19,7 +19,8 @@ import { createLogger } from "./logger.js";
 import { configureErrorReporting, flushErrors, installCrashReporting } from "@kojyai/shared/error-reporting";
 import { Supervisor, PROJECTS_DIR, VENVS_DIR } from "./supervisor.js";
 import { RunnerLock, describeRunner } from "./runnerLock.js";
-import { FOLDER_KEY, folderId, folderMismatch, type FolderAnnouncement } from "@kojyai/shared/projects";
+import { FOLDER_KEY, PACKAGE_SITE_RECHECK_KEY, folderId, folderMismatch, type FolderAnnouncement } from "@kojyai/shared/projects";
+import type { PackageSiteStatus } from "./pipErrors.js";
 import { initSandbox, sandboxReport } from "./sandbox.js";
 import { Agent } from "./agent/agent.js";
 import { setUsageSink } from "./agent/groq.js";
@@ -156,7 +157,22 @@ async function main(): Promise<void> {
   // bots' volume, so it reports disk space too). Expires if the runner dies.
   const projectsDir = PROJECTS_DIR;
   let folderProblem: string | null = null;
+  // Step 11: can bots reach the package site (PyPI or PIP_INDEX_URL)? Checked
+  // every 10 minutes, or right away when the Status page asks.
+  let packageSite: PackageSiteStatus | null = null;
+  let checkingSite = false;
+  const checkSite = async () => {
+    if (checkingSite) return;
+    checkingSite = true;
+    try {
+      packageSite = await supervisor.checkPackageSite();
+      if (!packageSite.ok) log.warn(packageSite.problem ?? "Can't reach the package site");
+    } finally { checkingSite = false; }
+  };
+  void checkSite();
+  setInterval(() => void checkSite(), 10 * 60_000).unref();
   const beat = async () => {
+    if (await redis.getdel(PACKAGE_SITE_RECHECK_KEY).catch(() => null)) await checkSite();
     // The website may have been moved to another folder since this runner started.
     folderProblem = (await checkFolder(redis, false).catch(() => ({ problem: folderProblem }))).problem;
     if (folderProblem) log.error(folderProblem);
@@ -170,7 +186,7 @@ async function main(): Promise<void> {
       load: os.loadavg().map((n) => +n.toFixed(2)), cpus: os.cpus().length,
       memTotalMb: Math.round(os.totalmem() / 1048576), memFreeMb: Math.round(os.freemem() / 1048576),
       uptimeS: Math.round(process.uptime()), hostUptimeS: Math.round(os.uptime()), disk, sandbox: sandboxReport(),
-      runner: lock.me, projectsDir: PROJECTS_DIR, folderProblem,
+      runner: lock.me, projectsDir: PROJECTS_DIR, folderProblem, packageSite, checkingPackageSite: checkingSite,
     }), "EX", 60).catch(() => undefined);
   };
   void beat();

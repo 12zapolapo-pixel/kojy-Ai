@@ -14,6 +14,9 @@ import { router, protectedProc } from "../../trpc.js";
 import { schema } from "../../db/client.js";
 import { getRedis } from "../../utils/redis.js";
 import { queueCounts } from "../../jobs/queues.js";
+import { PACKAGE_SITE_RECHECK_KEY } from "@kojyai/shared/projects";
+
+const keySet = (v: string | undefined) => !!v && !!v.trim() && !/placeholder|^your[_-]/i.test(v);
 
 const adminOnly = protectedProc.use(({ ctx, next }) => {
   if (ctx.user.role !== "admin" && ctx.user.role !== "superadmin") throw new TRPCError({ code: "FORBIDDEN", message: "Administrator access required." });
@@ -73,7 +76,22 @@ export const systemRouter = router({
       queues,
       bots: { js: tally(jsBots), python: tally(pyBots) },
       ai: { groq: !!process.env.GROQ_API_KEY && !process.env.GROQ_API_KEY.includes("placeholder"), alertsWebhook: !!process.env.ALERT_WEBHOOK_URL },
+      // Kojy's web_search tries these in order (apps/runner/src/agent/webSearch.ts).
+      search: [
+        ...(keySet(process.env.BRAVE_SEARCH_API_KEY) ? ["Brave Search"] : []),
+        ...(keySet(process.env.TAVILY_API_KEY) ? ["Tavily"] : []),
+        ...(keySet(process.env.SERPER_API_KEY) ? ["Serper"] : []),
+        "the DuckDuckGo page",
+      ],
     };
+  }),
+
+  /** Asks the runner to check right away whether bots can reach the package site (PyPI). */
+  recheckPackageSite: adminOnly.mutation(async () => {
+    const redis = getRedis();
+    if (!redis) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Redis isn't connected, so the runner can't be asked." });
+    await redis.set(PACKAGE_SITE_RECHECK_KEY, "1", "EX", 120);
+    return { at: Date.now() };
   }),
 
   /** What the website should show: billing/email are optional and off by default. */

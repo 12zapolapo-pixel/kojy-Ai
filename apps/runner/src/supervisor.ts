@@ -20,6 +20,7 @@
 import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync, renameSync, appendFileSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import type { Database } from "@kojyai/db";
@@ -28,6 +29,7 @@ import { decryptApiKey, radioToken } from "@kojyai/shared/crypto";
 import { ActivityRecorder, notifyUser, sendAlert } from "@kojyai/db";
 import { createLogger } from "./logger.js";
 import { captureAs, grantDir, grantDirOnce, sandboxUid, spawnAs, type Sandboxed } from "./sandbox.js";
+import { checkPackageSite, explainPipFailure, type PackageSiteStatus } from "./pipErrors.js";
 import { HIGHRISE_SDK, baseRequirementsFor, describeInstallCheck, parseBrokenImports, parsePipCheck, venvHasHighriseSdk, type InstallCheck } from "./baseRequirements.js";
 import { CONNECTED_PREFIX, NOT_MODERATOR_MARK, PLATFORM_RESTART_LINE, ROOM_RIGHTS_PREFIX } from "./agent/botHealth.js";
 import { DISCORD_CONNECTED } from "./agent/discord.js";
@@ -399,6 +401,7 @@ export class Supervisor {
       retry = p?.desiredState === "running";
     } catch { /* database unreachable: keep trying */ }
     const note = retry ? ` — trying again in ${delay}s` : "";
+    if (note) message = message.replace(/\.$/, "");
     this.console(uuid, "system", `✖ ${message}${note}`);
     await this.setStatus(uuid, "error", `${message.slice(0, 450)}${note}`).catch(() => undefined);
     if (retry) this.startLater(uuid, delay);
@@ -1072,10 +1075,18 @@ export class Supervisor {
     this.console(uuid, "system", "Installing packages (first run or requirements.txt changed)…");
     const args = ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", ...base];
     if (reqText.trim()) args.push("-r", reqFile);
-    await this.exec(uuid, uid, python, args, dir);
+    await this.exec(uuid, uid, python, args, dir, explainPipFailure);
     writeFileSync(marker, hash);
     await this.checkInstall(uuid, uid, python, dir).catch((err: unknown) => log.warn({ err, uuid }, "Could not check the installed packages"));
     return python;
+  }
+
+  /**
+   * Whether this server reaches the package index the way bots' pip will
+   * (same proxy and certificate settings). For the Status page.
+   */
+  checkPackageSite(): Promise<PackageSiteStatus> {
+    return checkPackageSite(PYTHON_BIN, { ...baseEnv(), HOME: os.tmpdir() });
   }
 
   /** The bot's entrypoint, from the database (null when it has none or isn't found). */
@@ -1102,15 +1113,32 @@ export class Supervisor {
     return check;
   }
 
-  private exec(uuid: string, uid: number, cmd: string, args: string[], cwd: string): Promise<void> {
+  /**
+   * Runs a setup command (venv, pip) with its output in the console. With
+   * `explain`, a failure's error is the plain reason found in the output
+   * ("Can't reach PyPI: proxy problem …") instead of "failed (exit 1)".
+   */
+  private exec(uuid: string, uid: number, cmd: string, args: string[], cwd: string, explain?: (output: string, env: NodeJS.ProcessEnv) => { message: string } | null): Promise<void> {
     return new Promise((resolve, reject) => {
       // Per-project pip cache: a shared one would let one project's install
       // plant files another project's install picks up.
       const venv = path.join(VENVS_DIR, uuid);
-      const { child } = spawnAs(uid, cmd, args, { cwd, env: { ...baseEnv(), HOME: venv, PIP_CACHE_DIR: path.join(venv, ".pip-cache") }, stdio: ["ignore", "pipe", "pipe"] });
+      const env = { ...baseEnv(), HOME: venv, PIP_CACHE_DIR: path.join(venv, ".pip-cache") };
+      const { child } = spawnAs(uid, cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
       this.pipe(uuid, child);
+      // The last of the output, for explaining a failure.
+      let tail = "";
+      if (explain) {
+        const keep = (c: Buffer | string) => { tail = (tail + c.toString()).slice(-20_000); };
+        child.stdout?.on("data", keep);
+        child.stderr?.on("data", keep);
+      }
       child.once("error", reject);
-      child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${path.basename(cmd)} ${args.slice(0, 3).join(" ")} failed (exit ${code})`))));
+      child.once("exit", (code) => {
+        if (code === 0) return resolve();
+        const why = explain?.(tail, env)?.message;
+        reject(new Error(why ?? `${path.basename(cmd)} ${args.slice(0, 3).join(" ")} failed (exit ${code})`));
+      });
     });
   }
 
