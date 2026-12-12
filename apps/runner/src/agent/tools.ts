@@ -38,6 +38,7 @@ import { CODE_TOOL_SPECS, runCodeTool } from "./codeTools.js";
 import { DEV_TOOL_SPECS, runDevTool, syntaxNote } from "./devTools.js";
 import { OPS_TOOL_SPECS, runOpsTool, startupReport } from "./opsTools.js";
 import { PERF_TOOL_SPECS, runPerfTool } from "./perfTools.js";
+import { mypyArgs, mypyMissing, projectNames, sourceReader, sureBugsFromMypy, type SureBug } from "./sureBugs.js";
 
 export type Project = typeof botProjects.$inferSelect;
 
@@ -200,10 +201,24 @@ async function ruffFindings(uid: number, work: string, env: NodeJS.ProcessEnv): 
   return { errors, warnings };
 }
 
+/**
+ * check_code's sure bugs (sureBugs.ts): mypy's findings that fail every time
+ * the line runs, about the bot's own code. [] when mypy isn't installed.
+ */
+async function sureBugs(uid: number, python: string, dir: string, uuid: string): Promise<SureBug[]> {
+  const cache = path.join(VENVS_DIR, uuid, ".mypy_cache");
+  try { mkdirSync(cache, { recursive: true }); grantDir(cache, uid); } catch { return []; }
+  const r = await runCapture(uid, process.env.KOJY_MYPY ?? "mypy", mypyArgs(python, cache), dir, { PATH: process.env.PATH, HOME: cache, MYPY_FORCE_COLOR: "0" }, 120_000);
+  if (mypyMissing(r.code, r.out)) return [];
+  return sureBugsFromMypy(r.out, projectNames(dir), sourceReader(dir));
+}
+
 async function staticProblems(uid: number, python: string, work: string, env: NodeJS.ProcessEnv, warnings: string[] = []): Promise<string[]> {
   const out: string[] = [];
   const imports = await runCapture(uid, python, [CODECHECK], work, env, 60_000);
   for (const line of imports.out.split("\n")) {
+    const local = /^NOLOCAL ([\w.]+)\|(.+)$/.exec(line.trim());
+    if (local) { out.push(`- ${local[2]}: uses "${local[1]}", but the bot has no such file or folder — fix the name, or create it.`); continue; }
     const m = /^MISSING ([\w.]+)\|(.+)$/.exec(line.trim());
     if (!m) continue;
     const pip = packageFor(m[1]!);
@@ -670,10 +685,15 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         try {
           cpSync(dir, work, { recursive: true, filter: (src) => !/[/\\](\.git|node_modules|__pycache__|data)$/.test(src) });
           grantDir(work, uid);
+          // mypy reads the real folder (its cache is kept per bot); it runs while the rest is checked.
+          const sure = sureBugs(uid, python, dir, uuid).catch(() => [] as SureBug[]);
           const compile = await runCapture(uid, python, ["-m", "compileall", "-q", "-x", "(^|/)(\\.|venv|node_modules)", "."], work, env, 60_000);
           if (compile.code !== 0) return { ok: false, output: clip(`Syntax errors:\n${compile.out}`), summary: "Code check: syntax errors" };
           const warnings: string[] = [];
-          const problems = await staticProblems(uid, python, work, env, warnings);
+          const found = await staticProblems(uid, python, work, env, warnings);
+          // Sure bugs first; a line pyflakes already reported isn't said twice.
+          const bugs = (await sure).filter((b) => !found.some((p) => p.startsWith(`- ${b.where}:`)));
+          const problems = [...bugs.map((b) => `- ${b.where}: ${b.text}`), ...found].slice(0, 40);
           const warn = warnings.length ? `\nWarnings (not failures, but worth fixing — blocking calls freeze the bot):\n${warnings.slice(0, 15).join("\n")}` : "";
           if (problems.length) {
             return { ok: false, output: clip(`${fixed}All files compile, but these would fail when the code runs:\n${problems.join("\n")}${warn}`), summary: `Code check: ${problems.length} problem${problems.length === 1 ? "" : "s"} found` };

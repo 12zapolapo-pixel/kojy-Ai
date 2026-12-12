@@ -39,6 +39,7 @@ import type { ToolContext, ToolResult } from "./tools.js";
 import type { CodeToolHelpers } from "./codeTools.js";
 import { CODEINTEL, PERFTOOLS, VENVS_DIR } from "../supervisor.js";
 import { grantDir, sandboxUid } from "../sandbox.js";
+import { mypyArgs, mypyMissing } from "./sureBugs.js";
 import { untrusted } from "./prompt.js";
 
 type Args = Record<string, unknown>;
@@ -276,10 +277,8 @@ async function typeCheck(ctx: ToolContext, args: Args, h: CodeToolHelpers): Prom
   mkdirSync(cache, { recursive: true });
   grantDir(cache, uid);
   grantDir(dir, uid);
-  const r = await h.runCapture(uid, MYPY(), ["--python-executable", python, "--ignore-missing-imports", "--check-untyped-defs", "--no-color-output", "--no-error-summary",
-    "--show-error-codes", "--hide-error-context", "--follow-imports", "silent", "--cache-dir", cache, "--exclude", "(^|/)(venv|\\.venv|data|node_modules)/", target],
-  dir, { PATH: process.env.PATH, HOME: cache, MYPY_FORCE_COLOR: "0" }, 120_000);
-  if (r.code === -1 || /command not found|No such file or directory: 'mypy'|ENOENT/.test(r.out)) return { ok: false, output: "mypy isn't installed here, so types can't be checked (check_code still works).", summary: "Type check unavailable" };
+  const r = await h.runCapture(uid, MYPY(), mypyArgs(python, cache, target), dir, { PATH: process.env.PATH, HOME: cache, MYPY_FORCE_COLOR: "0" }, 120_000);
+  if (mypyMissing(r.code, r.out)) return { ok: false, output: "mypy isn't installed here, so types can't be checked (check_code still works).", summary: "Type check unavailable" };
   const { bugs, hints } = readMypy(r.out);
   const total = [...bugs.values()].reduce((a, l) => a + l.length, 0);
   const hintNote = hints ? `\n(${hints} type-hint note${hints === 1 ? "" : "s"} too — missing or loose annotations, not bugs; leave them unless the owner wants full typing.)` : "";
