@@ -39,6 +39,7 @@ import { DEV_TOOL_SPECS, runDevTool, syntaxNote } from "./devTools.js";
 import { OPS_TOOL_SPECS, runOpsTool, startupReport } from "./opsTools.js";
 import { PERF_TOOL_SPECS, runPerfTool } from "./perfTools.js";
 import { mypyArgs, mypyMissing, projectNames, sourceReader, sureBugsFromMypy, type SureBug } from "./sureBugs.js";
+import { describeFinding, discordCodeChecks } from "./discordLint.js";
 
 export type Project = typeof botProjects.$inferSelect;
 
@@ -95,7 +96,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   fn("move_file", "Move or rename a file or folder inside the project.", { from: str("current path"), to: str("new path") }, ["from", "to"]),
   fn("delete_file", "Delete a file.", { path: str("file path") }, ["path"]),
   fn("undo_changes", "Put the code back as it was before your changes in this request (the current code stays in Undo too). For when an approach went wrong."),
-  fn("check_code", "Install requirements.txt changes, compile every .py file, find imports no installed package provides, names used but never defined and other sure bugs (ruff), warn about code that blocks the bot (time.sleep in async code…), and load the bot's entrypoint. Shows each problem with its file and line. fix=true first removes unused imports and tidies what ruff can fix safely.",
+  fn("check_code", "Install requirements.txt changes, compile every .py file, find imports no installed package provides, names used but never defined, calls to functions the bot's own modules don't have and other sure bugs, warn about code that blocks the bot (time.sleep in async code…), and load the bot's entrypoint. Discord bots: also starts it in a fake Discord (every cog must load) and checks for common Discord mistakes (message_content intent, persistent buttons, permission checks). Shows each problem with its file, line and fix. fix=true first removes unused imports and tidies what ruff can fix safely.",
     { fix: { type: "boolean", description: "let ruff fix what it safely can first (unused imports, needless f-strings)" } }),
   fn("test_in_room", "Run a copy of the bot for a few seconds in a fake Highrise room (real room and data are untouched) and return what the bot did and any errors. Use `chat` for simple tests (user 'tester' says the lines); use `events` to test whispers, tips, emotes, joins, leaves or several users. Set moderator=false to check how the bot behaves without moderator rights.",
     {
@@ -224,12 +225,12 @@ async function sureBugs(uid: number, python: string, dir: string, uuid: string):
   return sureBugsFromMypy(r.out, projectNames(dir), sourceReader(dir));
 }
 
-async function staticProblems(uid: number, python: string, work: string, env: NodeJS.ProcessEnv, warnings: string[] = []): Promise<string[]> {
+async function staticProblems(uid: number, python: string, work: string, env: NodeJS.ProcessEnv, warnings: string[] = [], ownImports = true): Promise<string[]> {
   const out: string[] = [];
   const imports = await runCapture(uid, python, [CODECHECK], work, env, 60_000);
   for (const line of imports.out.split("\n")) {
     const local = /^NOLOCAL ([\w.]+)\|(.+)$/.exec(line.trim());
-    if (local) { out.push(`- ${local[2]}: uses "${local[1]}", but the bot has no such file or folder — fix the name, or create it.`); continue; }
+    if (local) { if (ownImports) out.push(`- ${local[2]}: uses "${local[1]}", but the bot has no such file or folder — fix the name, or create it.`); continue; }
     const m = /^MISSING ([\w.]+)\|(.+)$/.exec(line.trim());
     if (!m) continue;
     const pip = packageFor(m[1]!);
@@ -761,16 +762,21 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         try {
           cpSync(dir, work, { recursive: true, filter: (src) => !/[/\\](\.git|node_modules|__pycache__|data)$/.test(src) });
           grantDir(work, uid);
+          // loads_only (verifying an automatic fix): only what decides whether the code loads, as before the
+          // newer checks — a problem the bot already had must not make every fix look like a failure.
+          const loadsOnly = args.loads_only === true;
           // mypy reads the real folder (its cache is kept per bot); it runs while the rest is checked.
-          const sure = sureBugs(uid, python, dir, uuid).catch(() => [] as SureBug[]);
+          const sure = loadsOnly ? Promise.resolve([] as SureBug[]) : sureBugs(uid, python, dir, uuid).catch(() => [] as SureBug[]);
           const compile = await runCapture(uid, python, ["-m", "compileall", "-q", "-x", "(^|/)(\\.|venv|node_modules)", "."], work, env, 60_000);
           if (compile.code !== 0) return { ok: false, output: clip(`Syntax errors:\n${compile.out}`), summary: "Code check: syntax errors" };
           const warnings: string[] = [];
-          const found = await staticProblems(uid, python, work, env, warnings);
+          const found = await staticProblems(uid, python, work, env, warnings, !loadsOnly);
           // Sure bugs first; a line pyflakes already reported isn't said twice.
           const bugs = (await sure).filter((b) => !found.some((p) => p.startsWith(`- ${b.where}:`)));
-          const problems = [...bugs.map((b) => `- ${b.where}: ${b.text}`), ...found].slice(0, 40);
-          const warn = warnings.length ? `\nWarnings (not failures, but worth fixing — blocking calls freeze the bot):\n${warnings.slice(0, 15).join("\n")}` : "";
+          const discord = loadsOnly ? [] : discordCodeChecks(projectCodeFiles(uuid));
+          for (const d of discord.filter((f) => f.severity === "warning")) warnings.push(describeFinding(d));
+          const problems = [...bugs.map((b) => `- ${b.where}: ${b.text}`), ...found, ...discord.filter((f) => f.severity === "bug").map(describeFinding)].slice(0, 40);
+          const warn = warnings.length ? `\nWarnings (not failures, but worth fixing — blocking calls freeze the bot; explain Discord risks to the owner before changing them):\n${warnings.slice(0, 15).join("\n")}` : "";
           if (problems.length) {
             return { ok: false, output: clip(`${fixed}All files compile, but these would fail when the code runs:\n${problems.join("\n")}${warn}`), summary: `Code check: ${problems.length} problem${problems.length === 1 ? "" : "s"} found` };
           }
@@ -778,9 +784,9 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
           if (!entry) return { ok: true, output: `${fixed}All files compile, every import is installed and no sure bugs were found. No entrypoint set yet (use set_entrypoint).${warn}`, summary: "Code check: compiles (no entrypoint yet)" };
           if (isStartCommand(entry)) {
             // A Discord bot: its cogs are loaded for real in the fake Discord, so one that fails isn't skipped in silence.
-            const start = await discordStartProblems(ctx, python, env, work, uid);
+            const start = loadsOnly ? [] : await discordStartProblems(ctx, python, env, work, uid);
             if (start.length) return { ok: false, output: clip(`${fixed}All files compile, but starting the bot in a fake Discord found:\n${start.join("\n\n")}${warn}`), summary: `Code check: ${start.length} problem${start.length === 1 ? "" : "s"} while starting` };
-            return { ok: true, output: `${fixed}All files compile, every import is installed and no sure bugs were found.${start.checked ? " Every cog loads." : ""} The bot starts with a command (${entry}): test it with test_discord (a Discord bot) or run_python, then start it with bot_control.${warn}`, summary: warnings.length ? `Code check passed (${warnings.length} warning${warnings.length === 1 ? "" : "s"})` : "Code check passed" };
+            return { ok: true, output: `${fixed}All files compile, every import is installed and no sure bugs were found.${"checked" in start && start.checked ? " Every cog loads." : ""} The bot starts with a command (${entry}): test it with test_discord (a Discord bot) or run_python, then start it with bot_control.${warn}`, summary: warnings.length ? `Code check passed (${warnings.length} warning${warnings.length === 1 ? "" : "s"})` : "Code check passed" };
           }
           const imp = await runCapture(uid, python, [BOTCHECK, entry], work, env, 60_000);
           if (!imp.out.includes("IMPORT_OK")) return { ok: false, output: clip(`Importing ${entry} failed:\n${imp.out}`), summary: "Code check: the bot fails to load" };

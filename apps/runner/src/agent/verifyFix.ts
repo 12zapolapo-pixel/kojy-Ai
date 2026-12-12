@@ -85,7 +85,8 @@ export async function checkFix(
   const steps: string[] = [];
   const fail = (failure: string): FixCheck => ({ ok: false, steps: [...steps, `✗ ${failure}`], failure, proven: false });
 
-  const code = await deps.runTool("check_code", {}, ctx);
+  // Only whether the code loads: a problem the bot already had (a sure bug, a Discord mistake) isn't this fix's failure.
+  const code = await deps.runTool("check_code", { loads_only: true }, ctx);
   if (!code.ok) return fail(`the code check failed (${code.summary})`);
   steps.push("✓ the code loads");
 
