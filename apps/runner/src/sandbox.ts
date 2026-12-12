@@ -164,6 +164,23 @@ export function spawnAs(uid: number, cmd: string, args: string[], opts: SpawnOpt
   return { child, kill };
 }
 
+/** Runs `cmd` as the project's user and collects its output (stdout and stderr, up to 20,000 characters); killed after `timeoutMs`. */
+export function captureAs(uid: number, cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ code: number | null; out: string }> {
+  return new Promise((resolve) => {
+    let started: Sandboxed;
+    try { started = spawnAs(uid, cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] }); }
+    catch (e) { resolve({ code: -1, out: (e as Error).message }); return; }
+    const { child, kill } = started;
+    let out = "";
+    const add = (d: Buffer) => { if (out.length < 20_000) out += d.toString("utf8"); };
+    child.stdout?.on("data", add);
+    child.stderr?.on("data", add);
+    const timer = setTimeout(() => kill("SIGKILL"), timeoutMs);
+    child.once("error", (e) => { clearTimeout(timer); resolve({ code: -1, out: e.message }); });
+    child.once("exit", (code) => { clearTimeout(timer); resolve({ code, out }); });
+  });
+}
+
 function signalNumber(signal: NodeJS.Signals): number {
   const map: Partial<Record<NodeJS.Signals, number>> = { SIGTERM: 15, SIGKILL: 9, SIGINT: 2, SIGHUP: 1 };
   return map[signal] ?? 15;

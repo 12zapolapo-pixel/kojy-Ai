@@ -7,7 +7,13 @@ own virtualenv and user:
 Prints one line per missing top-level module:
     MISSING <module>|<file>:<line>
 
-Only reads the code (ast); nothing is imported or run. Skipped: the
+With --load (run by the supervisor after every install), each package that
+is found is also imported for real, and one that fails to import prints:
+    BROKEN <module>|<file>:<line>|<error>
+That catches a package that is installed but can't load, for example because
+another package pinned an old version of a library it needs.
+
+Without --load only the code is read (ast); nothing is imported or run. Skipped: the
 standard library, the project's own modules and packages, relative imports,
 and imports inside `try: ... except ImportError` (optional dependencies).
 """
@@ -67,7 +73,20 @@ def imports(tree: ast.AST):
     yield from walk(tree, False)
 
 
+def load_error(module: str) -> str | None:
+    """Imports a package; the error in one line, or None when it loads."""
+    try:
+        importlib.import_module(module)
+    except BaseException as e:  # noqa: BLE001 - a package can raise anything, even SystemExit
+        if isinstance(e, KeyboardInterrupt):
+            raise
+        text = f"{type(e).__name__}: {e}".replace("\n", " ").replace("|", "/")
+        return text[:300]
+    return None
+
+
 def main() -> None:
+    load = "--load" in sys.argv[1:]
     root = os.getcwd()
     sys.path.insert(0, root)
     local = local_modules(root)
@@ -93,9 +112,13 @@ def main() -> None:
                     found = importlib.util.find_spec(module) is not None
                 except (ImportError, ValueError):
                     found = False
+                seen.add(module)
                 if not found:
-                    seen.add(module)
                     print(f"MISSING {module}|{rel}:{line}", flush=True)
+                elif load:
+                    error = load_error(module)
+                    if error:
+                        print(f"BROKEN {module}|{rel}:{line}|{error}", flush=True)
 
 
 if __name__ == "__main__":

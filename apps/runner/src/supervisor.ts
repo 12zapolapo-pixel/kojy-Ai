@@ -27,7 +27,8 @@ import { botProjects, projectSecrets } from "@kojyai/db/schema";
 import { decryptApiKey, radioToken } from "@kojyai/shared/crypto";
 import { ActivityRecorder, notifyUser, sendAlert } from "@kojyai/db";
 import { createLogger } from "./logger.js";
-import { grantDir, grantDirOnce, sandboxUid, spawnAs, type Sandboxed } from "./sandbox.js";
+import { captureAs, grantDir, grantDirOnce, sandboxUid, spawnAs, type Sandboxed } from "./sandbox.js";
+import { HIGHRISE_SDK, baseRequirementsFor, describeInstallCheck, parseBrokenImports, parsePipCheck, venvHasHighriseSdk, type InstallCheck } from "./baseRequirements.js";
 import { CONNECTED_PREFIX, NOT_MODERATOR_MARK, PLATFORM_RESTART_LINE, ROOM_RIGHTS_PREFIX } from "./agent/botHealth.js";
 import { DISCORD_CONNECTED } from "./agent/discord.js";
 import { HostRunner, type HostRef, type HostRunnerOptions, type RunProject } from "./hostRunner.js";
@@ -106,8 +107,14 @@ const STUCK_AFTER_MS = 10 * 60_000;
 /** How often bots waiting for a free server on their bot host try again. */
 const PENDING_HOST_EVERY_MS = 30 * 60_000;
 
-/** Always installed next to the project's own requirements.txt. */
-const BASE_REQUIREMENTS = ["highrise-bot-sdk==25.1.0", "setuptools<82"];
+/**
+ * What a bot host installs next to a bot's requirements.txt. Hosts run
+ * Highrise bots only (start commands run here), so they always get the SDK;
+ * here each bot gets what its kind needs (baseRequirements.ts).
+ */
+const HOST_BASE_REQUIREMENTS = [HIGHRISE_SDK, "setuptools<82"];
+/** Where the post-install check's findings are kept (in the venv: they belong to that install). */
+export const INSTALL_CHECK_FILE = ".kojy-install-check.json";
 
 type ProjectRow = typeof botProjects.$inferSelect;
 type Status = ProjectRow["status"];
@@ -236,7 +243,7 @@ export class Supervisor {
       report: (uuid, project, raw) => this.onReport(uuid, project, raw),
       ownerProblem: (uuid, project, summary, note) => void this.ownerProblem(uuid, project, summary, note).catch((err: unknown) => log.warn({ err, uuid }, "Could not keep the problem")),
     }, {
-      launcherPath: LAUNCHER, starterPath: HOSTSTART, baseRequirements: BASE_REQUIREMENTS,
+      launcherPath: LAUNCHER, starterPath: HOSTSTART, baseRequirements: HOST_BASE_REQUIREMENTS,
       secrets: (row) => this.secrets(row), ...hostTesting,
     });
   }
@@ -322,7 +329,7 @@ export class Supervisor {
         this.console(uuid, "system", "Fresh start: installing its packages again from scratch");
       }
       await this.setStatus(uuid, "installing", "Installing Python packages…");
-      const python = await this.ensureVenv(uuid, dir, project.id);
+      const python = await this.ensureVenv(uuid, dir, project.id, project.entrypoint);
 
       const env = await this.botEnv(project, python, dir);
       const uid = sandboxUid(project.id); // ensureVenv already granted it the folders
@@ -1031,11 +1038,21 @@ export class Supervisor {
 
   /**
    * One venv per project. Packages are reinstalled only when requirements.txt
-   * changes (its hash is stored in the venv).
+   * (or the base packages for the bot's kind) change: the hash is stored in
+   * the venv. `entrypoint` decides the kind; looked up when not given.
    */
-  async ensureVenv(uuid: string, dir: string, projectId: number): Promise<string> {
+  async ensureVenv(uuid: string, dir: string, projectId: number, entrypoint?: string | null): Promise<string> {
     const venv = path.join(VENVS_DIR, uuid);
     const python = path.join(venv, "bin", "python");
+    const ep = entrypoint !== undefined ? entrypoint : await this.entrypointOf(uuid);
+    const base = baseRequirementsFor(dir, ep);
+    // A venv made when every bot got the Highrise SDK: its pins (old
+    // typing_extensions) stay behind after an uninstall, so it starts clean.
+    // Never under a running bot, which still imports from it.
+    if (!base.includes(HIGHRISE_SDK) && !this.procs.has(uuid) && venvHasHighriseSdk(venv)) {
+      this.console(uuid, "system", "Rebuilding the Python environment without the Highrise package (this bot doesn't use it, and its old pinned libraries break newer ones)…");
+      rmSync(venv, { recursive: true, force: true });
+    }
     // The project's own user creates the venv and runs pip (setup.py scripts
     // run there), so it needs its folder; requirements.txt lives in `dir`.
     const uid = sandboxUid(projectId);
@@ -1048,16 +1065,41 @@ export class Supervisor {
     }
     const reqFile = path.join(dir, "requirements.txt");
     const reqText = existsSync(reqFile) ? readFileSync(reqFile, "utf8") : "";
-    const hash = createHash("sha256").update(BASE_REQUIREMENTS.join("\n") + "\n" + reqText).digest("hex");
+    const hash = createHash("sha256").update(base.join("\n") + "\n" + reqText).digest("hex");
     const marker = path.join(venv, ".kojy-requirements");
     if (existsSync(marker) && readFileSync(marker, "utf8") === hash) return python;
 
     this.console(uuid, "system", "Installing packages (first run or requirements.txt changed)…");
-    const args = ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", ...BASE_REQUIREMENTS];
+    const args = ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", ...base];
     if (reqText.trim()) args.push("-r", reqFile);
     await this.exec(uuid, uid, python, args, dir);
     writeFileSync(marker, hash);
+    await this.checkInstall(uuid, uid, python, dir).catch((err: unknown) => log.warn({ err, uuid }, "Could not check the installed packages"));
     return python;
+  }
+
+  /** The bot's entrypoint, from the database (null when it has none or isn't found). */
+  private async entrypointOf(uuid: string): Promise<string | null> {
+    try {
+      const [row] = await this.db.select({ entrypoint: botProjects.entrypoint }).from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
+      return row?.entrypoint ?? null;
+    } catch { return null; }
+  }
+
+  /**
+   * After an install: `pip check` (requirements that aren't met) and a real
+   * import of every package the code imports. Each problem is one plain
+   * console line, and the findings are kept in the venv for the report card.
+   * Never fails the start: the bot may still run, and its own error says more.
+   */
+  private async checkInstall(uuid: string, uid: number, python: string, dir: string): Promise<InstallCheck> {
+    const env = { ...baseEnv(), HOME: path.join(VENVS_DIR, uuid), PYTHONDONTWRITEBYTECODE: "1" };
+    const pip = await captureAs(uid, python, ["-m", "pip", "check", "--disable-pip-version-check"], dir, env, 60_000);
+    const load = await captureAs(uid, python, [CODECHECK, "--load"], dir, env, 120_000);
+    const check: InstallCheck = { checkedAt: Date.now(), conflicts: parsePipCheck(pip.code, pip.out), broken: parseBrokenImports(load.out) };
+    for (const line of describeInstallCheck(check)) this.console(uuid, "system", line);
+    try { writeFileSync(path.join(VENVS_DIR, uuid, INSTALL_CHECK_FILE), JSON.stringify(check)); } catch { /* the venv went away */ }
+    return check;
   }
 
   private exec(uuid: string, uid: number, cmd: string, args: string[], cwd: string): Promise<void> {
@@ -1065,7 +1107,7 @@ export class Supervisor {
       // Per-project pip cache: a shared one would let one project's install
       // plant files another project's install picks up.
       const venv = path.join(VENVS_DIR, uuid);
-      const { child } = spawnAs(uid, cmd, args, { cwd, env: { ...baseEnv(), HOME: cwd, PIP_CACHE_DIR: path.join(venv, ".pip-cache") }, stdio: ["ignore", "pipe", "pipe"] });
+      const { child } = spawnAs(uid, cmd, args, { cwd, env: { ...baseEnv(), HOME: venv, PIP_CACHE_DIR: path.join(venv, ".pip-cache") }, stdio: ["ignore", "pipe", "pipe"] });
       this.pipe(uuid, child);
       child.once("error", reject);
       child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${path.basename(cmd)} ${args.slice(0, 3).join(" ")} failed (exit ${code})`))));

@@ -21,7 +21,7 @@ import {
 import type { Supervisor } from "../supervisor.js";
 import { BOTCHECK, CODECHECK, DISCORDTEST, LAUNCHER } from "../supervisor.js";
 import { runRoomTest, normalizeEvents, chatToEvents, ROOM_EVENT_TYPES, type RoomEvent } from "./mockRoom.js";
-import { grantDir, sandboxUid, spawnAs } from "../sandbox.js";
+import { captureAs, grantDir, sandboxUid } from "../sandbox.js";
 import type { ToolSpec } from "./groq.js";
 import { connectionReport, duration, formatConsole, stamp } from "./botHealth.js";
 import { IncidentLedger, describeIncidents } from "../incidents.js";
@@ -300,19 +300,7 @@ export function judgeDiscord(steps: { slash?: string; command?: string; user: st
 const clip = (s: string, max = 6000) => (s.length > max ? `${s.slice(0, max)}\n… (${s.length - max} more characters)` : s);
 
 function runCapture(uid: number, cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ code: number | null; out: string }> {
-  return new Promise((resolve) => {
-    let started: ReturnType<typeof spawnAs>;
-    try { started = spawnAs(uid, cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] }); }
-    catch (e) { resolve({ code: -1, out: (e as Error).message }); return; }
-    const { child, kill } = started;
-    let out = "";
-    const add = (d: Buffer) => { if (out.length < 20_000) out += d.toString("utf8"); };
-    child.stdout?.on("data", add);
-    child.stderr?.on("data", add);
-    const timer = setTimeout(() => kill("SIGKILL"), timeoutMs);
-    child.once("error", (e) => { clearTimeout(timer); resolve({ code: -1, out: e.message }); });
-    child.once("exit", (code) => { clearTimeout(timer); resolve({ code, out }); });
-  });
+  return captureAs(uid, cmd, args, cwd, env, timeoutMs);
 }
 
 /**
