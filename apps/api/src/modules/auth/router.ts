@@ -57,6 +57,7 @@ import { createLogger } from "../../utils/logger.js";
 import { getRedis } from "../../utils/redis.js";
 import { checkRateLimit, RATE_LIMITS, lookupIpIntelligence } from "@kojyai/security";
 import { emitSecurityEvent } from "../../events/security.js";
+import { emitAuditLog } from "../../events/audit.js";
 import { issueCode, deliverCode, type CodePurpose } from "./codes.js";
 import {
   signInWaitMs, recordSignInFailure, clearSignIn, clearAllSignIn, waitMessage, SIGN_IN,
@@ -462,6 +463,18 @@ export const authRouter = router({
         .where(eq(schema.users.id, user.id));
 
       log.info({ userId: user.id, ip: ctx.ip }, "User logged in");
+      const [signInOrg] = await ctx.db
+        .select({ orgId: schema.orgMembers.orgId })
+        .from(schema.orgMembers)
+        .where(eq(schema.orgMembers.userId, user.id))
+        .limit(1);
+      // Where each sign-in came from (address and browser), in the audit log.
+      await emitAuditLog(ctx.db, {
+        orgId: signInOrg?.orgId ?? null, actorId: user.id, actorType: "user",
+        action: "auth.login", resourceType: "user", resourceId: user.uuid,
+        afterState: { remember: input.remember === true },
+        ip: ctx.ip, userAgent: ctx.req.headers.get("user-agent"),
+      });
 
       return {
         sessionId,
@@ -687,6 +700,10 @@ export const authRouter = router({
         .where(eq(schema.sessions.userId, user.id));
 
       log.info({ userId: user.id }, "Password reset successful — all sessions invalidated");
+      await emitAuditLog(ctx.db, {
+        actorId: user.id, actorType: "user", action: "auth.password_reset", resourceType: "user", resourceId: String(user.id),
+        ip: ctx.ip, userAgent: ctx.req.headers.get("user-agent"),
+      });
       return { success: true, message: "Password reset. Please log in with your new password." };
     }),
 

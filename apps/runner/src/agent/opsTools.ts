@@ -237,6 +237,21 @@ export function hardcodedTokens(rel: string, text: string): string[] {
   return out;
 }
 
+/**
+ * Syntax errors in ruff's concise output, first one per file. Newer ruff says
+ * "invalid-syntax:", older ones "SyntaxError:" or rule E999.
+ */
+export function ruffSyntaxErrors(out: string): { file: string; line: number; message: string }[] {
+  const found = new Map<string, { file: string; line: number; message: string }>();
+  for (const raw of out.split("\n")) {
+    const m = /^(.+?):(\d+):\d+: (?:invalid-syntax:|SyntaxError:|E999 (?:SyntaxError:)?)\s*(.*)$/.exec(raw.trim());
+    if (!m) continue;
+    const file = m[1]!.replace(/^\.\//, "");
+    if (!found.has(file)) found.set(file, { file, line: Number(m[2]), message: m[3]!.trim() });
+  }
+  return [...found.values()];
+}
+
 async function lintCode(ctx: ToolContext, args: Args, h: CodeToolHelpers): Promise<ToolResult> {
   const uuid = ctx.project.uuid;
   const dir = projectDir(uuid);
@@ -271,8 +286,11 @@ async function lintCode(ctx: ToolContext, args: Args, h: CodeToolHelpers): Promi
     "--select", rules.join(","), "--config", "lint.mccabe.max-complexity = 12", "--exclude", "venv,.venv,data,node_modules", target], dir, { PATH: process.env.PATH, HOME: dir }, 60_000);
   if (r.code === -1 || (/not found|No such file/.test(r.out) && !/:\d+:\d+:/.test(r.out))) return { ok: false, output: "ruff isn't installed here, so the review can't run (check_code still works).", summary: "Review unavailable" };
   const grouped = new Map<string, string[]>();
+  // Files that don't parse come first: "no problems" about them would be wrong.
+  const unparsable = ruffSyntaxErrors(r.out);
   for (const line of r.out.split("\n")) {
     const m = /^(.+?):(\d+):(\d+): ([A-Z]+\d+) (.*)$/.exec(line.trim());
+    if (m && m[4] === "E999") continue;
     if (!m) continue;
     const group = focus.find((f) => LINT_GROUPS[f]!.rules.some((x) => m[4]!.startsWith(x))) ?? "bugs";
     const list = grouped.get(group) ?? [];
@@ -289,6 +307,17 @@ async function lintCode(ctx: ToolContext, args: Args, h: CodeToolHelpers): Promi
     if (found.length) grouped.set("security", [...found, ...(grouped.get("security") ?? [])]);
   }
   const total = [...grouped.values()].reduce((a, l) => a + l.length, 0);
+  if (unparsable.length) {
+    const head = `${unparsable.map((u) => `${u.file} doesn't parse (line ${u.line}): ${u.message}`).join("\n")}\n`
+      + `${unparsable.length > 1 ? "These files weren't" : "It wasn't"} reviewed: fix ${unparsable.length > 1 ? "them" : "it"} first (check_code shows the details).`;
+    const parts = focus.filter((f) => grouped.get(f)?.length).map((f) => `${LINT_GROUPS[f]!.label} (${grouped.get(f)!.length}):\n${grouped.get(f)!.slice(0, 20).join("\n")}`);
+    return {
+      ok: false,
+      ...(fixDiff ? { diff: fixDiff } : {}),
+      output: clip(`${fixedNote}${head}${parts.length ? `\n\nIn the other files:\n\n${parts.join("\n\n")}` : ""}`, 9000),
+      summary: `Code review: ${unparsable[0]!.file} doesn't parse`,
+    };
+  }
   if (!total) return { ok: true, output: `${fixedNote}No ${focus.length === 4 ? "" : `${focus.join("/")} `}problems found.`, summary: fixedNote.startsWith("Fixed") ? "Code review: fixed everything it found" : "Code review: nothing found", ...(fixDiff ? { diff: fixDiff } : {}) };
   const parts = focus.filter((f) => grouped.get(f)?.length).map((f) => `${LINT_GROUPS[f]!.label} (${grouped.get(f)!.length}):\n${grouped.get(f)!.slice(0, 20).join("\n")}${grouped.get(f)!.length > 20 ? `\n… ${grouped.get(f)!.length - 20} more` : ""}`);
   const sec = grouped.get("security")?.length ?? 0;

@@ -377,10 +377,15 @@ KEEP = re.compile(r"^(on_[a-z_]+|test_\w+|setup|setup_hook|main|run|__\w+__)$")
 def metrics(target="."):
     files = [target] if os.path.isfile(target) else [os.path.normpath(os.path.join(target, f)) if target != "." else f for f in py_files(target)]
     funcs, defined, referenced, windows = [], {}, set(), {}
-    bodies, shapes, long_files = {}, {}, []
+    bodies, shapes, long_files, unparsable = {}, {}, [], []
     total_lines = 0
     for rel in files:
         tree, src = parse(rel)
+        if isinstance(tree, SyntaxError):
+            # Said first by the tool: "no problems" about a file that doesn't
+            # even parse would be wrong.
+            unparsable.append(f"{rel} (line {tree.lineno or '?'}): {tree.msg}")
+            continue
         if isinstance(tree, Exception):
             continue
         total_lines += len(src)
@@ -447,7 +452,7 @@ def metrics(target="."):
     similar = [v for v in shapes.values() if len(v) > 1 and tuple(v) not in exact]
     print(json.dumps({"files": len(files), "lines": total_lines, "functions": funcs, "unused": unused[:40],
                       "duplicates": dupes[:15], "same_functions": same_bodies[:10], "similar_functions": similar[:10],
-                      "long_files": long_files[:10]}))
+                      "long_files": long_files[:10], "unparsable": unparsable[:20]}))
 
 
 def main():

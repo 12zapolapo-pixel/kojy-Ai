@@ -16,7 +16,8 @@
  *   // Called from the settings router or an admin procedure
  */
 
-import { eq, and, inArray } from "drizzle-orm";
+import { eq, and, inArray, asc } from "drizzle-orm";
+import { listFiles, isPersistentData } from "@kojyai/shared/projects";
 import type { GdprExportData } from "@kojyai/security";
 import { schema }   from "../../db/client.js"; // FIX-2: schema re-exported from client.ts
 import { enqueue }  from "../../jobs/queues.js";
@@ -125,9 +126,12 @@ export async function exportUserData(
       : Promise.resolve([]),
   ]);
 
+  const pythonBots = await pythonBotsOf(db, userId);
+
   log.info({
     userId,
     bots:          bots.length,
+    pythonBots:    pythonBots.length,
     memories:      memories.length,
     interactions:  interactions.length,
     auditLogs:     auditLogs.length,
@@ -145,7 +149,49 @@ export async function exportUserData(
     interactions,
     auditLogs,
     relationships,
+    pythonBots,
   };
+}
+
+/**
+ * The owner's Python bots (Bot Studio): settings, file list, the NAMES of
+ * their secrets (never the values), the chat with Kojy and Kojy's notes.
+ * Before, "Download my data" skipped them all.
+ */
+async function pythonBotsOf(db: any, userId: number): Promise<unknown[]> {
+  const projects = await db
+    .select({
+      id:         schema.botProjects.id,
+      uuid:       schema.botProjects.uuid,
+      orgId:      schema.botProjects.orgId,
+      name:       schema.botProjects.name,
+      entrypoint: schema.botProjects.entrypoint,
+      status:     schema.botProjects.status,
+      autoFix:    schema.botProjects.autoFix,
+      createdAt:  schema.botProjects.createdAt,
+    })
+    .from(schema.botProjects)
+    .where(eq(schema.botProjects.ownerId, userId));
+  const out: unknown[] = [];
+  for (const p of projects as { id: number; uuid: string; orgId: number }[]) {
+    const [secrets, chat, notes] = await Promise.all([
+      db.select({ key: schema.projectSecrets.key, savedAt: schema.projectSecrets.updatedAt })
+        .from(schema.projectSecrets).where(eq(schema.projectSecrets.projectId, p.id)),
+      db.select({ role: schema.projectMessages.role, kind: schema.projectMessages.kind, content: schema.projectMessages.content, createdAt: schema.projectMessages.createdAt })
+        .from(schema.projectMessages).where(eq(schema.projectMessages.thread, `project:${p.id}`))
+        .orderBy(asc(schema.projectMessages.id)).limit(5_000),
+      db.select({ content: schema.agentMemories.content, source: schema.agentMemories.source, createdAt: schema.agentMemories.createdAt })
+        .from(schema.agentMemories).where(and(eq(schema.agentMemories.orgId, p.orgId), eq(schema.agentMemories.projectId, p.id))),
+    ]);
+    let files: { path: string; size: number }[] = [];
+    try {
+      files = listFiles(p.uuid).filter((f) => !f.isDir).map((f) => ({ path: f.path, size: f.size, ...(isPersistentData(f.path) ? { botData: true } : {}) })).slice(0, 2_000);
+    } catch { /* the folder is gone: the list stays empty */ }
+    const { orgId: _org, ...rest } = p as Record<string, unknown>;
+    out.push({ ...rest, files, secretNames: (secrets as { key: string }[]).map((x) => x.key), chatWithKojy: chat, kojyNotes: notes,
+      note: "Your bot's code is in Bot Studio (Download as zip). Secret values are never exported." });
+  }
+  return out;
 }
 
 // ─── Erase (Article 17 — Right to Erasure) ────────────────────────────────────
@@ -205,6 +251,21 @@ export async function eraseUserData(
       await tx.delete(schema.botRelationships).where(eq(schema.botRelationships.botId, bot.id));
     }
 
+    // 2b. Python bots (Bot Studio): stop them and delete what holds personal
+    // data or credentials: their secrets (bot tokens), the chat with Kojy and
+    // Kojy's notes about them. They used to survive erasure untouched.
+    const userProjects = await tx
+      .select({ id: schema.botProjects.id })
+      .from(schema.botProjects)
+      .where(eq(schema.botProjects.ownerId, userId));
+    const projectIds = userProjects.map((p: { id: number }) => p.id);
+    if (projectIds.length) {
+      await tx.update(schema.botProjects).set({ desiredState: "stopped" }).where(inArray(schema.botProjects.id, projectIds));
+      await tx.delete(schema.projectSecrets).where(inArray(schema.projectSecrets.projectId, projectIds));
+      await tx.delete(schema.projectMessages).where(inArray(schema.projectMessages.thread, projectIds.map((id: number) => `project:${id}`)));
+      await tx.delete(schema.agentMemories).where(inArray(schema.agentMemories.projectId, projectIds));
+    }
+
     // 3. Delete user interactions (message content)
     await tx.delete(schema.interactions).where(eq(schema.interactions.userId, userId));
 
@@ -250,6 +311,7 @@ export async function eraseUserData(
     log.info({
       userId,
       botsAnonymized:  userBots.length,
+      pythonBotsStopped: projectIds.length,
       memoriesDeleted: true,
       sessionsCleared: true,
     }, "GDPR erasure transaction committing");

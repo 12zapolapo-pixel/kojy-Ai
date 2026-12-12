@@ -14,19 +14,26 @@ export const adminRouter = router({
 
   platformStats: superadminProc
     .query(async ({ ctx }) => {
-      const [[userCount], [orgCount], [botCount], [simCount]] = await Promise.all([
+      const [[userCount], [orgCount], [botCount], [simCount], [projectCount], running] = await Promise.all([
         ctx.db.select({ total: count() }).from(schema.users),
         ctx.db.select({ total: count() }).from(schema.organizations),
         ctx.db.select({ total: count() }).from(schema.bots),
         ctx.db.select({ total: count() }).from(schema.simulations),
+        // Python bots (Bot Studio) live in bot_projects: "bots: 0" used to
+        // hide every one of them.
+        ctx.db.select({ total: count() }).from(schema.botProjects),
+        ctx.db.select({ status: schema.botProjects.status, total: count() }).from(schema.botProjects).groupBy(schema.botProjects.status),
       ]);
+      const pythonBotsRunning = running.filter((r: { status: string }) => r.status === "running").reduce((a: number, r: { total: number }) => a + Number(r.total), 0);
 
       const wsStats = getGatewayStats();
 
       return {
         users:       Number(userCount?.total ?? 0),
         orgs:        Number(orgCount?.total  ?? 0),
-        bots:        Number(botCount?.total  ?? 0),
+        bots:        Number(botCount?.total  ?? 0) + Number(projectCount?.total ?? 0),
+        pythonBots:  Number(projectCount?.total ?? 0),
+        pythonBotsRunning,
         simulations: Number(simCount?.total  ?? 0),
         wsClients:   wsStats.totalClients,
         wsAuthed:    wsStats.authenticatedClients,

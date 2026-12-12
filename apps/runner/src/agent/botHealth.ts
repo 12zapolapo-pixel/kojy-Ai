@@ -23,8 +23,15 @@ export interface BotEvent {
   ts: number;
   kind: BotEventKind;
   detail: string;
-  /** Seconds until the bot was in the room again; null if it isn't back (yet) or that can't be told. */
+  /** Seconds until the bot was back; null if it isn't back (yet) or that can't be told. */
   backAfterS: number | null;
+  /**
+   * How the log shows it came back: the launcher's "connected" line (really
+   * in the room), or only output resuming (running again; a bot run by a
+   * start command, or an old launcher without that line). Unset: it didn't
+   * come back before the next event, or hasn't yet.
+   */
+  backVia?: "connected" | "output";
 }
 
 type Kind =
@@ -83,24 +90,33 @@ export function connectionEvents(lines: LogLine[]): {
   events: BotEvent[];
   state: "connected" | "connecting" | "reconnecting" | "offline" | "unknown";
   since: number | null;
+  via: "connected" | "output" | null;
 } {
   const kinds = lines.map(classify);
   // Older launchers didn't print a "connected" line; there the bot's first
   // ordinary output after (re)connecting stands in for it.
   const segHasConnected: boolean[] = new Array(lines.length).fill(false);
+  const segStartOf: number[] = new Array(lines.length).fill(0);
   for (let i = 0, segStart = 0; i <= lines.length; i++) {
     if (i === lines.length || (kinds[i] === "start" && i > segStart)) {
       const has = kinds.slice(segStart, i).includes("connected");
-      for (let j = segStart; j < i; j++) segHasConnected[j] = has;
+      for (let j = segStart; j < i; j++) { segHasConnected[j] = has; segStartOf[j] = segStart; }
       segStart = i;
     }
   }
-  const isBack = (i: number) => kinds[i] === "connected" || (!segHasConnected[i] && kinds[i] === "output");
+  // Once the launcher prints "connected" lines (from the first run that has
+  // one), a run without one never got into the room, whatever it printed:
+  // its output must not read as "back in the room".
+  const firstConnected = kinds.indexOf("connected");
+  const launcherSaysConnected = (i: number) => firstConnected !== -1 && i >= segStartOf[firstConnected]!;
+  const isBack = (i: number) => kinds[i] === "connected" || (!segHasConnected[i] && !launcherSaysConnected(i) && kinds[i] === "output");
 
   const events: BotEvent[] = [];
   // Assigned through set() (a closure), so the type is spelled out to stop TS narrowing it.
   let state = "unknown" as "connected" | "connecting" | "reconnecting" | "offline" | "unknown";
   let since: number | null = null;
+  /** Whether "connected" was shown by the launcher's line, or only by output resuming. */
+  let via: "connected" | "output" | null = null;
   let lastError = "";
   /** The event still waiting for the bot to be back in the room. */
   let open = null as BotEvent | null;
@@ -171,12 +187,23 @@ export function connectionEvents(lines: LogLine[]): {
         break;
     }
     if (isBack(i)) {
+      const how = k === "connected" ? "connected" : "output";
+      const last = events[events.length - 1];
+      if (last && last.backVia === undefined && l.ts >= last.ts) last.backVia = how;
       if (open && open.backAfterS === null && l.ts >= open.ts) open.backAfterS = Math.round((l.ts - open.ts) / 1000);
       open = null;
-      if (state === "connecting" || state === "reconnecting" || state === "unknown") set("connected", l.ts);
+      if (state === "connecting" || state === "reconnecting" || state === "unknown") { set("connected", l.ts); via = how; }
     }
   }
-  return { events, state, since };
+  return { events, state, since, via };
+}
+
+/** How an event ended, only claiming "in the room" when the launcher said so. */
+function backWords(e: BotEvent, isLast: boolean): string {
+  const after = e.backAfterS !== null ? ` after ${duration(e.backAfterS)}` : "";
+  if (e.backVia === "connected") return after ? `back in the room${after}` : "back in the room";
+  if (e.backVia === "output") return `running again${after} (not confirmed in the room)`;
+  return isLast ? "not back yet" : "didn't get back before the next event";
 }
 
 const LABEL: Record<BotEventKind, string> = {
@@ -192,10 +219,14 @@ const LABEL: Record<BotEventKind, string> = {
  * the last day. `now` is the current time (ms).
  */
 export function connectionReport(lines: LogLine[], now: number): string {
-  const { events, state, since } = connectionEvents(lines);
+  const { events, state, since, via } = connectionEvents(lines);
   const out: string[] = [];
   const ago = (ts: number) => duration((now - ts) / 1000);
-  if (state === "connected" && since !== null) out.push(`Connection: in the room since ${stamp(since)} (${ago(since)}).`);
+  if (state === "connected" && since !== null) {
+    out.push(via === "connected"
+      ? `Connection: in the room since ${stamp(since)} (${ago(since)}).`
+      : `Connection: running since ${stamp(since)} (${ago(since)}); the log has no "connected" line, so being in a room or server isn't confirmed by it.`);
+  }
   else if (state === "reconnecting" && since !== null) out.push(`Connection: NOT in the room — reconnecting to Highrise since ${stamp(since)} (${ago(since)}).`);
   else if (state === "connecting" && since !== null) out.push(`Connection: starting since ${stamp(since)} (${ago(since)}), not in the room yet.`);
   else if (state === "offline" && since !== null) out.push(`Connection: NOT running since ${stamp(since)} (${ago(since)}).`);
@@ -213,7 +244,7 @@ export function connectionReport(lines: LogLine[], now: number): string {
   if (recent.length) {
     out.push("Recent events (newest last):");
     for (const e of recent) {
-      const back = e.backAfterS !== null ? `back in the room after ${duration(e.backAfterS)}` : e === events[events.length - 1] && state !== "connected" ? "not back yet" : "came back";
+      const back = backWords(e, e === events[events.length - 1]);
       out.push(`- ${stamp(e.ts)} ${LABEL[e.kind]}: ${e.detail} — ${back}`);
     }
   }

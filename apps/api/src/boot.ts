@@ -31,6 +31,7 @@ import type { Server as HttpServer } from "http";
 
 import { appRouter } from "./router.js";
 import { createContext } from "./trpc.js";
+import { runInRequestScope } from "./events/requestScope.js";
 import { initWebSocketGateway } from "./websocket/gateway.js";
 import { initTerminalGateway } from "./websocket/terminal.js";
 import { routeUpgrades } from "./websocket/upgrade.js";
@@ -232,7 +233,10 @@ app.post("/stripe/webhook", async (c) => {
   return c.json(body, status as any);
 });
 
-// tRPC — all API procedures live here
+// tRPC — all API procedures live here. Each request runs in a scope that
+// knows its address and browser, so every audit row records where it came from.
+app.use("/trpc/*", (c, next) =>
+  runInRequestScope({ ip: getClientIp(c), userAgent: c.req.header("user-agent") ?? null }, () => next()));
 app.use(
   "/trpc/*",
   trpcServer({

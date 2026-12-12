@@ -18,8 +18,14 @@ describe("classifyExit", () => {
       `KeyError: '${user}'`,
     ];
     const a = exit(tb("amy", 302));
-    expect(a).toMatchObject({ category: "code", phase: "startup", state: "open", summary: "KeyError: '…' in on_chat (highrise_bot/bot.py)", example: "KeyError: 'amy'" });
+    expect(a).toMatchObject({ category: "code", phase: "startup", state: "open", summary: "KeyError: 'amy' in on_chat (highrise_bot/bot.py)", example: "KeyError: 'amy'" });
     expect(exit(tb("bob", 310)).signature).toBe(a.signature); // another visitor, and a fix moved the line
+    // Numbers and names are replaced only in the grouping key, never in what the owner reads.
+    const net = exit(["Traceback (most recent call last):", '  File "/app/projects/u1/bot.py", line 9, in on_start',
+      "aiohttp.client_exceptions.ClientConnectorError: Cannot connect to host highrise.game:443 ssl:default [Connection reset by peer]"]);
+    expect(net.summary).toContain("highrise.game:443");
+    expect(net.summary).not.toContain(":N");
+    expect(net.signature).not.toContain("443");
     expect(FIXABLE.has(a.category)).toBe(true);
   });
 

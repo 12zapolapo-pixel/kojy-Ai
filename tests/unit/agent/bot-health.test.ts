@@ -32,7 +32,10 @@ describe("connection summary", () => {
     expect(state).toBe("connected");
     expect(since).toBe(at("14:46:58"));
     const report = connectionReport(oldStyle, at("15:05:00"));
-    expect(report).toContain("Connection: in the room since 11-03 14:46:58 (18 min)");
+    // An old launcher printed no "connected" line: output resuming shows it
+    // runs again, which isn't the same as being in the room.
+    expect(report).toContain("Connection: running since 11-03 14:46:58 (18 min); the log has no \"connected\" line");
+    expect(report).toContain("running again after 1s (not confirmed in the room)");
     expect(report).toMatch(/2 KojyAI restart\(s\).*1 Highrise reconnect\(s\).*0 exit\(s\)/);
     expect(report).toContain("11-03 14:46:56 KojyAI restart");
   });
@@ -128,6 +131,31 @@ describe("connection summary", () => {
     const report = connectionReport(lines, at("12:10:00"));
     expect(report).toContain("Room rights (11-03 12:00:02): the bot is NOT a moderator in this room");
     expect(connectionEvents(lines).since).toBe(at("12:00:01"));
+  });
+
+  it("a run that printed output but never got into the room isn't called \"back in the room\"", () => {
+    const lines: LogLine[] = [
+      L("10:00:00", "system", "▶ Starting a:B"),
+      L("10:00:01", "stdout", `${CONNECTED_PREFIX} (connection c1)`),
+      L("10:20:00", "stderr", "ValueError: bad config"),
+      L("10:20:00", "system", "✖ Bot exited (code 1) after 1200s — restarting in 5s"),
+      L("10:20:05", "system", "▶ Starting a:B"),
+      L("10:20:06", "stdout", "[kojy] Starting a:B in room r"),
+      L("10:20:06", "stdout", "Loading the shop items…"),
+      L("10:20:07", "stderr", "ValueError: bad config"),
+      L("10:20:07", "system", "✖ Bot exited (code 1) after 2s — restarting in 5s"),
+      L("10:20:12", "system", "▶ Starting a:B"),
+      L("10:20:13", "stdout", "Loading the shop items…"),
+    ];
+    const { events, state, via } = connectionEvents(lines);
+    expect(events.map((e) => [e.kind, e.backAfterS, e.backVia ?? null])).toEqual([["exit", null, null], ["exit", null, null]]);
+    expect(state).toBe("connecting");
+    expect(via).toBe("connected");
+    const report = connectionReport(lines, at("10:21:00"));
+    expect(report).not.toContain("back in the room");
+    expect(report).toContain("Connection: starting since 11-03 10:20:12");
+    expect(report).toMatch(/10:20:00 Bot exited: .* — didn't get back before the next event/);
+    expect(report).toMatch(/10:20:07 Bot exited: .* — not back yet/);
   });
 
   it("a stop and start from KojyAI is its own kind of event", () => {

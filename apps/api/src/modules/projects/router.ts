@@ -522,7 +522,7 @@ export const projectsRouter = router({
       const when = new Date(Number(input.snapshotId)).toISOString().replace("T", " ").slice(0, 16);
       await ctx.db.insert(projectMessages).values({
         thread: `project:${project.id}`, projectId: project.id, role: "user", kind: "event",
-        content: `The owner undid code changes: the code is back to how it was at ${when} UTC (${count} files). Restart the bot to use it.`,
+        content: `The owner undid code changes: the code is back to how it was at ${when} UTC (${count} file${count === 1 ? "" : "s"} changed back). Restart the bot to use it.`,
       });
       return { success: true, files: count };
     }),

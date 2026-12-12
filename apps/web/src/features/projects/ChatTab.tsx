@@ -61,6 +61,11 @@ export function ChatTab({ project, jsBot, onPanel }: {
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const lastId = useRef(0);
+  /**
+   * Bumped by "New chat": an answer to a request sent before it is dropped,
+   * so a poll that was already on its way can't put the old messages back.
+   */
+  const generation = useRef(0);
   /** Older messages: the oldest one shown, and whether there are more before it. */
   const [older, setOlder] = useState<{ firstId: number | null; hasMore: boolean; loading: boolean }>({ firstId: null, hasMore: false, loading: false });
   /** Set while older messages are put on top, so the view doesn't jump to the bottom. */
@@ -92,6 +97,7 @@ export function ChatTab({ project, jsBot, onPanel }: {
       inFlight = true;
       clearTimeout(timer);
       let next = 5000;
+      const gen = generation.current;
       try {
         const afterId = lastId.current || undefined;
         const res: { agentState: string; progress: string | null; lastId: number; messages: Msg[]; hasMore: boolean; firstId: number | null; orgId: number } = pid
@@ -99,16 +105,19 @@ export function ChatTab({ project, jsBot, onPanel }: {
           : jid ? await trpcClient.studio.jsChatList.query({ id: jid, afterId })
           : await trpcClient.studio.chatList.query({ afterId });
         if (stopped) return;
-        if (!afterId) {
+        // Asked before "New chat": drop it and ask again (below).
+        const stale = gen !== generation.current;
+        if (stale) again = true;
+        if (!stale && !afterId) {
           setOlder({ firstId: res.firstId, hasMore: res.hasMore, loading: false });
           const ws = useWsStore.getState();
           if (res.orgId && !ws.subscribedOrgs.has(String(res.orgId))) ws.subscribeOrg(String(res.orgId));
         }
-        const fresh = res.messages.filter((m) => m.id > lastId.current);
+        const fresh = stale ? [] : res.messages.filter((m) => m.id > lastId.current);
         if (fresh.length) setMessages((prev) => [...prev, ...fresh]);
         // A new "show the console" card from Kojy switches the panel (old ones don't).
         if (afterId) for (const m of fresh) if (m.kind === "ui" && m.card?.panel) onPanelRef.current?.(m.card.panel);
-        lastId.current = Math.max(lastId.current, res.lastId);
+        if (!stale) lastId.current = Math.max(lastId.current, res.lastId);
         setState((prev) => {
           if (prev.agentState === "working" && res.agentState !== "working") { void utils.projects.invalidate(); void utils.studio.invalidate(); }
           return { agentState: res.agentState, progress: res.progress };
@@ -144,11 +153,13 @@ export function ChatTab({ project, jsBot, onPanel }: {
   const loadOlder = async () => {
     if (!older.firstId || older.loading) return;
     setOlder((o) => ({ ...o, loading: true }));
+    const gen = generation.current;
     try {
       const beforeId = older.firstId;
       const res = pid ? await trpcClient.projects.chatList.query({ id: pid, beforeId })
         : jid ? await trpcClient.studio.jsChatList.query({ id: jid, beforeId })
         : await trpcClient.studio.chatList.query({ beforeId });
+      if (gen !== generation.current) return;
       keepScroll.current = box.current ? box.current.scrollHeight - box.current.scrollTop : null;
       setMessages((prev) => [...res.messages.filter((m) => !prev.some((p) => p.id === m.id)), ...prev]);
       setOlder({ firstId: res.firstId, hasMore: res.hasMore, loading: false });
@@ -188,7 +199,17 @@ export function ChatTab({ project, jsBot, onPanel }: {
   const stop = () => void (pid ? trpcClient.projects.chatStop.mutate({ id: pid })
     : jid ? trpcClient.studio.jsChatStop.mutate({ id: jid }) : trpcClient.studio.chatStop.mutate());
   const working = state.agentState === "working";
-  const cleared = () => { lastId.current = 0; setMessages([]); setOlder({ firstId: null, hasMore: false, loading: false }); };
+  /** After "New chat": a fresh, empty chat right away, then the lists around it refreshed. */
+  const cleared = () => {
+    generation.current++;
+    lastId.current = 0;
+    setMessages([]);
+    setOlder({ firstId: null, hasMore: false, loading: false });
+    setError(null);
+    void utils.projects.invalidate();
+    void utils.studio.invalidate();
+    pollNow.current();
+  };
   /** Puts text in the message box (e.g. "Change the plan: ") and focuses it. */
   const draft = (t: string) => { setText(t); setTimeout(() => { const el = textArea.current; if (el) { el.focus(); el.setSelectionRange(t.length, t.length); } }, 0); };
   const openBot = (kind: string, id: string) => navigate(`/studio/${kind === "javascript" ? "j" : "p"}/${id}`);

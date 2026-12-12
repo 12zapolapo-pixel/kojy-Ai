@@ -41,6 +41,7 @@ import { PERF_TOOL_SPECS, runPerfTool } from "./perfTools.js";
 import { mypyArgs, mypyMissing, projectNames, sourceReader, sureBugsFromMypy, type SureBug } from "./sureBugs.js";
 import { describeFinding, discordCodeChecks } from "./discordLint.js";
 import { STRAY_VERSION_FILE, quotePipSpecs } from "./pipQuote.js";
+import { entrypointTargetProblem } from "./entrypointCheck.js";
 
 export type Project = typeof botProjects.$inferSelect;
 
@@ -608,6 +609,31 @@ async function roomTest(ctx: ToolContext, t: { events: RoomEvent[]; expect: stri
 type Args = Record<string, unknown>;
 const s = (v: unknown) => (typeof v === "string" ? v : "");
 
+/**
+ * update_todo's items, read leniently: models send a list of objects or of
+ * strings, a JSON string of either, or lines of text; "text"/"title"/"task"
+ * for step and status "done"/"completed" for done all happen.
+ */
+export function todoItems(raw: unknown): { step: string; done: boolean }[] {
+  let list: unknown = raw;
+  if (typeof list === "string") {
+    const t = list.trim();
+    try { list = JSON.parse(t); } catch { list = t.split("\n").map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "")); }
+  }
+  if (list && typeof list === "object" && !Array.isArray(list) && Array.isArray((list as Args).items)) list = (list as Args).items;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((x) => (typeof x === "string" ? { step: x } : (x && typeof x === "object" ? x as Args : {})))
+    .map((x) => {
+      let step = s(x.step ?? x.text ?? x.title ?? x.task ?? x.content).trim();
+      let done = x.done === true || /^(done|completed?|finished)$/i.test(s(x.status));
+      const box = /^\[( |x|X)\]\s*/.exec(step);
+      if (box) { done = done || box[1] !== " "; step = step.slice(box[0].length); }
+      return { step: step.slice(0, 160), done };
+    })
+    .filter((x) => x.step).slice(0, 20);
+}
+
 export async function runTool(name: string, args: Args, ctx: ToolContext): Promise<ToolResult> {
   const uuid = ctx.project.uuid;
   const dir = projectDir(uuid);
@@ -719,7 +745,8 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         snapshotProject(uuid, "Before Kojy undid its own changes");
         const n = restoreSnapshot(uuid, snap.id);
         ctx.changedFiles.clear();
-        return { ok: true, output: `The code is back to how it was before your changes (${n} files). Restart the bot if it was running the changed code. Read files again before changing them.`, summary: "Undid my changes in this request" };
+        if (n === 0) return { ok: true, output: "Every file was already the same as before your changes, so nothing needed undoing.", summary: "Nothing to undo" };
+        return { ok: true, output: `The code is back to how it was before your changes (${n} file${n === 1 ? "" : "s"} changed back). Restart the bot if it was running the changed code. Read files again before changing them.`, summary: `Undid my changes in this request (${n} file${n === 1 ? "" : "s"})` };
       }
 
       case "write_file": {
@@ -1044,11 +1071,14 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
       }
 
       case "update_todo": {
-        const items = (Array.isArray(args.items) ? args.items : [])
-          .map((x) => (typeof x === "string" ? { step: x } : x as Args))
-          .map((x) => ({ step: s(x.step).trim().slice(0, 160), done: x.done === true }))
-          .filter((x) => x.step).slice(0, 20);
-        if (!items.length) return { ok: false, output: "Give the steps.", summary: "Empty checklist" };
+        const items = todoItems(args.items);
+        if (!items.length) {
+          return {
+            ok: false,
+            output: `update_todo needs items: the whole list, every time, like [{"step": "Add the !dance command", "done": true}, {"step": "Test it in the room", "done": false}].${args.items === undefined ? " No items were sent." : ` What was sent had no steps in it: ${clip(JSON.stringify(args.items) ?? "", 120)}`}`,
+            summary: "Empty checklist",
+          };
+        }
         const done = items.filter((x) => x.done).length;
         return { ok: true, output: `Checklist saved (${done} of ${items.length} done). Keep working through it.`, summary: `Checklist: ${done} of ${items.length} done`, cardKind: "todo", card: { items } };
       }
@@ -1091,7 +1121,7 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
 
       case "set_entrypoint": {
         const entry = s(args.entrypoint).trim();
-        const problem = entrypointProblem(entry);
+        const problem = entrypointProblem(entry) ?? entrypointTargetProblem(projectDir(uuid), entry);
         if (problem) return { ok: false, output: problem, summary: "Invalid entrypoint" };
         await ctx.db.update(botProjects).set({ entrypoint: entry }).where(eq(botProjects.id, ctx.project.id));
         ctx.project.entrypoint = entry;

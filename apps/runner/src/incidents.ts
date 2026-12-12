@@ -19,7 +19,7 @@ import { and, desc, eq, inArray, lt, notInArray, or, sql } from "drizzle-orm";
 import type { Database } from "@kojyai/db";
 import { botIncidents, type IncidentData } from "@kojyai/db/schema";
 import { createLogger } from "./logger.js";
-import { crashExcerpt, crashLocation, crashSignature, isNetworkFailure, lastException, normalizeError } from "./agent/autoFix.js";
+import { crashExcerpt, crashLocation, crashSignature, isNetworkFailure, lastException, normalizeError, readableError } from "./agent/autoFix.js";
 import { CONNECTED_PREFIX } from "./agent/botHealth.js";
 import { highriseMessage, ownersRefusal, refusalAdvice, refusalKind } from "./roomDoctor.js";
 
@@ -207,7 +207,7 @@ function refusal(line: string, base: { phase: IncidentPhase; fatal: boolean }): 
 export function classifyExit(info: ExitInfo): Classified {
   const r = info.report;
   if (r?.type === "SessionEnded") {
-    const said = r.line ? normalizeError(r.line.replace(/ closing connection with ID: .*$/, "")) : "";
+    const said = r.line ? readableError(r.line.replace(/ closing connection with ID: .*$/, "")) : "";
     if (r.connected) {
       return { signature: "session:ended", category: "network", phase: "in_room", fatal: true, example: clip(r.line ?? "", 240),
         summary: clip(`Highrise ended the session${said ? ` (${said})` : ""}`, 300),
@@ -247,7 +247,7 @@ export function classifyExit(info: ExitInfo): Classified {
   }
   if (hasTraceback && ex) {
     const location = crashLocation(tail);
-    const summary = clip(`${normalizeError(ex)}${location ? ` in ${where(location)}` : ""}`, 300);
+    const summary = clip(`${readableError(ex)}${location ? ` in ${where(location)}` : ""}`, 300);
     if (isNetworkFailure(tail)) {
       const type = /^[\w.]+/.exec(ex.replace(/^[\s|+-]+/, ""))?.[0] ?? "network";
       return { ...base, signature: `network:${type}`, category: "network", summary,
@@ -279,7 +279,7 @@ export function classifyExit(info: ExitInfo): Classified {
     const kind = /didn't list the bot/.test(why) ? "missing-from-list" : /hasn't been connected/.test(why) ? "offline"
       : /didn't answer/.test(why) ? "no-answer" : /didn't get into its room/.test(why) ? "never-connected" : "other";
     return { ...base, signature: kind === "never-connected" ? "never-connected" : `watchdog:${kind}`, category: kind === "never-connected" ? "cannot_connect" : "not_in_room",
-      summary: clip(`Wasn't in its room: ${normalizeError(why)}`, 300), example: clip(line, 240),
+      summary: clip(`Wasn't in its room: ${readableError(why)}`, 300), example: clip(line, 240),
       state: "open", note: clip(`It wasn't in its room (${why}), so it was started again.`, 400) };
   }
   if (/out of memory|SIGKILL/i.test(info.how)) {

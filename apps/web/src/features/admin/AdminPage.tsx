@@ -85,6 +85,8 @@ function StatsTab() {
     { label: "Total Users",        value: data?.users       ?? 0, color: "cyan"   },
     { label: "Organizations",      value: data?.orgs        ?? 0, color: "violet" },
     { label: "Total Bots",         value: data?.bots        ?? 0, color: "green"  },
+    { label: "Python Bots",        value: data?.pythonBots  ?? 0, color: "green"  },
+    { label: "Python Bots Running", value: data?.pythonBotsRunning ?? 0, color: "green" },
     { label: "Total Simulations",  value: data?.simulations ?? 0, color: "amber"  },
     { label: "WS Clients (live)",  value: data?.wsClients   ?? 0, color: "cyan"   },
     { label: "Authed WS Clients",  value: data?.wsAuthed    ?? 0, color: "green"  },

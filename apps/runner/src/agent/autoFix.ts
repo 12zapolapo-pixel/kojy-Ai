@@ -150,6 +150,15 @@ export function normalizeError(line: string): string {
     .slice(0, 200);
 }
 
+/**
+ * An error line as the owner should read it: the real numbers, addresses and
+ * names kept ("Cannot connect to host highrise.game:443"). normalizeError's
+ * N and '…' are only for grouping repeats under one key, never for showing.
+ */
+export function readableError(line: string): string {
+  return undecorate(line).trim().replace(/\s+/g, " ").slice(0, 200);
+}
+
 /** Where in the bot's own code an error happened ("bot.py:302 in on_user_join"), from its traceback lines. */
 export function crashLocation(lines: string[]): string {
   for (let i = lines.length - 1; i >= 0; i--) {

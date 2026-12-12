@@ -108,6 +108,17 @@ interface Fn { file: string; line: number; name: string; complexity: number; len
 interface Metrics {
   files: number; lines: number; functions: Fn[]; unused: string[]; duplicates: string[][]; same_functions: string[][];
   similar_functions?: string[][]; long_files?: string[];
+  /** "bot.py (line 3): invalid syntax" for files that don't parse (not measured). */
+  unparsable?: string[];
+}
+
+/** Said before any numbers: those files weren't measured at all. */
+export function unparsableNote(m: Pick<Metrics, "unparsable">): string {
+  const bad = m.unparsable ?? [];
+  if (!bad.length) return "";
+  const first = bad[0]!.replace(/^(.+?) \(line /, "$1 doesn't parse (line ");
+  return `${first}${bad.length > 1 ? `, and ${bad.length - 1} more file${bad.length > 2 ? "s don't" : " doesn't"} parse: ${bad.slice(1, 6).map((b) => b.replace(/ \(.*/, "")).join(", ")}` : ""}. `
+    + `${bad.length > 1 ? "These files weren't" : "It wasn't"} measured: fix ${bad.length > 1 ? "them" : "it"} first (check_code shows the details).`;
 }
 
 /** What's too much for one function, in words ("" when fine). */
@@ -204,7 +215,7 @@ async function codeMetrics(ctx: ToolContext, args: Args, h: CodeToolHelpers): Pr
       const a = metricsSummary(m), b = metricsSummary(before);
       return {
         ok: true,
-        output: `Before (${compare === "request" ? "the start of this request" : "the last version that ran fine"}) → now:\n${compareMetrics(before, m)}`,
+        output: `${unparsableNote(m) ? `Now: ${unparsableNote(m)}\n\n` : ""}Before (${compare === "request" ? "the start of this request" : "the last version that ran fine"}) → now:\n${compareMetrics(before, m)}`,
         summary: `Code metrics: score ${b.score} → ${a.score}, worst complexity ${b.worstComplexity} → ${a.worstComplexity}`,
       };
     } finally {
@@ -212,11 +223,17 @@ async function codeMetrics(ctx: ToolContext, args: Args, h: CodeToolHelpers): Pr
     }
   }
 
-  if (!m.functions.length) return { ok: true, output: "No Python functions to measure.", summary: "No functions" };
+  const broken = unparsableNote(m);
+  const brokenSummary = m.unparsable?.length ? `${m.unparsable[0]!.replace(/ \(.*/, "")} doesn't parse` : "";
+  if (!m.functions.length) {
+    if (broken) return { ok: false, output: broken, summary: `Code metrics: ${brokenSummary}` };
+    return { ok: true, output: "No Python functions to measure.", summary: "No functions" };
+  }
   const worst = [...m.functions].sort((a, b) => b.complexity - a.complexity || b.length - a.length);
   const flagged = worst.filter((f) => tooMuch(f));
   const sum = metricsSummary(m);
   const lines = [
+    broken ? `${broken}\n` : "",
     `${m.files} files, ${m.lines} lines, ${m.functions.length} functions. Average complexity ${sum.avgComplexity}. Quality score ${sum.score}/100.`,
     flagged.length ? `\nToo much (${flagged.length}):\n${flagged.slice(0, 15).map((f) => `- ${f.file}:${f.line} ${f.name}: ${tooMuch(f)}`).join("\n")}` : "\nNo function is too complex, long or deeply nested.",
     `\nMost complex:\n${worst.slice(0, 8).map((f) => `- ${f.file}:${f.line} ${f.name}: complexity ${f.complexity}, ${f.length} lines, nesting ${f.nesting}, ${f.params} args`).join("\n")}`,
@@ -227,7 +244,11 @@ async function codeMetrics(ctx: ToolContext, args: Args, h: CodeToolHelpers): Pr
     m.long_files?.length ? `\nLong files (over 800 lines; split by feature): ${m.long_files.join(", ")}` : "",
     "\nAfter simplifying, code_metrics compare='request' shows before → after.",
   ];
-  return { ok: true, output: clip(lines.filter(Boolean).join("\n"), 9000), summary: `Code metrics: score ${sum.score}/100, ${flagged.length} function${flagged.length === 1 ? "" : "s"} to simplify` };
+  return {
+    ok: !broken,
+    output: clip(lines.filter(Boolean).join("\n"), 9000),
+    summary: broken ? `Code metrics: ${brokenSummary}` : `Code metrics: score ${sum.score}/100, ${flagged.length} function${flagged.length === 1 ? "" : "s"} to simplify`,
+  };
 }
 
 // ── type_check ───────────────────────────────────────────────────────────────

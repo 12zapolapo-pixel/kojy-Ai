@@ -6,6 +6,7 @@
 import type { db} from "../db/client.js";
 import { schema } from "../db/client.js";
 import { createLogger } from "../utils/logger.js";
+import { currentRequest } from "./requestScope.js";
 
 const log = createLogger("events");
 
@@ -28,6 +29,8 @@ interface AuditLogInput {
 }
 
 export async function emitAuditLog(dbInst: typeof db, input: AuditLogInput): Promise<void> {
+  // Calls that don't pass where the request came from get it from the request itself.
+  const from = currentRequest();
   try {
     await dbInst.insert(schema.auditLogs).values({
       orgId:        input.orgId ?? null,
@@ -38,8 +41,8 @@ export async function emitAuditLog(dbInst: typeof db, input: AuditLogInput): Pro
       resourceId:   input.resourceId,
       beforeState:  input.beforeState ?? null,
       afterState:   input.afterState  ?? null,
-      ip:           input.ip          ?? null,
-      userAgent:    input.userAgent   ?? null,
+      ip:           input.ip          ?? from?.ip        ?? null,
+      userAgent:    input.userAgent   ?? from?.userAgent ?? null,
     });
   } catch (err) {
     // Audit log failure must NEVER fail the main request

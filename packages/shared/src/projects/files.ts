@@ -196,7 +196,40 @@ export function detectEntrypoint(uuid: string): string | null {
     }
   }
   candidates.sort((a, b) => a.score - b.score);
-  return candidates[0]?.entry ?? null;
+  return candidates[0]?.entry ?? startCommandFor(uuid);
+}
+
+/** A chat-platform library the file uses (Discord, Telegram and the like). */
+const BOT_LIBRARY = /^\s*(?:import|from)\s+(?:discord|nextcord|disnake|hikari|interactions|telegram|aiogram|telebot|pyrogram|telethon|slack_bolt|twitchio)\b/m;
+/** A line that starts such a bot and keeps it running. */
+const STARTS_BOT = new RegExp([
+  String.raw`\b\w+\.run\s*\(\s*(?:[A-Za-z_]*TOKEN\b|token\b|os\.(?:getenv|environ)|config\b|settings\b|cfg\b)`, // discord.py bot.run(TOKEN)
+  String.raw`\bawait\s+\w+\.start\s*\(`, // async with bot: await bot.start(TOKEN)
+  String.raw`\.run_polling\s*\(`, String.raw`\.run_webhook\s*\(`, // python-telegram-bot
+  String.raw`\.start_polling\s*\(`, String.raw`\.infinity_polling\s*\(`, String.raw`\.polling\s*\(`, // aiogram, telebot
+  String.raw`^\s*\w+\.run\s*\(\s*\)`, // pyrogram app.run()
+].join("|"), "m");
+
+/**
+ * For a bot that isn't a Highrise class (Discord, Telegram, …): "run: python
+ * main.py" when a file starts the bot. Top-level files first, then main.py,
+ * bot.py, run.py, app.py.
+ */
+function startCommandFor(uuid: string): string | null {
+  const root = projectDir(uuid);
+  const found: { file: string; score: number }[] = [];
+  for (const f of listFiles(uuid)) {
+    if (f.isDir || !f.path.endsWith(".py") || f.size > MAX_EDIT_BYTES || f.path.split("/").length > 2) continue;
+    if (/^(tests?|tools|scripts|examples?|venv|\.venv|data)\//.test(f.path) || /(^|\/)(test_\w+|\w+_test|setup|conftest)\.py$/.test(f.path)) continue;
+    let src: string;
+    try { src = readFileSync(path.join(root, f.path), "utf8"); } catch { continue; }
+    if (!BOT_LIBRARY.test(src) || !STARTS_BOT.test(src)) continue;
+    const name = path.posix.basename(f.path);
+    const rank = ["main.py", "bot.py", "run.py", "app.py", "__main__.py"].indexOf(name);
+    found.push({ file: f.path, score: f.path.split("/").length * 10 + (rank === -1 ? 5 : rank) });
+  }
+  found.sort((a, b) => a.score - b.score);
+  return found[0] ? `run: python ${found[0].file}` : null;
 }
 
 export interface LogLine { ts: number; stream: string; line: string }
@@ -284,6 +317,12 @@ export function listSnapshots(uuid: string): Snapshot[] {
  * Puts the code back exactly as it was in the snapshot: changed files are
  * restored and files added since are removed. data/ and databases are untouched.
  */
+/**
+ * Puts the bot's files back as they were in a snapshot. Returns how many
+ * files really changed (rewritten, brought back or deleted): files that were
+ * already the same are left alone and not counted, so "restored 2 files"
+ * is never said when only 1 changed.
+ */
 export function restoreSnapshot(uuid: string, id: string): number {
   if (!/^\d+$/.test(id)) throw new ProjectFileError("Invalid snapshot id");
   const file = path.join(SNAPSHOT_DIR, uuid, `${id}.zip`);
@@ -291,15 +330,25 @@ export function restoreSnapshot(uuid: string, id: string): number {
   const files = unzipSync(readFileSync(file));
   delete files[".kojy-snapshot.json"];
   const root = ensureProjectDir(uuid);
+  let changed = 0;
   for (const f of listFiles(uuid)) {
-    if (!f.isDir && !isPersistentData(f.path) && !(f.path in files)) rmSync(path.join(root, f.path), { force: true });
+    if (!f.isDir && !isPersistentData(f.path) && !(f.path in files)) {
+      rmSync(path.join(root, f.path), { force: true });
+      changed++;
+    }
   }
   for (const [rel, data] of Object.entries(files)) {
     const target = resolveInside(uuid, rel);
+    if (existsSync(target)) {
+      try {
+        if (statSync(target).isFile() && Buffer.compare(readFileSync(target), Buffer.from(data)) === 0) continue;
+      } catch { /* unreadable: write it */ }
+    }
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, data);
+    changed++;
   }
-  return Object.keys(files).length;
+  return changed;
 }
 
 /**

@@ -138,6 +138,14 @@ function SecurityEventsTab() {
 }
 
 /* ─── Audit Log ───────────────────────────────────────────────────────────── */
+/** "Chrome on Windows" from a user-agent string (the full string is in the tooltip). */
+function browserName(ua: string): string {
+  const browser = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox"
+    : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : /curl|python|node|axios|go-http/i.test(ua) ? "a script" : "a browser";
+  const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Mac OS X/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${browser} on ${os}` : browser;
+}
+
 function AuditLogTab() {
   const [resourceType, setResourceType] = useState("");
   const { data, isLoading } = useQuery({
@@ -170,7 +178,7 @@ function AuditLogTab() {
               <span className="text-ink-3 font-mono">{new Date(log.createdAt).toLocaleTimeString()}</span>
               <span className="text-ink-3 font-mono">{log.actorType}:{log.actorId}</span>
               <span className="col-span-2 text-ink-2 font-mono">{log.action} <span className="text-ink-3">({log.resourceType}:{log.resourceId?.slice(0,8)}…)</span></span>
-              <span className="text-ink-3 font-mono">{log.ip}</span>
+              <span className="text-ink-3 font-mono truncate" title={log.userAgent ?? undefined}>{log.ip ?? "—"}{log.userAgent ? <span className="block text-[10px] font-sans truncate">{browserName(log.userAgent)}</span> : null}</span>
             </div>
           ))}
         </div>

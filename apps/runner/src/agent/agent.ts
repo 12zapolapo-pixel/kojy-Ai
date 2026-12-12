@@ -50,7 +50,7 @@ import { checkFix, saveRegressionTest, type FixCheck, type FixEvent } from "./ve
 import { projectMap } from "./projectMap.js";
 import { CONNECTED_PREFIX } from "./botHealth.js";
 import { changesSinceGood, codeAround } from "./crashContext.js";
-import { AUTOMATED_KINDS, automaticRefusal, automaticTools, crashExcerpt, crashLocation, crashSignature, isNetworkFailure, lastException, normalizeError, type AutomatedKind } from "./autoFix.js";
+import { AUTOMATED_KINDS, automaticRefusal, automaticTools, crashExcerpt, crashLocation, crashSignature, isNetworkFailure, lastException, readableError, type AutomatedKind } from "./autoFix.js";
 
 const log = createLogger("agent");
 
@@ -1349,7 +1349,7 @@ export class Agent {
     // different error is described with names and numbers taken out (V-03).
     const location = crashLocation(tail);
     const earlier = same ? "the same error came back after it"
-      : `right after it the bot crashed with a different error (${normalizeError(lastException(tail))}${location ? ` at ${location}` : ""})`;
+      : `right after it the bot crashed with a different error (${readableError(lastException(tail))}${location ? ` at ${location}` : ""})`;
     void this.onCrash(uuid, streak, w.tail, { incident: w.incidentId ? { id: w.incidentId, category: "code" } : null, earlier, ...(w.survived ? { survived: w.survived } : {}) })
       .catch((err) => log.warn({ err, uuid }, "New automatic fix failed"));
     return true;
