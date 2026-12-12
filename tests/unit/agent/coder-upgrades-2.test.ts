@@ -134,6 +134,27 @@ describe("running in a fake Discord and checking with ruff", () => {
     expect(broken.output).toMatch(/main\.py", line 18, in broken[\s\S]*KeyError: 'nope'/);
   }, 60_000);
 
+  it.skipIf(!discordPython)("check_code starts a Discord bot in the fake Discord and names a cog that fails to load", async () => {
+    files.writeProjectFile(uuid, "main.py", [
+      "import os, discord", "from discord.ext import commands",
+      "class Bot(commands.Bot):",
+      "    async def setup_hook(self):",
+      "        for ext in ('cogs.ok', 'cogs.music'):",
+      "            try:", "                await self.load_extension(ext)", "            except Exception as e:", "                print('skipped', ext, e)",
+      "bot = Bot(command_prefix='!', intents=discord.Intents.default())",
+      "bot.run(os.environ['DISCORD_TOKEN'])",
+    ].join("\n") + "\n");
+    files.writeProjectFile(uuid, "cogs/ok.py", "async def setup(bot):\n    pass\n");
+    files.writeProjectFile(uuid, "cogs/music.py", "def setup(bot):\n    raise RuntimeError('typing_extensions too old')\n");
+    const r = await tools.runTool("check_code", {}, ctx);
+    expect(r.ok).toBe(false);
+    expect(r.output).toMatch(/Cog cogs\.music fails to load[\s\S]*cogs\/music\.py", line 2[\s\S]*typing_extensions too old/);
+    files.writeProjectFile(uuid, "cogs/music.py", "async def setup(bot):\n    pass\n");
+    const fixed = await tools.runTool("check_code", {}, ctx);
+    expect(fixed.output).toContain("Every cog loads.");
+    rmSync(path.join(root, "projects", uuid, "cogs"), { recursive: true, force: true });
+  }, 90_000);
+
   it.skipIf(!ruff)("check_code: ruff finds sure bugs (failing) and blocking calls (a warning); fix tidies unused imports", async () => {
     files.writeProjectFile(uuid, "main.py", "import os\nimport time\nimport json\n\nasync def tick():\n    time.sleep(5)\n\ndef f():\n    return undefined_thing\n");
     const r = await tools.runTool("check_code", {}, ctx);

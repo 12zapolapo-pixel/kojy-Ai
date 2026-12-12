@@ -112,11 +112,22 @@ export const TOOL_SPECS: ToolSpec[] = [
       expect: { type: "array", items: { type: "string" }, description: "texts the bot's replies/actions must contain, e.g. [\"Welcome\", \"emote-wave\"]; the test fails if one is missing" },
       seconds: { type: "integer" },
     }),
-  fn("test_discord", "Test a Discord bot (discord.py) without connecting to Discord: runs a copy of it with a fake token against a fake server, calls its slash commands (/name, or 'group sub' for groups) and prefix commands with fake users, and shows what it replied (text, embeds, ephemeral) and any errors with tracebacks. Permission checks aren't run. Use it after every change to a Discord bot.",
+  fn("test_discord", "Test a Discord bot (discord.py, commands.Bot or discord.Client) without connecting to Discord: runs a copy of it with a fake token against a fake server and shows what it replied or did (text, embeds, ephemeral, buttons, roles given, channels made…), every cog that failed to load, and errors with tracebacks. Steps: slash commands (hybrid too), prefix commands, plain messages (on_message, with command checks), clicks on the bot's last buttons/menus, filling in its last form (modal), a member joining, a reaction. Use it after every change to a Discord bot.",
     {
-      steps: { type: "array", description: "up to 12, in order, e.g. [{slash:'config set', args:{setting:'lang'}, user:'amy'}, {command:'!hello there'}]",
-        items: { type: "object", properties: { slash: str("slash command name, e.g. 'ping' or 'config set'"), args: { type: "object", description: "its options by name" }, command: str("a prefix command as typed, e.g. '!hello there'"), user: str("who uses it (default tester)") } } },
-      expect: { type: "array", items: { type: "string" }, description: "texts the bot's replies must contain; the test fails if one is missing" },
+      steps: { type: "array", description: "up to 12, in order, e.g. [{slash:'poll'}, {click:'Yes', user:'amy'}, {message:'hi', user:'bob'}, {member_join:'carol'}]",
+        items: { type: "object", properties: {
+          slash: str("slash or hybrid command, e.g. 'ping' or 'config set'"), args: { type: "object", description: "its options by name" },
+          command: str("a prefix command as typed, e.g. '!hello there' (called directly, checks not run)"),
+          message: str("a plain message: runs on_message listeners and prefix commands with their checks"),
+          click: str("a button label, emoji or custom_id, or a select menu (by placeholder or an option) on the bot's last message"),
+          value: str("for a select menu: the option value to choose"),
+          modal: { type: "object", description: "fill in the last form the bot showed: {field label: value}, then submit" },
+          member_join: str("a member with this name joins the server"),
+          reaction: str("an emoji added to the bot's last message"),
+          user: str("who does it (default tester)"),
+          admin: { type: "boolean", description: "whether the user has every permission (default true); false = a plain member" },
+        } } },
+      expect: { type: "array", items: { type: "string" }, description: "texts the bot's replies or actions must contain; the test fails if one is missing" },
     }, ["steps"]),
   fn("save_test", "Keep a test that passed so it can be run again after later changes (regression test). Same events/chat/moderator as test_in_room, plus expect (texts the bot must say or do) and a short name. Saving under an existing name replaces it.",
     {
@@ -247,17 +258,76 @@ export function pythonTarget(entrypoint: string): string[] | null {
   return file >= 0 ? rest.slice(file) : null;
 }
 
-interface DiscordEvent { kind: string; step?: number; where?: string; content?: string; embeds?: string[]; ephemeral?: boolean; error?: string; note?: string; known?: string[]; slash?: string[]; prefix?: string[]; view?: string; file?: boolean }
+interface DiscordEvent { kind: string; step?: number; where?: string; content?: string; embeds?: string[]; ephemeral?: boolean; error?: string; note?: string; known?: string[]; slash?: string[]; prefix?: string[]; view?: string; buttons?: string[]; file?: boolean; cogs?: string[]; failed_cogs?: string[] }
+
+/** One test_discord step, as discordtest.py takes it. */
+export interface DiscordStep { slash?: string; command?: string; message?: string; click?: string; value?: string; modal?: Record<string, string>; member_join?: string; reaction?: string; args?: object; user: string; admin?: boolean }
+
+/** The steps the AI gave, cleaned up (unknown keys dropped, sizes capped). */
+export function cleanDiscordSteps(raw: unknown): DiscordStep[] {
+  return (Array.isArray(raw) ? raw : []).slice(0, 12).map((x) => {
+    const o = (x ?? {}) as Args;
+    const modal = o.modal && typeof o.modal === "object" && !Array.isArray(o.modal)
+      ? Object.fromEntries(Object.entries(o.modal as Record<string, unknown>).slice(0, 10).map(([k, v]) => [k.slice(0, 80), String(v).slice(0, 1000)])) : undefined;
+    const step: DiscordStep = { user: (s(o.user) || "tester").slice(0, 32) };
+    if (s(o.slash)) step.slash = s(o.slash).replace(/^\//, "");
+    if (s(o.command)) step.command = s(o.command);
+    if (s(o.message)) step.message = s(o.message).slice(0, 2000);
+    if (s(o.click)) step.click = s(o.click).slice(0, 100);
+    if (s(o.value)) step.value = s(o.value).slice(0, 100);
+    if (modal && Object.keys(modal).length) step.modal = modal;
+    if (s(o.member_join)) step.member_join = s(o.member_join).slice(0, 32);
+    if (s(o.reaction)) step.reaction = s(o.reaction).slice(0, 32);
+    if (o.args && typeof o.args === "object") step.args = o.args;
+    if (o.admin === false) step.admin = false;
+    return step;
+  }).filter((x) => x.slash || x.command || x.message || x.click || x.modal || x.member_join || x.reaction);
+}
+
+/** How a step reads in the test's result. */
+function discordStepLabel(st: DiscordStep): string {
+  const what = st.slash ? `/${st.slash}` : st.command ? st.command : st.message ? `message "${st.message}"` : st.click ? `click "${st.click}"${st.value ? ` (${st.value})` : ""}`
+    : st.modal ? "submit the form" : st.member_join ? `${st.member_join} joins` : st.reaction ? `react ${st.reaction}` : "?";
+  return st.member_join ? `${what}:` : `${what} (as ${st.user}${st.admin === false ? ", a plain member" : ""}):`;
+}
+
+/** Whether the bot's own code imports discord.py (a few hundred files at most are read). */
+function usesDiscord(uuid: string): boolean {
+  const dir = projectDir(uuid);
+  return listFiles(uuid).some((f) => !f.isDir && f.path.endsWith(".py") && !/^(venv|\.venv|data)\//.test(f.path) && f.size < 512 * 1024
+    && /^[ \t]*(?:import[ \t]+discord\b|from[ \t]+discord\b)/m.test(readFileSync(path.join(dir, f.path), "utf8")));
+}
+
+/**
+ * check_code for a Discord bot: starts it in the fake Discord with no steps
+ * (in the copy `work`), and returns the cogs that failed to load and errors
+ * while starting. `checked` says whether the fake run happened at all.
+ */
+async function discordStartProblems(ctx: ToolContext, python: string, env: NodeJS.ProcessEnv, work: string, uid: number): Promise<string[] & { checked?: boolean }> {
+  const out: string[] & { checked?: boolean } = [];
+  const target = pythonTarget(ctx.project.entrypoint);
+  if (!target || !usesDiscord(ctx.project.uuid)) return out;
+  const fake: NodeJS.ProcessEnv = { ...env, HOME: work, DISCORD_TOKEN: "kojy-test-token", DISCORD_BOT_TOKEN: "kojy-test-token", KOJY_DISCORD_TEST: JSON.stringify({ steps: [] }) };
+  delete fake.KOJY_ENTRY;
+  const r = await runCapture(uid, python, [DISCORDTEST, ...target], work, fake, 45_000);
+  const events = r.out.split("\n").filter((l) => l.startsWith("KOJY_EVENT ")).map((l) => { try { return JSON.parse(l.slice(11)) as DiscordEvent; } catch { return null; } }).filter((e): e is DiscordEvent => !!e);
+  out.checked = events.some((e) => e.kind === "ready");
+  // Files that import discord, but a program that never starts a bot (a helper script): nothing to check here.
+  if (!out.checked && events.every((e) => e.kind !== "error" || /never called/.test(e.error ?? ""))) return out;
+  for (const e of events) {
+    if (e.kind === "cog_failed") out.push(`- Cog ${e.where} fails to load, so its commands are missing:\n${e.error ?? ""}`);
+    else if (e.kind === "error") out.push(`- ${e.error ?? "an error while starting"}`);
+  }
+  if (!events.length && r.out.trim()) out.push(`- The bot didn't start in the fake Discord:\n${r.out.split("\n").slice(-15).join("\n")}`);
+  return out;
+}
 
 /** test_discord: the bot's commands against a fake Discord (discordtest.py), in a copy of the project. */
 async function discordTest(ctx: ToolContext, args: Args): Promise<ToolResult> {
   const target = pythonTarget(ctx.project.entrypoint);
   if (!target) return { ok: false, output: "test_discord runs Discord bots started with a command like run: python main.py (set_entrypoint).", summary: "Can't test: not a Python program" };
-  const steps = (Array.isArray(args.steps) ? args.steps : []).slice(0, 12).map((x) => {
-    const o = (x ?? {}) as Args;
-    return { ...(s(o.slash) ? { slash: s(o.slash).replace(/^\//, "") } : {}), ...(s(o.command) ? { command: s(o.command) } : {}), ...(o.args && typeof o.args === "object" ? { args: o.args } : {}), user: (s(o.user) || "tester").slice(0, 32) };
-  }).filter((x) => x.slash || x.command);
-  if (!steps.length) return { ok: false, output: "Give steps: [{slash:'ping'}] or [{command:'!hello'}].", summary: "Can't test: no steps" };
+  const steps = cleanDiscordSteps(args.steps);
+  if (!steps.length) return { ok: false, output: "Give steps: [{slash:'ping'}], [{command:'!hello'}], [{message:'hi'}], [{click:'Yes'}], [{member_join:'amy'}]…", summary: "Can't test: no steps" };
   const uuid = ctx.project.uuid;
   const dir = projectDir(uuid);
   const python = await ctx.supervisor.ensureVenv(uuid, dir, ctx.project.id);
@@ -279,23 +349,28 @@ async function discordTest(ctx: ToolContext, args: Args): Promise<ToolResult> {
 }
 
 /** The test's events as a readable report, with a verdict. */
-export function judgeDiscord(steps: { slash?: string; command?: string; user: string }[], events: DiscordEvent[], raw: string, expect: string[]): ToolResult {
+export function judgeDiscord(steps: DiscordStep[], events: DiscordEvent[], raw: string, expect: string[]): ToolResult {
   const ready = events.find((e) => e.kind === "ready");
-  const startErrors = events.filter((e) => e.kind === "error" && (e.step ?? -1) < 0).map((e) => e.error ?? "");
+  const cogFailures = events.filter((e) => e.kind === "cog_failed").map((e) => `Cog ${e.where} failed to load (its commands are missing):\n${e.error ?? ""}`);
+  const startErrors = [...cogFailures, ...events.filter((e) => e.kind === "error" && (e.step ?? -1) < 0).map((e) => e.error ?? "")];
   const lines: string[] = [];
   const said: string[] = [];
   let errors = startErrors.length;
   steps.forEach((st, i) => {
     const mine = events.filter((e) => e.step === i);
-    lines.push(`${st.slash ? `/${st.slash}` : st.command} (as ${st.user}):`);
+    lines.push(discordStepLabel(st));
     if (!mine.length) lines.push("  (did nothing)");
     for (const e of mine) {
       if (e.kind === "sent") {
-        const text = [e.content, ...(e.embeds ?? []).map((x) => `[embed] ${x}`), e.view ? `[buttons: ${e.view}]` : "", e.file ? "[file]" : ""].filter(Boolean).join(" ");
+        const buttons = e.buttons?.length ? `[buttons: ${e.buttons.join(", ")}]` : e.view ? `[buttons: ${e.view}]` : "";
+        const text = [e.content, ...(e.embeds ?? []).map((x) => `[embed] ${x}`), buttons, e.file ? "[file]" : ""].filter(Boolean).join(" ");
         said.push(text);
-        lines.push(`  ${e.where === "reply" ? "replied" : e.where === "followup" ? "followed up" : e.where === "dm" ? "sent a DM" : e.where === "edit" ? "edited" : "sent"}${e.ephemeral ? " (only they see it)" : ""}: ${text}`);
-      } else if (e.kind === "note") lines.push(`  note: ${e.note}`);
-      else if (e.kind === "error") { errors++; lines.push(`  ERROR: ${e.error}${e.known ? `\n  (its commands: ${e.known.join(", ")})` : ""}`); }
+        const how = e.where === "reply" ? "replied" : e.where === "followup" ? "followed up" : e.where === "dm" ? "sent a DM" : e.where === "edit" ? "edited"
+          : e.where === "modal" ? "showed a form" : e.where?.startsWith("#") ? `sent in ${e.where}` : "sent";
+        lines.push(`  ${how}${e.ephemeral ? " (only they see it)" : ""}: ${text}`);
+      } else if (e.kind === "action") { said.push(e.content ?? ""); lines.push(`  did: ${e.content}`); }
+      else if (e.kind === "note") lines.push(`  note: ${e.note}`);
+      else if (e.kind === "error") { errors++; lines.push(`  ERROR: ${e.error}${e.known ? `\n  (what's there: ${e.known.join(", ")})` : ""}`); }
     }
   });
   const missing = missingExpectations(said, expect);
@@ -303,13 +378,14 @@ export function judgeDiscord(steps: { slash?: string; command?: string; user: st
   const verdict = !ready ? "The bot never got as far as its commands." : errors ? "The bot ran, but there were errors." : missing.length ? "The bot ran without errors, but didn't say everything expected." : "The bot ran without errors.";
   const output = [
     verdict,
-    ready ? `Commands it has: slash ${ready.slash?.map((x) => `/${x}`).join(", ") || "none"}; prefix ${ready.prefix?.join(", ") || "none"}` : "",
+    ready ? `Commands it has: slash ${ready.slash?.map((x) => `/${x}`).join(", ") || "none"}; prefix ${ready.prefix?.join(", ") || "none"}${ready.cogs?.length ? `\nCogs loaded: ${ready.cogs.join(", ")}` : ""}` : "",
     startErrors.length ? `While starting:\n${startErrors.join("\n")}` : "",
     lines.join("\n"),
     missing.length ? `Expected but not seen:\n${missing.map((m) => `- ${m}`).join("\n")}` : "",
     !ready ? `Console (last lines):\n${raw.split("\n").filter((l) => !l.startsWith("KOJY_EVENT")).slice(-25).join("\n")}` : "",
   ].filter(Boolean).join("\n\n");
-  return { ok, output: clip(output, 8000), summary: `Tested in a fake Discord: ${ok ? "no errors" : !ready ? "didn't start" : errors ? `${errors} error${errors > 1 ? "s" : ""}` : `${missing.length} expectation${missing.length > 1 ? "s" : ""} not met`}, ${said.length} replies` };
+  const failedCogs = cogFailures.length ? `, ${cogFailures.length} cog${cogFailures.length > 1 ? "s" : ""} failed to load` : "";
+  return { ok, output: clip(output, 8000), summary: `Tested in a fake Discord: ${ok ? "no errors" : !ready ? "didn't start" : errors ? `${errors} error${errors > 1 ? "s" : ""}${failedCogs}` : `${missing.length} expectation${missing.length > 1 ? "s" : ""} not met`}, ${said.length} replies` };
 }
 
 const clip = (s: string, max = 6000) => (s.length > max ? `${s.slice(0, max)}\n… (${s.length - max} more characters)` : s);
@@ -700,7 +776,12 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
           }
           const entry = ctx.project.entrypoint;
           if (!entry) return { ok: true, output: `${fixed}All files compile, every import is installed and no sure bugs were found. No entrypoint set yet (use set_entrypoint).${warn}`, summary: "Code check: compiles (no entrypoint yet)" };
-          if (isStartCommand(entry)) return { ok: true, output: `${fixed}All files compile, every import is installed and no sure bugs were found. The bot starts with a command (${entry}): test it with test_discord (a Discord bot) or run_python, then start it with bot_control.${warn}`, summary: warnings.length ? `Code check passed (${warnings.length} warning${warnings.length === 1 ? "" : "s"})` : "Code check passed" };
+          if (isStartCommand(entry)) {
+            // A Discord bot: its cogs are loaded for real in the fake Discord, so one that fails isn't skipped in silence.
+            const start = await discordStartProblems(ctx, python, env, work, uid);
+            if (start.length) return { ok: false, output: clip(`${fixed}All files compile, but starting the bot in a fake Discord found:\n${start.join("\n\n")}${warn}`), summary: `Code check: ${start.length} problem${start.length === 1 ? "" : "s"} while starting` };
+            return { ok: true, output: `${fixed}All files compile, every import is installed and no sure bugs were found.${start.checked ? " Every cog loads." : ""} The bot starts with a command (${entry}): test it with test_discord (a Discord bot) or run_python, then start it with bot_control.${warn}`, summary: warnings.length ? `Code check passed (${warnings.length} warning${warnings.length === 1 ? "" : "s"})` : "Code check passed" };
+          }
           const imp = await runCapture(uid, python, [BOTCHECK, entry], work, env, 60_000);
           if (!imp.out.includes("IMPORT_OK")) return { ok: false, output: clip(`Importing ${entry} failed:\n${imp.out}`), summary: "Code check: the bot fails to load" };
           const hidden = hiddenMethods(imp.out);
