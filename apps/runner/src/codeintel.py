@@ -540,8 +540,12 @@ def _options(fn, choices_by_arg, describe):
         if default is not None and isinstance(default, ast.Constant) and default.value is None:
             required = False
         opt = {"name": a.arg, "type": typ, "required": required}
-        if choices_by_arg.get(a.arg) or choices:
-            opt["choices"] = choices_by_arg.get(a.arg) or choices
+        if choices_by_arg.get(a.arg):
+            opt["choices"], values = choices_by_arg[a.arg]
+            if values != opt["choices"]:
+                opt["values"] = values
+        elif choices:
+            opt["choices"] = choices
         if describe.get(a.arg):
             opt["description"] = describe[a.arg]
         out.append(opt)
@@ -603,12 +607,14 @@ def _decorated_commands(path, tree, lines, prefix, groups):
                 if last == "choices" and isinstance(d, ast.Call):
                     for k in d.keywords:
                         if isinstance(k.value, (ast.List, ast.Tuple)):
-                            names = []
+                            names, values = [], []
                             for c in k.value.elts:
                                 n = _const_str(_kw(c, "name")) or (_const_str(c.args[0]) if isinstance(c, ast.Call) and c.args else None)
+                                v = _kw(c, "value") or (c.args[1] if isinstance(c, ast.Call) and len(c.args) > 1 else None)
                                 if n:
                                     names.append(n)
-                            choices_by_arg[k.arg] = names
+                                    values.append(str(v.value) if isinstance(v, ast.Constant) else n)
+                            choices_by_arg[k.arg] = (names, values)
                     continue
                 if last not in ("command", "hybrid_command", "group", "hybrid_group"):
                     continue

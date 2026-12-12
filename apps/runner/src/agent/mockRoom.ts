@@ -109,6 +109,8 @@ export interface RoomTestResult {
   actions: string[];
   output: string[];
   errors: string[];
+  /** Everything in the order it happened: what people did, what the bot did, error lines. */
+  timeline: { kind: "event" | "action" | "error"; text: string }[];
 }
 
 export interface RoomTestOptions {
@@ -124,6 +126,8 @@ export interface RoomTestOptions {
   /** Whether the bot is a moderator in the test room (default true). */
   moderator?: boolean;
   seconds?: number;
+  /** Longest run (default 60s). */
+  maxSeconds?: number;
 }
 
 function describe(msg: Record<string, unknown>): string | null {
@@ -138,9 +142,10 @@ function describe(msg: Record<string, unknown>): string | null {
 }
 
 export async function runRoomTest(opts: RoomTestOptions): Promise<RoomTestResult> {
-  const result: RoomTestResult = { connected: false, exitedEarly: false, exitCode: null, actions: [], output: [], errors: [] };
+  const result: RoomTestResult = { connected: false, exitedEarly: false, exitCode: null, actions: [], output: [], errors: [], timeline: [] };
+  const mark = (kind: "event" | "action" | "error", text: string) => { if (result.timeline.length < 600) result.timeline.push({ kind, text }); };
   const waits = opts.events.reduce((n, e) => n + (e.type === "wait" ? (e.seconds ?? 3) : 2.5), 0);
-  const seconds = Math.min(Math.max(opts.seconds ?? 12 + waits, 8), 60);
+  const seconds = Math.min(Math.max(opts.seconds ?? 12 + waits, 8), opts.maxSeconds ?? 60);
   /** Who is in the room: everyone who did something, minus who left. */
   const present = new Map<string, ReturnType<typeof userOf>>([["tester", userOf("tester")]]);
 
@@ -165,6 +170,7 @@ export async function runRoomTest(opts: RoomTestOptions): Promise<RoomTestResult
       if (msg._type === "KeepaliveRequest") return send({ _type: "KeepaliveResponse" });
       const line = describe(msg);
       if (line && result.actions.length < 80) result.actions.push(line.slice(0, 300));
+      if (line) mark("action", line.slice(0, 300));
       if (msg.rid != null) {
         const type = String(msg._type);
         const extra = type === "GetRoomUsersRequest" ? { content: [...present.values()].map((u) => [u, SPOT]) }
@@ -173,6 +179,7 @@ export async function runRoomTest(opts: RoomTestOptions): Promise<RoomTestResult
         // Without moderator rights Highrise refuses moving, kicking, muting and banning.
         if (opts.moderator === false && /^(Teleport|ModerateRoom|MoveUserToRoom)Request$/.test(type)) {
           result.actions.push(`(Highrise refused ${type}: the bot isn't a moderator)`);
+          mark("action", `(Highrise refused ${type}: the bot isn't a moderator)`);
           return send({ _type: "Error", rid: msg.rid, message: "Not allowed: the bot is not a moderator in this room" });
         }
         send({ _type: type.replace(/Request$/, "Response"), rid: msg.rid, ...extra });
@@ -186,6 +193,7 @@ export async function runRoomTest(opts: RoomTestOptions): Promise<RoomTestResult
         const name = e.user ?? "tester";
         if (e.type === "leave") present.delete(name); else present.set(name, userOf(name));
         result.actions.push(eventLine(e));
+        mark("event", eventLine(e));
         send(message);
       }, at);
       at += 2500;
@@ -219,6 +227,7 @@ export async function runRoomTest(opts: RoomTestOptions): Promise<RoomTestResult
       if (!line.trim()) continue;
       if (into.length < 120) into.push(line.slice(0, 400));
       if (isErr && /Traceback|Error|Exception/.test(line) && result.errors.length < 60) result.errors.push(line.slice(0, 400));
+      if (isErr) mark("error", line.slice(0, 400));
     }
   };
   child.stdout?.on("data", collect(result.output, false));

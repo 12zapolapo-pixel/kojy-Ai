@@ -25,6 +25,8 @@ export interface CommandOption {
   type: string;
   required: boolean;
   choices?: string[];
+  /** What the bot receives for each choice, when it isn't the name shown. */
+  values?: string[];
   description?: string;
   /** *args: takes the rest of the line. */
   rest?: boolean;
@@ -83,4 +85,57 @@ export function describeCommands(list: BotCommands): string {
     if (of.length) parts.push(`${KIND_TITLE[kind]} (${of.length}):\n${of.map((c) => `- ${commandLine(c)}`).join("\n")}`);
   }
   return parts.join("\n\n");
+}
+
+// ─── Automatic command tests (step 14) ───────────────────────────────────────
+
+/**
+ * passed: answered without an error · failed: an error · no_answer: did
+ * nothing (or never answered the interaction) · untestable: needs what the
+ * fake room/server can't give (voice, the internet) · not_run: the bot
+ * stopped before it got there.
+ */
+export type CommandVerdict = "passed" | "failed" | "no_answer" | "untestable" | "not_run";
+
+export interface CommandTestResult {
+  name: string;
+  kind: CommandKind;
+  verdict: CommandVerdict;
+  /** What was sent: "/pay member:amy amount:1", "!give amy 1". */
+  sent: string;
+  /** What the bot said or did (first few). */
+  replies: string[];
+  /** The error, or why it couldn't be tested. */
+  problem: string | null;
+  file: string;
+  line: number;
+}
+
+export interface CommandTestReport {
+  at: number;
+  platform: BotCommands["platform"];
+  /** The bot didn't start in the fake room/server at all. */
+  startProblem: string | null;
+  results: CommandTestResult[];
+  counts: Record<CommandVerdict, number>;
+}
+
+export function countVerdicts(results: CommandTestResult[]): Record<CommandVerdict, number> {
+  const counts: Record<CommandVerdict, number> = { passed: 0, failed: 0, no_answer: 0, untestable: 0, not_run: 0 };
+  for (const r of results) counts[r.verdict]++;
+  return counts;
+}
+
+const VERDICT_MARK: Record<CommandVerdict, string> = { passed: "✅", failed: "❌", no_answer: "⚠ no answer", untestable: "— not testable here", not_run: "— not run" };
+
+/** The report as text: a count line, then every command that didn't pass, then the ones that did. */
+export function describeCommandTests(report: CommandTestReport): string {
+  const c = report.counts;
+  if (report.startProblem) return `The bot didn't start in the test, so no command could be tried:\n${report.startProblem}`;
+  if (!report.results.length) return "No commands to test (none were found in the code).";
+  const head = `${report.results.length} commands tried: ${c.passed} passed, ${c.failed} failed, ${c.no_answer} didn't answer${c.untestable ? `, ${c.untestable} not testable here` : ""}${c.not_run ? `, ${c.not_run} not run` : ""}.`;
+  const bad = report.results.filter((r) => r.verdict !== "passed");
+  const lines = bad.map((r) => `${VERDICT_MARK[r.verdict]} ${r.sent} (${r.file}:${r.line})${r.problem ? `\n    ${r.problem.split("\n").slice(-4).join("\n    ")}` : ""}`);
+  const good = report.results.filter((r) => r.verdict === "passed").map((r) => `✅ ${r.sent} → ${r.replies[0]?.slice(0, 100) ?? "(did something)"}`);
+  return [head, lines.join("\n"), good.join("\n")].filter(Boolean).join("\n\n");
 }

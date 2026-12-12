@@ -110,7 +110,7 @@ describe.skipIf(!python)("finding commands", () => {
     ]);
     expect(c["/coinflip"]!.description).toBe("Flip a coin.");
     expect(c["/coinflip"]!.options).toEqual([
-      { name: "side", type: "str", required: true, choices: ["heads", "tails"] },
+      { name: "side", type: "str", required: true, choices: ["heads", "tails"], values: ["h", "t"] },
       { name: "mode", type: "choice", required: false, choices: ["fast", "slow"] },
     ]);
     expect(c["?ping"]).toMatchObject({ kind: "prefix", aliases: ["?p"], restricted: false });

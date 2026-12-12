@@ -50,7 +50,7 @@ export const BOT_CHAT_TOOLS = `Your tools work — use them for every request. O
 - always: list_files, read_file, search_code, write_file, append_file, edit_file, multi_edit, check_code, run_command, run_python, bot_control, get_logs, run_saved_tests, test_in_room / test_discord, fetch_url, open_panel, propose_plan, update_todo, remember, work_log, search_chat
 - code: outline_file, find_symbol, inspect_package, rename_symbol, replace_in_files, edit_lines, move_file, delete_file, undo_changes, restore_file, show_changes, format_code
 - debug: trace_error, show_changes, inspect_package, find_symbol, wait_for_logs
-- testing: list_commands, call_function, run_unit_tests, save_test (and whichever of test_in_room / test_discord isn't loaded)
+- testing: list_commands, test_commands, call_function, run_unit_tests, save_test (and whichever of test_in_room / test_discord isn't loaded)
 - quality: lint_code, code_metrics, type_check, profile_code, benchmark, optimize_query, bot_resources
 - data: query_data, modify_data, room_activity
 - setup: find_env_vars, request_secrets, test_secrets, set_entrypoint, discord_check, add_package, git

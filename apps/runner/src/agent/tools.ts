@@ -20,7 +20,9 @@ import {
 } from "@kojyai/shared/projects";
 import type { Supervisor } from "../supervisor.js";
 import { BOTCHECK, CODECHECK, DISCORDTEST, LAUNCHER } from "../supervisor.js";
-import { runRoomTest, normalizeEvents, chatToEvents, ROOM_EVENT_TYPES, type RoomEvent } from "./mockRoom.js";
+import { testAllCommands } from "./commandTests.js";
+import { CommandListError } from "./commands.js";
+import { runRoomTest, normalizeEvents, chatToEvents, ROOM_EVENT_TYPES, type RoomEvent, type RoomTestResult } from "./mockRoom.js";
 import { captureAs, grantDir, sandboxUid, unsandboxedCommandsAllowed } from "../sandbox.js";
 import type { ToolSpec } from "./groq.js";
 import { connectionReport, duration, formatConsole, stamp } from "./botHealth.js";
@@ -29,7 +31,7 @@ import { untrusted } from "./prompt.js";
 import { queryData, roomActivity } from "./dataTools.js";
 import type { GitService } from "../git.js";
 import { VENVS_DIR } from "../supervisor.js";
-import { entrypointProblem, isStartCommand, isPersistentData } from "@kojyai/shared/projects";
+import { entrypointProblem, isStartCommand, isPersistentData, describeCommandTests, type CommandTestReport } from "@kojyai/shared/projects";
 import { diagnoseDiscord, type CodeFile } from "./discord.js";
 import { applyEdit, applyEdits } from "./editing.js";
 import { fetchPublic } from "./webFetch.js";
@@ -128,6 +130,8 @@ export const TOOL_SPECS: ToolSpec[] = [
         } } },
       expect: { type: "array", items: { type: "string" }, description: "texts the replies or actions must contain" },
     }, ["steps"]),
+  fn("test_commands", "Try every command the bot has (or the ones named), each once with sample options, in a copy of the bot in the fake room or fake Discord: which answer, which fail with an error (and the error), which don't answer. Use it after a bigger change, an upload or an import. To check what a command should say, save_test it with expect.",
+    { names: { type: "array", items: { type: "string" }, description: "optional: only these commands, e.g. [\"!daily\", \"/pay\"]" } }),
   fn("save_test", "Keep a test that passed so it can be run again after later changes (regression test). Same events/chat/moderator as test_in_room, plus expect (texts the bot must say or do) and a short name. Saving under an existing name replaces it.",
     {
       name: str("short name, e.g. 'greets new people'"),
@@ -257,7 +261,7 @@ export function pythonTarget(entrypoint: string): string[] | null {
   return file >= 0 ? rest.slice(file) : null;
 }
 
-interface DiscordEvent { kind: string; step?: number; where?: string; content?: string; embeds?: string[]; ephemeral?: boolean; error?: string; note?: string; known?: string[]; slash?: string[]; prefix?: string[]; view?: string; buttons?: string[]; file?: boolean; cogs?: string[]; failed_cogs?: string[] }
+export interface DiscordEvent { kind: string; step?: number; where?: string; content?: string; embeds?: string[]; ephemeral?: boolean; error?: string; note?: string; known?: string[]; slash?: string[]; prefix?: string[]; view?: string; buttons?: string[]; file?: boolean; cogs?: string[]; failed_cogs?: string[] }
 
 /** One test_discord step, as discordtest.py takes it. */
 export interface DiscordStep { slash?: string; command?: string; message?: string; click?: string; value?: string; modal?: Record<string, string>; member_join?: string; reaction?: string; args?: object; user: string; admin?: boolean }
@@ -339,6 +343,12 @@ async function discordTest(ctx: ToolContext, args: Args): Promise<ToolResult> {
   if (!target) return { ok: false, output: "test_discord runs Discord bots started with a command like run: python main.py (set_entrypoint).", summary: "Can't test: not a Python program" };
   const steps = cleanDiscordSteps(args.steps);
   if (!steps.length) return { ok: false, output: "Give steps: [{slash:'ping'}], [{command:'!hello'}], [{message:'hi'}], [{click:'Yes'}], [{member_join:'amy'}]…", summary: "Can't test: no steps" };
+  const { events, raw } = await runDiscordSteps(ctx, target, steps, 45_000);
+  return judgeDiscord(steps, events, raw, cleanExpect(args.expect));
+}
+
+/** Runs steps against the fake Discord in a copy of the project: its events and the raw output. */
+export async function runDiscordSteps(ctx: ToolContext, target: string[], steps: DiscordStep[], timeoutMs: number): Promise<{ events: DiscordEvent[]; raw: string }> {
   const uuid = ctx.project.uuid;
   const dir = projectDir(uuid);
   const python = await ctx.supervisor.ensureVenv(uuid, dir, ctx.project.id);
@@ -351,9 +361,9 @@ async function discordTest(ctx: ToolContext, args: Args): Promise<ToolResult> {
   try {
     cpSync(dir, work, { recursive: true, filter: (src) => !/[/\\](\.git|node_modules|__pycache__)$/.test(src) });
     grantDir(work, uid);
-    const r = await runCapture(uid, python, [DISCORDTEST, ...target], work, { ...env, HOME: work }, 45_000);
+    const r = await runCapture(uid, python, [DISCORDTEST, ...target], work, { ...env, HOME: work }, timeoutMs);
     const events = r.out.split("\n").filter((l) => l.startsWith("KOJY_EVENT ")).map((l) => { try { return JSON.parse(l.slice(11)) as DiscordEvent; } catch { return null; } }).filter((e): e is DiscordEvent => !!e);
-    return judgeDiscord(steps, events, r.out, cleanExpect(args.expect));
+    return { events, raw: r.out };
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -575,17 +585,22 @@ async function inBatches<T, R>(items: T[], size: number, fn: (item: T) => Promis
 }
 
 /** Runs one scenario in the fake room and judges it: connected, no crash, no errors, every expectation met. */
-async function roomTest(ctx: ToolContext, t: { events: RoomEvent[]; expect: string[]; moderator: boolean; seconds?: number }): Promise<ToolResult> {
-  if (!ctx.project.entrypoint) return { ok: false, output: "Set the entrypoint first (set_entrypoint).", summary: "Can't test: no entrypoint" };
-  if (!t.events.length) return { ok: false, output: "Give chat lines or events to test with.", summary: "Can't test: nothing happens in the room" };
+/** Runs events in the fake Highrise room with a copy of the bot. */
+export async function runRoom(ctx: ToolContext, events: RoomEvent[], moderator: boolean, seconds?: number, maxSeconds?: number): Promise<RoomTestResult> {
   const uuid = ctx.project.uuid;
   const dir = projectDir(uuid);
   const python = await ctx.supervisor.ensureVenv(uuid, dir, ctx.project.id);
   const env = await ctx.supervisor.botEnv(ctx.project, python, dir);
-  const r = await runRoomTest({
+  return runRoomTest({
     uid: sandboxUid(ctx.project.id), projectDir: dir, python, launcher: LAUNCHER, entrypoint: ctx.project.entrypoint, env,
-    events: t.events, moderator: t.moderator, ...(t.seconds !== undefined ? { seconds: t.seconds } : {}),
+    events, moderator, ...(seconds !== undefined ? { seconds } : {}), ...(maxSeconds !== undefined ? { maxSeconds } : {}),
   });
+}
+
+async function roomTest(ctx: ToolContext, t: { events: RoomEvent[]; expect: string[]; moderator: boolean; seconds?: number }): Promise<ToolResult> {
+  if (!ctx.project.entrypoint) return { ok: false, output: "Set the entrypoint first (set_entrypoint).", summary: "Can't test: no entrypoint" };
+  if (!t.events.length) return { ok: false, output: "Give chat lines or events to test with.", summary: "Can't test: nothing happens in the room" };
+  const r = await runRoom(ctx, t.events, t.moderator, t.seconds);
   const missing = missingExpectations(r.actions, t.expect);
   const verdict = !r.connected ? "The bot never connected to the test room."
     : r.exitedEarly ? `The bot crashed during the test (exit code ${r.exitCode}).`
@@ -854,6 +869,23 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
 
       case "test_discord":
         return await discordTest(ctx, args);
+
+      case "test_commands": {
+        const names = (Array.isArray(args.names) ? args.names : []).map(String).filter(Boolean).slice(0, 50);
+        let report: CommandTestReport;
+        try {
+          report = await testAllCommands(ctx, names);
+        } catch (err) {
+          if (err instanceof CommandListError) return { ok: false, output: err.message, summary: "Couldn't list the commands" };
+          throw err;
+        }
+        const c = report.counts;
+        const ok = !report.startProblem && c.failed === 0 && c.no_answer === 0;
+        const summary = report.startProblem ? "Command tests: the bot didn't start"
+          : !report.results.length ? "No commands to test"
+          : `Command tests: ${c.passed} passed${c.failed ? `, ${c.failed} failed` : ""}${c.no_answer ? `, ${c.no_answer} no answer` : ""}${c.untestable ? `, ${c.untestable} not testable` : ""}`;
+        return { ok, output: clip(describeCommandTests(report), 10_000), summary };
+      }
 
       case "save_test": {
         const name = s(args.name).trim().slice(0, 80);

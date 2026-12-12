@@ -1469,6 +1469,7 @@ function describeCall(name: string, args: Record<string, unknown>): string {
     case "work_on_bot": return `Handing it to ${String(args.bot ?? "the bot")}'s chat…`;
     case "search_code": return "Searching the code…";
     case "list_commands": return "Listing the bot's commands…";
+    case "test_commands": return "Trying every command…";
     case "outline_file": return `Outlining${p}…`;
     case "find_symbol": return `Finding ${typeof args.name === "string" ? args.name.slice(0, 40) : "a name"} in the code…`;
     case "inspect_package": return `Looking up ${typeof args.target === "string" ? args.target.slice(0, 40) : "a library"}…`;

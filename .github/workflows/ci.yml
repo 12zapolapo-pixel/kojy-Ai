@@ -129,6 +129,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Install ruff and mypy (same versions as the runner image)
+        run: pip install ruff==0.8.4 mypy==1.13.0
       - run: pnpm install --frozen-lockfile
       - name: Build the API and the runner
         run: pnpm --filter @kojyai/api --filter @kojyai/runner build
