@@ -53,7 +53,8 @@ export default function InfraPage() {
   if (isLoading) return <PageLoader message="Checking the server…" />;
   if (isError || !data) return <p className="p-6 text-sm text-red-700">{error?.message ?? "Couldn't load status"}</p>;
 
-  const runner = data.runner.heartbeat as null | { bots: number; rssMb: number; load: number[]; cpus: number; memTotalMb: number; memFreeMb: number; hostUptimeS: number; uptimeS: number; disk: { totalGb: number; freeGb: number } | null };
+  const runner = data.runner.heartbeat as null | { bots: number; rssMb: number; load: number[]; cpus: number; memTotalMb: number; memFreeMb: number; hostUptimeS: number; uptimeS: number; disk: { totalGb: number; freeGb: number } | null;
+    sandbox?: { enabled: boolean; mode: string; reason: string; commandsAllowed: boolean } };
   const worker = data.worker.heartbeat as null | { rssMb: number; uptimeS: number };
   const backup = data.backup as null | { ok: boolean; file?: string; size?: number; at: number; entries?: number; error?: string; drill?: Record<string, number> | null; drillAt?: number | null };
   const py = data.bots.python as Record<string, number>;
@@ -68,6 +69,17 @@ export default function InfraPage() {
         <p className="text-xs text-ink-3 mt-0.5">Checked {ago(data.checkedAt)} · refreshes every 15 seconds</p>
       </div>
       <div className="p-6 space-y-6 max-w-6xl">
+        {runner?.sandbox && !runner.sandbox.enabled && (
+          <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+            <p className="font-semibold">The bot sandbox is off: bots run as the server's own user and can read its secrets and other bots' files.</p>
+            <p className="mt-1">
+              {runner.sandbox.mode === "off"
+                ? "RUNNER_SANDBOX=off was set on purpose, so the Shell and Kojy's commands are allowed too."
+                : `It isn't working here (${runner.sandbox.reason}), so the Shell and Kojy's commands are refused.`}{" "}
+              Run KojyAI from its Docker image (it includes the sandbox), or see docs/SECURITY_RUNNER.md.
+            </p>
+          </div>
+        )}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <Service name="API" ok detail={`Up ${dur(data.api.uptimeS)} · ${data.api.rssMb} MB · Node ${data.api.node}`} />
           <Service name="Database (Postgres)" ok={data.database.ok} detail={data.database.ok ? `${data.database.latencyMs} ms · ${data.database.sizeMb} MB` : data.database.error ?? ""} hint="docker compose logs postgres" />

@@ -111,6 +111,26 @@ export function sandboxStatus(): { enabled: boolean; reason: string } {
 }
 
 /**
+ * Whether arbitrary commands (the Shell, Kojy's run_command and run_python)
+ * may run. With the sandbox they run as the bot's own user. Without it they
+ * would run as the runner's user, which can read the server's secrets, so
+ * they're refused unless the owner turned the sandbox off on purpose
+ * (RUNNER_SANDBOX=off; RUNNER_TERMINAL_UNSANDBOXED=true is still honoured).
+ */
+export function unsandboxedCommandsAllowed(): { ok: boolean; reason: string } {
+  const s = sandboxState();
+  if (s.enabled) return { ok: true, reason: s.reason };
+  if (MODE === "off") return { ok: true, reason: "RUNNER_SANDBOX=off (the owner turned the sandbox off)" };
+  if (process.env.RUNNER_TERMINAL_UNSANDBOXED === "true") return { ok: true, reason: "RUNNER_TERMINAL_UNSANDBOXED=true" };
+  return { ok: false, reason: `the bot sandbox isn't working on this server (${s.reason})` };
+}
+
+/** For the Status page: whether the sandbox is on, how it was set, and why it's off. */
+export function sandboxReport(): { enabled: boolean; mode: string; reason: string; commandsAllowed: boolean } {
+  return { ...sandboxState(), mode: MODE, commandsAllowed: unsandboxedCommandsAllowed().ok };
+}
+
+/**
  * Gives `uid` read/write on `dir` (recursively) and makes new files there
  * readable/writable by both the project user and the runner/API user.
  */

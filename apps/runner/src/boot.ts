@@ -18,7 +18,7 @@ import { verifyBotControlMessage } from "@kojyai/shared/crypto";
 import { createLogger } from "./logger.js";
 import { configureErrorReporting, flushErrors, installCrashReporting } from "@kojyai/shared/error-reporting";
 import { Supervisor, PROJECTS_DIR, VENVS_DIR } from "./supervisor.js";
-import { initSandbox } from "./sandbox.js";
+import { initSandbox, sandboxReport } from "./sandbox.js";
 import { Agent } from "./agent/agent.js";
 import { setUsageSink } from "./agent/groq.js";
 import { Terminals } from "./terminal.js";
@@ -115,7 +115,7 @@ async function main(): Promise<void> {
       ts: Date.now(), bots: supervisor.runningCount(), rssMb: Math.round(process.memoryUsage().rss / 1048576),
       load: os.loadavg().map((n) => +n.toFixed(2)), cpus: os.cpus().length,
       memTotalMb: Math.round(os.totalmem() / 1048576), memFreeMb: Math.round(os.freemem() / 1048576),
-      uptimeS: Math.round(process.uptime()), hostUptimeS: Math.round(os.uptime()), disk,
+      uptimeS: Math.round(process.uptime()), hostUptimeS: Math.round(os.uptime()), disk, sandbox: sandboxReport(),
     }), "EX", 60).catch(() => undefined);
   };
   void beat();

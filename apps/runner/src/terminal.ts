@@ -26,7 +26,7 @@ import { botProjects, gitConnections } from "@kojyai/db/schema";
 import { verifyBotControlMessage } from "@kojyai/shared/crypto";
 import { TERM_IDLE_MS, TERM_OUT_PREFIX, TERM_STALE_MS, type TermOut } from "@kojyai/shared/projects";
 import { createLogger } from "./logger.js";
-import { grantDir, grantDirOnce, sandboxStatus, sandboxUid, spawnAs, type Sandboxed } from "./sandbox.js";
+import { grantDir, grantDirOnce, sandboxUid, spawnAs, unsandboxedCommandsAllowed, type Sandboxed } from "./sandbox.js";
 import { PROJECTS_DIR, VENVS_DIR, type Supervisor } from "./supervisor.js";
 
 const log = createLogger("terminal");
@@ -59,10 +59,9 @@ interface Session {
 }
 
 export function terminalsAllowed(): { ok: boolean; reason: string } {
-  const s = sandboxStatus();
-  if (s.enabled) return { ok: true, reason: s.reason };
-  if (process.env.RUNNER_TERMINAL_UNSANDBOXED === "true") return { ok: true, reason: "RUNNER_TERMINAL_UNSANDBOXED=true" };
-  return { ok: false, reason: `The shell needs the bot sandbox, which isn't working on this server (${s.reason}). See docs/SECURITY_RUNNER.md.` };
+  const allowed = unsandboxedCommandsAllowed();
+  if (allowed.ok) return allowed;
+  return { ok: false, reason: `The shell needs the bot sandbox: ${allowed.reason}. See docs/SECURITY_RUNNER.md (or set RUNNER_SANDBOX=off to allow it without one, on purpose).` };
 }
 
 export class Terminals {

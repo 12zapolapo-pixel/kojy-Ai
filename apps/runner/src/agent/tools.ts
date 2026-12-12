@@ -21,7 +21,7 @@ import {
 import type { Supervisor } from "../supervisor.js";
 import { BOTCHECK, CODECHECK, DISCORDTEST, LAUNCHER } from "../supervisor.js";
 import { runRoomTest, normalizeEvents, chatToEvents, ROOM_EVENT_TYPES, type RoomEvent } from "./mockRoom.js";
-import { captureAs, grantDir, sandboxUid } from "../sandbox.js";
+import { captureAs, grantDir, sandboxUid, unsandboxedCommandsAllowed } from "../sandbox.js";
 import type { ToolSpec } from "./groq.js";
 import { connectionReport, duration, formatConsole, stamp } from "./botHealth.js";
 import { IncidentLedger, describeIncidents } from "../incidents.js";
@@ -40,6 +40,7 @@ import { OPS_TOOL_SPECS, runOpsTool, startupReport } from "./opsTools.js";
 import { PERF_TOOL_SPECS, runPerfTool } from "./perfTools.js";
 import { mypyArgs, mypyMissing, projectNames, sourceReader, sureBugsFromMypy, type SureBug } from "./sureBugs.js";
 import { describeFinding, discordCodeChecks } from "./discordLint.js";
+import { STRAY_VERSION_FILE, quotePipSpecs } from "./pipQuote.js";
 
 export type Project = typeof botProjects.$inferSelect;
 
@@ -96,7 +97,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   fn("move_file", "Move or rename a file or folder inside the project.", { from: str("current path"), to: str("new path") }, ["from", "to"]),
   fn("delete_file", "Delete a file.", { path: str("file path") }, ["path"]),
   fn("undo_changes", "Put the code back as it was before your changes in this request (the current code stays in Undo too). For when an approach went wrong."),
-  fn("check_code", "Install requirements.txt changes, compile every .py file, find imports no installed package provides, names used but never defined, calls to functions the bot's own modules don't have and other sure bugs, warn about code that blocks the bot (time.sleep in async code…), and load the bot's entrypoint. Discord bots: also starts it in a fake Discord (every cog must load) and checks for common Discord mistakes (message_content intent, persistent buttons, permission checks). Shows each problem with its file, line and fix. fix=true first removes unused imports and tidies what ruff can fix safely.",
+  fn("check_code", "Install requirements.txt changes, compile every .py file, find imports nothing provides, undefined names, calls to functions the bot's modules don't have and other sure bugs, warn about code that blocks the bot, and load the entrypoint. Discord bots: also every cog must load, and common Discord mistakes. Each problem with file, line and fix. fix=true first tidies what ruff can fix safely.",
     { fix: { type: "boolean", description: "let ruff fix what it safely can first (unused imports, needless f-strings)" } }),
   fn("test_in_room", "Run a copy of the bot for a few seconds in a fake Highrise room (real room and data are untouched) and return what the bot did and any errors. Use `chat` for simple tests (user 'tester' says the lines); use `events` to test whispers, tips, emotes, joins, leaves or several users. Set moderator=false to check how the bot behaves without moderator rights.",
     {
@@ -113,22 +114,18 @@ export const TOOL_SPECS: ToolSpec[] = [
       expect: { type: "array", items: { type: "string" }, description: "texts the bot's replies/actions must contain, e.g. [\"Welcome\", \"emote-wave\"]; the test fails if one is missing" },
       seconds: { type: "integer" },
     }),
-  fn("test_discord", "Test a Discord bot (discord.py, commands.Bot or discord.Client) without connecting to Discord: runs a copy of it with a fake token against a fake server and shows what it replied or did (text, embeds, ephemeral, buttons, roles given, channels made…), every cog that failed to load, and errors with tracebacks. Steps: slash commands (hybrid too), prefix commands, plain messages (on_message, with command checks), clicks on the bot's last buttons/menus, filling in its last form (modal), a member joining, a reaction. Use it after every change to a Discord bot.",
+  fn("test_discord", "Test a Discord bot (discord.py) in a fake server, no token needed: shows its replies, what it did (roles, kicks…), cogs that failed to load, and errors with tracebacks. Use it after every change to a Discord bot.",
     {
-      steps: { type: "array", description: "up to 12, in order, e.g. [{slash:'poll'}, {click:'Yes', user:'amy'}, {message:'hi', user:'bob'}, {member_join:'carol'}]",
+      steps: { type: "array", description: "up to 12, in order, e.g. [{slash:'poll'}, {click:'Yes', user:'amy'}, {message:'hi'}, {member_join:'bob'}]",
         items: { type: "object", properties: {
-          slash: str("slash or hybrid command, e.g. 'ping' or 'config set'"), args: { type: "object", description: "its options by name" },
-          command: str("a prefix command as typed, e.g. '!hello there' (called directly, checks not run)"),
-          message: str("a plain message: runs on_message listeners and prefix commands with their checks"),
-          click: str("a button label, emoji or custom_id, or a select menu (by placeholder or an option) on the bot's last message"),
-          value: str("for a select menu: the option value to choose"),
-          modal: { type: "object", description: "fill in the last form the bot showed: {field label: value}, then submit" },
-          member_join: str("a member with this name joins the server"),
-          reaction: str("an emoji added to the bot's last message"),
-          user: str("who does it (default tester)"),
-          admin: { type: "boolean", description: "whether the user has every permission (default true); false = a plain member" },
+          slash: str("slash or hybrid command, e.g. 'config set'"), args: { type: "object", description: "its options" },
+          command: str("'!hello there' (checks skipped)"), message: str("plain message: on_message, checks run"),
+          click: str("button or menu on the last message"), value: str("menu option"),
+          modal: { type: "object", description: "{field: value} for the last form" },
+          member_join: str("name"), reaction: str("emoji on the last message"),
+          user: str("default tester"), admin: { type: "boolean", description: "false = plain member" },
         } } },
-      expect: { type: "array", items: { type: "string" }, description: "texts the bot's replies or actions must contain; the test fails if one is missing" },
+      expect: { type: "array", items: { type: "string" }, description: "texts the replies or actions must contain" },
     }, ["steps"]),
   fn("save_test", "Keep a test that passed so it can be run again after later changes (regression test). Same events/chat/moderator as test_in_room, plus expect (texts the bot must say or do) and a short name. Saving under an existing name replaces it.",
     {
@@ -290,6 +287,18 @@ function discordStepLabel(st: DiscordStep): string {
   const what = st.slash ? `/${st.slash}` : st.command ? st.command : st.message ? `message "${st.message}"` : st.click ? `click "${st.click}"${st.value ? ` (${st.value})` : ""}`
     : st.modal ? "submit the form" : st.member_join ? `${st.member_join} joins` : st.reaction ? `react ${st.reaction}` : "?";
   return st.member_join ? `${what}:` : `${what} (as ${st.user}${st.admin === false ? ", a plain member" : ""}):`;
+}
+
+/** run_command and run_python follow the Shell's rule: refused without the sandbox, unless it was turned off on purpose. */
+function commandsRefused(): ToolResult | null {
+  const allowed = unsandboxedCommandsAllowed();
+  if (allowed.ok) return null;
+  return {
+    ok: false,
+    output: `Commands can't run on this server: ${allowed.reason}. Without it they would run as the server's own user and could read its secrets. ` +
+      "Use check_code, test_in_room, test_discord and run_unit_tests instead (they need no shell), and tell the owner: fix the sandbox (docs/SECURITY_RUNNER.md), or set RUNNER_SANDBOX=off to allow commands without it, on purpose.",
+    summary: "Commands refused: no sandbox",
+  };
 }
 
 /** Whether the bot's own code imports discord.py (a few hundred files at most are read). */
@@ -774,6 +783,9 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
           // Sure bugs first; a line pyflakes already reported isn't said twice.
           const bugs = (await sure).filter((b) => !found.some((p) => p.startsWith(`- ${b.where}:`)));
           const discord = loadsOnly ? [] : discordCodeChecks(projectCodeFiles(uuid));
+          for (const f of listFiles(uuid).filter((x) => !x.isDir && !x.path.includes("/") && STRAY_VERSION_FILE.test(x.path))) {
+            warnings.push(`- ${f.path}: a stray file named like a version, left by an unquoted \`pip install x>=…\` (the shell wrote pip's output to it). Delete it with delete_file.`);
+          }
           for (const d of discord.filter((f) => f.severity === "warning")) warnings.push(describeFinding(d));
           const problems = [...bugs.map((b) => `- ${b.where}: ${b.text}`), ...found, ...discord.filter((f) => f.severity === "bug").map(describeFinding)].slice(0, 40);
           const warn = warnings.length ? `\nWarnings (not failures, but worth fixing — blocking calls freeze the bot; explain Discord risks to the owner before changing them):\n${warnings.slice(0, 15).join("\n")}` : "";
@@ -952,8 +964,12 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
       }
 
       case "run_command": {
-        const command = s(args.command).trim();
-        if (!command || command.length > 4000) return { ok: false, output: "Give one command (up to 4000 characters).", summary: "Invalid command" };
+        const refused = commandsRefused();
+        if (refused) return refused;
+        const asked = s(args.command).trim();
+        if (!asked || asked.length > 4000) return { ok: false, output: "Give one command (up to 4000 characters).", summary: "Invalid command" };
+        // `pip install x>=1` would write pip's output to a file named "=1": quoted first.
+        const { command, quoted } = quotePipSpecs(asked);
         const seconds = Math.min(Math.max(Number(args.timeout_seconds) || 60, 1), 180);
         // A command can change any file: keep the code as it was, for "undo".
         ensureSnapshot(ctx);
@@ -962,6 +978,8 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         const python = path.join(venv, "bin", "python");
         const env = await ctx.supervisor.botEnv(ctx.project, existsSync(python) ? python : "/usr/bin/python3", dir);
         delete env.KOJY_ENTRY;
+        // Tools' caches (~/.cache, ~/.rustup, ~/.cargo) go in the venv, not the bot's folder.
+        if (existsSync(venv)) env.HOME = venv;
         Object.assign(env, { PIP_CACHE_DIR: path.join(venv, ".pip-cache"), LESSHISTFILE: "-", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb",
           GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: dir });
         grantDir(dir, uid);
@@ -974,12 +992,14 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         const short = command.length > 60 ? `${command.slice(0, 60)}…` : command;
         return {
           ok: r.code === 0,
-          output: clip(`$ ${command}\n${out || "(no output)"}\n[exit ${timedOut ? `— stopped after ${seconds}s` : r.code}]`),
+          output: clip(`${quoted.length ? `(Quoted ${quoted.join(", ")} so the shell doesn't read > or < as "write to a file".)\n` : ""}$ ${command}\n${out || "(no output)"}\n[exit ${timedOut ? `— stopped after ${seconds}s` : r.code}]`),
           summary: `Ran \`${short}\`${r.code === 0 ? "" : timedOut ? " (timed out)" : ` (exit ${r.code})`}`,
         };
       }
 
       case "run_python": {
+        const refused = commandsRefused();
+        if (refused) return refused;
         const code = s(args.code);
         if (!code.trim() || code.length > 40_000) return { ok: false, output: "Give the Python code to run (up to 40,000 characters).", summary: "No code to run" };
         const seconds = Math.min(Math.max(Number(args.timeout_seconds) || 60, 1), 180);

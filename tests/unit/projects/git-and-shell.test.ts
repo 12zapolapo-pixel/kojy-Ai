@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { isSafeBranch, normalizeGitHubUrl, type GitReply, type TermOut } from "@kojyai/shared/projects";
 import { signBotControlMessage } from "@kojyai/shared/crypto";
 
@@ -211,8 +211,13 @@ describe("shell", () => {
 
   it("is refused when the sandbox isn't working (it would run as the runner's own user)", async () => {
     delete process.env.RUNNER_TERMINAL_UNSANDBOXED;
+    // RUNNER_SANDBOX=auto with no working sandbox (=off would be the owner allowing it on purpose).
+    process.env.RUNNER_SANDBOX = "auto";
+    vi.resetModules();
+    const fresh = await import("../../../apps/runner/src/terminal.js");
+    process.env.RUNNER_SANDBOX = "off";
     const redis = fakeRedis();
-    const t = new terminal.Terminals(db as never, supervisor as never, redis as never);
+    const t = new fresh.Terminals(db as never, supervisor as never, redis as never);
     await t.open(UUID, { sid: SID, cols: 80, rows: 24 });
     expect(outputs(redis)).toEqual([{ t: "err", m: expect.stringMatching(/needs the bot sandbox/) }]);
     expect(t.count()).toBe(0);
