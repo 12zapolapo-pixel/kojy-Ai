@@ -6,6 +6,7 @@ inspects an installed library's real API.
   codeintel.py inspect <target>    the API of a module, class or function (imports it: run in the bot's venv)
   codeintel.py metrics [path]      per-function complexity/length/nesting, duplicated code, code nothing uses (JSON)
   codeintel.py rename <old> <new> [folder]   every use of a name renamed (code only, never strings or comments), as JSON
+  codeintel.py commands [folder]   every command the bot answers (Discord slash/prefix/hybrid, Highrise chat, Telegram), as JSON
 
 Plain text out, one finding per line, so the model can read it directly.
 OWNERSHIP: apps/runner/src
@@ -455,9 +456,408 @@ def metrics(target="."):
                       "long_files": long_files[:10], "unparsable": unparsable[:20]}))
 
 
+# ─── commands: every command the bot answers, found by reading the code ──────
+
+CMD_WORD = re.compile(r"^[!/.?$%&+\-][A-Za-z][\w-]{0,31}$")
+PLAIN_WORD = re.compile(r"^[A-Za-z][\w-]{0,31}$")
+RESTRICTED = re.compile(r"owner|admin|moderator|is_mod|\bmods?\b|privileged|staff|allowed_users|whitelist", re.I)
+ARG_NAMES = {"arg", "args", "rest", "params", "parts", "argument", "arguments", "target", "amount", "text"}
+
+
+def _src(lines, node):
+    try:
+        return "\n".join(lines[node.lineno - 1:node.end_lineno])
+    except Exception:
+        return ""
+
+
+def _dotted(node):
+    """a.b.c for Name/Attribute chains (calls are looked through: bot.tree.command() → bot.tree.command)."""
+    parts = []
+    while True:
+        if isinstance(node, ast.Call):
+            node = node.func
+        elif isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+            node = node.value
+        elif isinstance(node, ast.Name):
+            parts.append(node.id)
+            break
+        else:
+            break
+    return ".".join(reversed(parts))
+
+
+def _const_str(node):
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _kw(call, name):
+    if isinstance(call, ast.Call):
+        for k in call.keywords:
+            if k.arg == name:
+                return k.value
+    return None
+
+
+def _ann(node):
+    """An option's type, in words: str, int, Member, Literal choices…"""
+    if node is None:
+        return "str", None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value, None
+    if isinstance(node, ast.Subscript):
+        base = _dotted(node.value).split(".")[-1]
+        inner = node.slice
+        items = inner.elts if isinstance(inner, ast.Tuple) else [inner]
+        if base == "Literal":
+            return "choice", [str(i.value) for i in items if isinstance(i, ast.Constant)]
+        if base in ("Optional",):
+            return _ann(items[0])
+        if base == "Range":
+            return _ann(items[0])[0], None
+        if base == "Union":
+            return "/".join(_ann(i)[0] for i in items if not (isinstance(i, ast.Constant) and i.value is None)), None
+        return base, None
+    if isinstance(node, ast.BinOp):  # X | None
+        left, _ = _ann(node.left)
+        return left, None
+    return _dotted(node).split(".")[-1] or "str", None
+
+
+def _options(fn, choices_by_arg, describe):
+    args = fn.args.args + fn.args.kwonlyargs
+    defaults = [None] * (len(fn.args.args) - len(fn.args.defaults)) + list(fn.args.defaults) + list(fn.args.kw_defaults)
+    out = []
+    for i, a in enumerate(args):
+        if a.arg in ("self", "cls"):
+            continue
+        typ, choices = _ann(a.annotation)
+        if typ.split(".")[-1] in ("Interaction", "Context") or a.arg in ("interaction", "ctx", "inter", "context") and not out:
+            continue
+        default = defaults[i] if i < len(defaults) else None
+        required = default is None
+        if default is not None and isinstance(default, ast.Constant) and default.value is None:
+            required = False
+        opt = {"name": a.arg, "type": typ, "required": required}
+        if choices_by_arg.get(a.arg) or choices:
+            opt["choices"] = choices_by_arg.get(a.arg) or choices
+        if describe.get(a.arg):
+            opt["description"] = describe[a.arg]
+        out.append(opt)
+    if fn.args.vararg:
+        out.append({"name": fn.args.vararg.arg, "type": "str", "required": False, "rest": True})
+    return out
+
+
+def _decorated_commands(path, tree, lines, prefix, groups):
+    """Discord: @app_commands.command / @bot.tree.command / @commands.command / @bot.command / hybrid / groups."""
+    found = []
+
+    def visit(body, class_group=None, in_cog=False):
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                group = None
+                bases = [_dotted(b) for b in node.bases]
+                if any(b.endswith("Group") and "app_commands" in b or b == "Group" for b in bases):
+                    group = None
+                    for k in node.keywords:
+                        if k.arg in ("name", "group_name"):
+                            group = _const_str(k.value)
+                    if group is None:
+                        for item in ast.walk(node):
+                            if isinstance(item, ast.Call) and _dotted(item).endswith("__init__"):
+                                group = _const_str(_kw(item, "name")) or group
+                    group = group or node.name.lower()
+                if any(b.endswith("GroupCog") for b in bases):
+                    kws = {k.arg: _const_str(k.value) for k in node.keywords}
+                    group = kws.get("group_name") or kws.get("name") or node.name.lower()
+                visit(node.body, group, in_cog=any(b.endswith("Cog") for b in bases) or in_cog)
+                continue
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and len(node.targets) == 1:
+                # config_group = app_commands.Group(name="config", ...): its @config_group.command()s are "/config …"
+                made = _dotted(node.value)
+                if made.split(".")[-1] == "Group" and isinstance(node.targets[0], ast.Name):
+                    gname = _const_str(_kw(node.value, "name")) or node.targets[0].id
+                    full = f"{class_group} {gname}" if class_group else gname
+                    groups[node.targets[0].id] = ("slash" if "app_commands" in made or made == "Group" else "prefix", full,
+                                                  _kw(node.value, "default_permissions") is not None)
+                continue
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            kind, name, desc, aliases, parent = None, None, None, [], class_group
+            limited = False
+            choices_by_arg, describe = {}, {}
+            for d in node.decorator_list:
+                full = _dotted(d)
+                last = full.split(".")[-1]
+                head = full.rsplit(".", 1)[0] if "." in full else ""
+                if last == "describe" and isinstance(d, ast.Call):
+                    for k in d.keywords:
+                        if _const_str(k.value):
+                            describe[k.arg] = _const_str(k.value)
+                    continue
+                if last in ("default_permissions", "has_permissions", "has_guild_permissions", "has_role", "has_any_role", "is_owner", "check", "check_any"):
+                    limited = True
+                    continue
+                if last == "choices" and isinstance(d, ast.Call):
+                    for k in d.keywords:
+                        if isinstance(k.value, (ast.List, ast.Tuple)):
+                            names = []
+                            for c in k.value.elts:
+                                n = _const_str(_kw(c, "name")) or (_const_str(c.args[0]) if isinstance(c, ast.Call) and c.args else None)
+                                if n:
+                                    names.append(n)
+                            choices_by_arg[k.arg] = names
+                    continue
+                if last not in ("command", "hybrid_command", "group", "hybrid_group"):
+                    continue
+                if last.startswith("hybrid"):
+                    kind = "hybrid"
+                elif "app_commands" in full or ".tree." in f".{full}." or head.endswith("tree"):
+                    kind = "slash"
+                elif head in groups:
+                    kind = groups[head][0]
+                    parent = groups[head][1]
+                    limited = limited or groups[head][2]
+                elif head == "commands" or head:
+                    kind = "prefix"
+                name = _const_str(_kw(d, "name")) or node.name
+                desc = _const_str(_kw(d, "description")) or _const_str(_kw(d, "help")) or _const_str(_kw(d, "brief"))
+                al = _kw(d, "aliases")
+                if isinstance(al, (ast.List, ast.Tuple)):
+                    aliases = [a.value for a in al.elts if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+                if last in ("group", "hybrid_group"):
+                    groups[node.name] = (kind, f"{parent} {name}".strip() if parent else name, limited)
+            if not kind:
+                continue
+            full_name = f"{parent} {name}" if parent else name
+            if kind in ("prefix",) or (kind == "hybrid"):
+                shown = f"{prefix}{full_name}" if kind == "prefix" else f"/{full_name}"
+            else:
+                shown = f"/{full_name}"
+            entry = {"name": shown, "kind": kind, "file": path, "line": node.lineno,
+                     "description": desc or first_doc(node) or None,
+                     "options": _options(node, choices_by_arg, describe), "restricted": limited}
+            if kind == "hybrid":
+                entry["also"] = f"{prefix}{full_name}"
+            if aliases:
+                entry["aliases"] = [f"{prefix}{a}" for a in aliases]
+            found.append(entry)
+
+    visit(tree.body)
+    return found
+
+
+def _prefix_of(trees):
+    """The Discord command prefix: commands.Bot(command_prefix="!") or when_mentioned_or("?")."""
+    for _path, tree, _lines in trees:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                v = _kw(node, "command_prefix")
+                if v is None:
+                    continue
+                if _const_str(v):
+                    return _const_str(v)
+                if isinstance(v, ast.Call) and v.args and _const_str(v.args[0]):
+                    return _const_str(v.args[0])
+                if isinstance(v, (ast.List, ast.Tuple)) and v.elts and _const_str(v.elts[0]):
+                    return _const_str(v.elts[0])
+    return "!"
+
+
+def _module_prefix(tree):
+    """PREFIX = "!" at module or class level (Highrise bots that strip it before comparing)."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if "prefix" in node.targets[0].id.lower():
+                v = _const_str(node.value)
+                if v and len(v) <= 2 and not v.isalnum():
+                    return v
+    return None
+
+
+def _telegram(path, tree):
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = _dotted(node).split(".")[-1]
+        names = []
+        if fn in ("CommandHandler", "Command") and node.args:
+            a = node.args[0]
+            names = [_const_str(a)] if _const_str(a) else [_const_str(e) for e in getattr(a, "elts", [])]
+        v = _kw(node, "commands")
+        if fn in ("message_handler", "Command", "on_message") and isinstance(v, (ast.List, ast.Tuple)):
+            names += [_const_str(e) for e in v.elts]
+        for n in names:
+            if n:
+                found.append({"name": f"/{n.lstrip('/')}", "kind": "telegram", "file": path, "line": node.lineno, "description": None, "options": []})
+    return found
+
+
+def _chat_commands(path, tree, lines, kind):
+    """Highrise chat (and Discord on_message) commands: msg == "!x", startswith("!x"), in ("!a", "!b"), tables, match/case."""
+    parents = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    prefix = _module_prefix(tree)
+    found = {}
+
+    def word(value, subject=""):
+        if not isinstance(value, str):
+            return None
+        v = value.strip().split(" ")[0].lower() if value.strip() else ""
+        if CMD_WORD.match(v):
+            return v
+        if prefix and PLAIN_WORD.match(v) and re.search(r"cmd|command|name|word", subject, re.I):
+            return prefix + v
+        return None
+
+    def restricted(node):
+        """Inside an owner/admin check, after one in the same 'and', or after an early-return guard."""
+        cur = node
+        while cur in parents:
+            par = parents[cur]
+            if isinstance(par, ast.BoolOp) and RESTRICTED.search(_src(lines, par)):
+                return True
+            if isinstance(par, ast.If) and cur is not par.test and RESTRICTED.search(_src(lines, par.test)):
+                if cur in par.body:
+                    return True
+            if isinstance(par, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for stmt in par.body:
+                    if getattr(stmt, "lineno", 10**9) >= node.lineno:
+                        break
+                    if isinstance(stmt, ast.If) and RESTRICTED.search(_src(lines, stmt.test)) and \
+                            any(isinstance(b, ast.Return) for b in stmt.body) and isinstance(stmt.test, (ast.Compare, ast.UnaryOp, ast.BoolOp, ast.Call)):
+                        src = _src(lines, stmt.test)
+                        if "!=" in src or "not " in src:
+                            return True
+                return par.name in owner_only_functions
+            cur = par
+        return False
+
+    def takes_args(node):
+        par = parents.get(node)
+        if isinstance(par, ast.BoolOp):
+            for v in par.values:
+                for n in ast.walk(v):
+                    if isinstance(n, ast.Name) and n.id in ARG_NAMES:
+                        return True
+        return False
+
+    # Functions that are only called from inside an owner check (e.g. owner_command).
+    owner_only_functions = set()
+    calls = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            calls.setdefault(_dotted(node).split(".")[-1], []).append(node)
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name in calls:
+            sites = calls[fn.name]
+
+            def guarded(site):
+                cur = site
+                while cur in parents:
+                    par = parents[cur]
+                    if isinstance(par, ast.If) and cur in par.body and RESTRICTED.search(_src(lines, par.test)):
+                        return True
+                    cur = par
+                return False
+            if sites and all(guarded(c) for c in sites):
+                owner_only_functions.add(fn.name)
+
+    def add(name, node, **extra):
+        if name in found:
+            if extra.get("args"):
+                found[name]["args"] = True
+            return
+        found[name] = {"name": name, "kind": kind, "file": path, "line": node.lineno, "description": None,
+                       "options": [], "args": bool(extra.get("args")), "restricted": restricted(node)}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            subject = _src(lines, node.left)[:80]
+            for op, comp in zip(node.ops, node.comparators):
+                if isinstance(op, ast.Eq):
+                    w = word(_const_str(comp), subject) or word(_const_str(node.left), _src(lines, comp))
+                    if w:
+                        add(w, node, args=takes_args(node))
+                elif isinstance(op, ast.In) and isinstance(comp, (ast.Tuple, ast.List, ast.Set)):
+                    for e in comp.elts:
+                        w = word(_const_str(e), subject)
+                        if w:
+                            add(w, node, args=takes_args(node))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "startswith" and node.args:
+            a = node.args[0]
+            values = [_const_str(a)] if _const_str(a) else [_const_str(e) for e in getattr(a, "elts", [])]
+            for v in values:
+                if v and CMD_WORD.match(v.strip()):
+                    add(v.strip().lower(), node, args=v.endswith(" ") or takes_args(node))
+        elif isinstance(node, ast.Dict) and node.keys:
+            keys = [_const_str(k) for k in node.keys]
+            target = parents.get(node)
+            label = _src(lines, target.targets[0]) if isinstance(target, ast.Assign) else ""
+            words = [k for k in keys if k and (CMD_WORD.match(k) or prefix and PLAIN_WORD.match(k) and re.search("command|cmd|handler", label, re.I))]
+            if len(words) >= 2 and len(words) == len([k for k in keys if k is not None]):
+                for k in words:
+                    add(k if CMD_WORD.match(k) else prefix + k, node)
+        elif isinstance(node, ast.match_case if hasattr(ast, "match_case") else ()):
+            pats = [node.pattern] + list(getattr(node.pattern, "patterns", []))
+            for p in pats:
+                if isinstance(p, ast.MatchValue):
+                    w = word(_const_str(p.value), "cmd")
+                    if w:
+                        add(w, p.value)
+
+    # Usage written in the bot's own strings: "!give <name> <amount>".
+    texts = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    for name, entry in found.items():
+        pat = re.compile(re.escape(name) + r"((?:\s+[<\[][^<>\[\]\n]{1,30}[>\]])+)", re.I)
+        for t in texts:
+            m = pat.search(t)
+            if m:
+                entry["usage"] = f"{name}{m.group(1)}"
+                entry["args"] = True
+                break
+    return list(found.values())
+
+
+def commands_in(folder="."):
+    trees = []
+    for path in py_files(folder):
+        tree, lines = parse(os.path.join(folder, path))
+        if isinstance(tree, ast.AST):
+            trees.append((path, tree, lines))
+    prefix = _prefix_of(trees)
+    found, groups, unparsable = [], {}, []
+    for path, tree, lines in trees:
+        text = "\n".join(lines)
+        found += _decorated_commands(path, tree, lines, prefix, groups)
+        found += _telegram(path, tree)
+        if "highrise" in text:
+            found += _chat_commands(path, tree, lines, "chat")
+        elif re.search(r"def on_message\b|\.content\b", text) and "discord" in text:
+            found += _chat_commands(path, tree, lines, "message")
+    seen, out = set(), []
+    for c in found:
+        key = (c["kind"], c["name"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(c)
+    platform = "discord" if any(c["kind"] in ("slash", "prefix", "hybrid", "message") for c in out) else \
+        "telegram" if any(c["kind"] == "telegram" for c in out) else "highrise" if any(c["kind"] == "chat" for c in out) else None
+    return {"platform": platform, "prefix": prefix if platform == "discord" else None, "commands": out}
+
+
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "commands":
+        print(json.dumps(commands_in(sys.argv[2] if len(sys.argv) > 2 else ".")))
+        return
     if len(sys.argv) < 3:
-        print("usage: codeintel.py outline|symbol|inspect <arg>")
+        print("usage: codeintel.py outline|symbol|inspect|metrics|rename|commands <arg>")
         sys.exit(2)
     mode, arg = sys.argv[1], sys.argv[2]
     if mode == "outline":

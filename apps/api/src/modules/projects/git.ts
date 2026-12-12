@@ -21,16 +21,16 @@
 import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-import { randomUUID } from "node:crypto";
 import { router, permittedProc } from "../../trpc.js";
 import { schema } from "../../db/client.js";
 import { resolveOrgId } from "../../utils/resolveOrgId.js";
-import { getRedis, getRedisPublisher, listenChannel } from "../../utils/redis.js";
+import { getRedis } from "../../utils/redis.js";
+import { askRunner } from "./runner.js";
 import { checkRateLimit, RATE_LIMITS } from "@kojyai/security";
 import { emitAuditLog } from "../../events/audit.js";
-import { decryptApiKey, encryptApiKey, signBotControlMessage } from "@kojyai/shared/crypto";
+import { decryptApiKey, encryptApiKey } from "@kojyai/shared/crypto";
 import {
-  RUNNER_REPLY_PREFIX, ProjectFileError, detectEntrypoint, isSafeBranch, normalizeGitHubUrl, snapshotUnlessRecent,
+  ProjectFileError, detectEntrypoint, isSafeBranch, normalizeGitHubUrl, snapshotUnlessRecent,
   type GitReply, type GitRequest,
 } from "@kojyai/shared/projects";
 import { noteOwnerEdit } from "./chat.js";
@@ -51,25 +51,8 @@ const branch = z.string().trim().max(100).refine((b) => b === "" || isSafeBranch
 // ── runner request/reply ──────────────────────────────────────────────────────
 
 /** Sends a git command to the runner and waits for its answer. */
-export async function runGit(uuid: string, req: Omit<GitRequest, "requestId">, timeoutMs = RUNNER_TIMEOUT_MS): Promise<GitReply> {
-  const pub = getRedisPublisher();
-  if (!pub) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "The bot runner can't be reached right now (Redis is down)." });
-  const requestId = randomUUID();
-  let stop: (() => void) | null = null;
-  try {
-    return await new Promise<GitReply>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new TRPCError({ code: "TIMEOUT", message: "The bot runner didn't answer. Is it running?" })), timeoutMs);
-      listenChannel(`${RUNNER_REPLY_PREFIX}${requestId}`, (raw) => {
-        clearTimeout(timer);
-        try { resolve(JSON.parse(raw) as GitReply); } catch { reject(new Error("Bad reply from the runner")); }
-      }).then((s) => {
-        stop = s;
-        return pub.publish(`project_control:${uuid}`, signBotControlMessage(uuid, "git", { ...req, requestId }));
-      }).catch((err: unknown) => { clearTimeout(timer); reject(err instanceof Error ? err : new Error(String(err))); });
-    });
-  } finally {
-    (stop as (() => void) | null)?.();
-  }
+export function runGit(uuid: string, req: Omit<GitRequest, "requestId">, timeoutMs = RUNNER_TIMEOUT_MS): Promise<GitReply> {
+  return askRunner<GitReply>(uuid, "git", { ...req }, timeoutMs);
 }
 
 /** A failed reply as a 400 with the runner's message (already written for the owner). */

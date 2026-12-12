@@ -26,6 +26,7 @@ import { Agent } from "./agent/agent.js";
 import { setUsageSink } from "./agent/groq.js";
 import { Terminals } from "./terminal.js";
 import { GitService } from "./git.js";
+import { Inspector } from "./inspect.js";
 import { TERM_IN_PREFIX } from "@kojyai/shared/projects";
 
 const log = createLogger("runner-boot");
@@ -113,6 +114,7 @@ async function main(): Promise<void> {
   // The owner's shells and the Git panel (both run as the project's sandbox user).
   const terminals = new Terminals(db, supervisor, redis);
   const git = new GitService(db, redis);
+  const inspector = new Inspector(db, redis); // the website's questions about a bot's code
   agent.git = git; // Kojy's git tool
   await agent.resetStates();
   // Subscribe only once both connections are fully ready: a subscribe issued
@@ -142,6 +144,7 @@ async function main(): Promise<void> {
     const target = verified.action.startsWith("agent") ? agent.handle(uuid, verified.action)
       : verified.action === "terminal_open" ? terminals.open(uuid, verified.payload)
       : verified.action === "git" ? git.handle(uuid, verified.payload)
+      : verified.action === "inspect" ? inspector.handle(uuid, verified.payload)
       : supervisor.handle(uuid, verified.action, verified.payload);
     target
       .catch((err) => log.error({ err, uuid, action: verified.action }, "Control action failed"));

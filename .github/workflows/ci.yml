@@ -81,7 +81,8 @@ jobs:
 
   e2e:
     name: Whole stack (API + runner + scripted fake AI + browser)
-    runs-on: ubuntu-latest
+    # Playwright 1.60 can't install its browser on Ubuntu 26.04 (ubuntu-latest).
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: pgvector/pgvector:pg16

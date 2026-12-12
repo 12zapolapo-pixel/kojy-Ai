@@ -34,7 +34,8 @@ import { listDatabases, describeDatabase, readTable } from "./data.js";
 import { listThread, addToThread, agentProgress, noteOwnerEdit } from "./chat.js";
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
-import { normalizeGitHubUrl, isSafeBranch, entrypointProblem } from "@kojyai/shared/projects";
+import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, type BotCommands } from "@kojyai/shared/projects";
+import { inspectBot } from "./runner.js";
 import { HostApiError, botHostProvider } from "@kojyai/shared/bothost";
 
 /** Undo label for the owner's own edits; one snapshot per editing session of this length. */
@@ -312,6 +313,12 @@ export const projectsRouter = router({
    * databases copied safely even while the bot runs. Re-uploading it keeps
    * the data already on the server (see extractZip).
    */
+  /** Every command the bot answers, read from its code by the runner (nothing runs). */
+  commands: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    return inspectBot<BotCommands>(project.uuid, "commands");
+  }),
+
   download: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
     await zipThrottle(ctx.user.id);

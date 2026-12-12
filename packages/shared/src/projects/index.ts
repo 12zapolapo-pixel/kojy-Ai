@@ -7,5 +7,6 @@ export * from "./memories.js";
 export * from "./data.js";
 export * from "./diff.js";
 export * from "./shell.js";
+export * from "./commands.js";
 /** Set by the Status page's "Check again": the runner checks the package site (PyPI) at its next heartbeat. */
 export const PACKAGE_SITE_RECHECK_KEY = "runner:recheck-package-site";

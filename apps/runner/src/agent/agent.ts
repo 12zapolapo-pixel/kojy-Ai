@@ -72,7 +72,7 @@ const RESUME_DELAY_MS = 20_000;
 const RESUME_WITHIN_MS = 30 * 60_000;
 
 /** Tools that only look at something: an older result is outdated once the same look is repeated. */
-const LOOK_TOOLS = new Set(["read_file", "list_files", "search_code", "outline_file", "find_symbol", "inspect_package", "show_changes", "trace_error", "lint_code", "code_metrics", "type_check", "bot_resources", "get_logs", "find_emotes", "find_env_vars", "check_code", "work_log", "search_chat", "query_data", "room_activity"]);
+const LOOK_TOOLS = new Set(["read_file", "list_files", "search_code", "list_commands", "outline_file", "find_symbol", "inspect_package", "show_changes", "trace_error", "lint_code", "code_metrics", "type_check", "bot_resources", "get_logs", "find_emotes", "find_env_vars", "check_code", "work_log", "search_chat", "query_data", "room_activity"]);
 /** …and these, whatever their arguments: the newest always says more. */
 const NEWEST_WINS = new Set(["get_logs", "check_code", "show_changes", "trace_error"]);
 
@@ -1468,6 +1468,7 @@ function describeCall(name: string, args: Record<string, unknown>): string {
     case "update_todo": return "Updating the checklist…";
     case "work_on_bot": return `Handing it to ${String(args.bot ?? "the bot")}'s chat…`;
     case "search_code": return "Searching the code…";
+    case "list_commands": return "Listing the bot's commands…";
     case "outline_file": return `Outlining${p}…`;
     case "find_symbol": return `Finding ${typeof args.name === "string" ? args.name.slice(0, 40) : "a name"} in the code…`;
     case "inspect_package": return `Looking up ${typeof args.target === "string" ? args.target.slice(0, 40) : "a library"}…`;
