@@ -206,6 +206,47 @@ for (const group of GROUPS) {
   });
 }
 
+/** Waits until the test room's lines match `re` (or fails after `ms`). */
+async function roomSays(id: string, re: RegExp, ms = 90_000): Promise<string> {
+  const end = Date.now() + ms;
+  let text = "";
+  while (Date.now() < end) {
+    const r = await api.call<{ lines: Array<{ kind: string; text: string; data?: Record<string, unknown> }> }>("projects.testRoomLines", { id, after: 0 }, "query");
+    text = (r.data?.lines ?? []).map((l) => `${l.kind}: ${l.text} ${l.data ? JSON.stringify(l.data) : ""}`).join("\n");
+    if (re.test(text)) return text;
+    await new Promise((res) => setTimeout(res, 1000));
+  }
+  throw new Error(`The test room never showed ${re}:\n${text.slice(-3000)}`);
+}
+
+describe("the test room in the browser", () => {
+  test("Highrise: chat as amy, then save and replay", async () => {
+    if (!up) return;
+    const id = bots.highrise!;
+    const start = await api.call("projects.testRoomStart", { id });
+    expect(start.error).toBeUndefined();
+    await roomSays(id, /The bot is in the test room/);
+    await api.call("projects.testRoomSend", { id, event: { type: "chat", message: "!daily", user: "amy" } });
+    await roomSays(id, /amy says: !daily[\s\S]*action: say: .*amy claimed/);
+    expect((await api.call("projects.testRoomSave", { id, name: "e2e daily" })).data).toEqual({ saved: "e2e daily" });
+    await api.call("projects.testRoomReplay", { id });
+    await roomSays(id, /Replaying 1 step[\s\S]*amy claimed/);
+    expect((await api.call("projects.testRoomStop", { id })).data).toEqual({ stopped: true });
+  }, 240_000);
+
+  test("Discord: a slash command and a prefix message in the fake server", async () => {
+    if (!up) return;
+    const id = bots.discord!;
+    expect((await api.call("projects.testRoomStart", { id })).error).toBeUndefined();
+    await roomSays(id, /"kind":"ready"/);
+    await api.call("projects.testRoomSend", { id, event: { slash: "ping", user: "amy" } });
+    await roomSays(id, /"content":"pong"/);
+    await api.call("projects.testRoomSend", { id, event: { message: "!hello", user: "bob" } });
+    await roomSays(id, /"content":"hi there"/);
+    await api.call("projects.testRoomStop", { id });
+  }, 240_000);
+});
+
 describe("coverage", () => {
   test("every tool Kojy has is tested here", async () => {
     const { TOOL_SPECS } = await import("../../apps/runner/src/agent/tools.js");

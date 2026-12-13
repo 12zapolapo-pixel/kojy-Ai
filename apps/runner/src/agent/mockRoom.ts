@@ -141,11 +141,40 @@ function describe(msg: Record<string, unknown>): string | null {
   }
 }
 
-export async function runRoomTest(opts: RoomTestOptions): Promise<RoomTestResult> {
+export interface LiveRoomOptions {
+  uid: number;
+  projectDir: string;
+  python: string;
+  launcher: string;
+  entrypoint: string;
+  env: NodeJS.ProcessEnv;
+  moderator?: boolean;
+  /** Called with every line of the timeline as it happens (the browser's test room). */
+  onLine?: (kind: "event" | "action" | "error" | "output", text: string) => void;
+}
+
+/** A copy of the bot running against the fake room, taking events one at a time (the test room, and every test). */
+export interface LiveRoom {
+  /** Something happens in the room now (queued until the bot has connected). */
+  send(e: RoomEvent): void;
+  /** Stops the bot and removes its copy. */
+  stop(): Promise<void>;
+  /** Resolves when the bot connects to the fake server. */
+  connected: Promise<void>;
+  /** Resolves with the exit code when the bot's process ends. */
+  exited: Promise<number | null>;
+  /** What happened so far. */
+  result: RoomTestResult;
+  /** Who is in the room. */
+  people(): string[];
+}
+
+export async function startLiveRoom(opts: LiveRoomOptions): Promise<LiveRoom> {
   const result: RoomTestResult = { connected: false, exitedEarly: false, exitCode: null, actions: [], output: [], errors: [], timeline: [] };
-  const mark = (kind: "event" | "action" | "error", text: string) => { if (result.timeline.length < 600) result.timeline.push({ kind, text }); };
-  const waits = opts.events.reduce((n, e) => n + (e.type === "wait" ? (e.seconds ?? 3) : 2.5), 0);
-  const seconds = Math.min(Math.max(opts.seconds ?? 12 + waits, 8), opts.maxSeconds ?? 60);
+  const mark = (kind: "event" | "action" | "error", text: string) => {
+    if (result.timeline.length < 600) result.timeline.push({ kind, text });
+    opts.onLine?.(kind, text);
+  };
   /** Who is in the room: everyone who did something, minus who left. */
   const present = new Map<string, ReturnType<typeof userOf>>([["tester", userOf("tester")]]);
 
@@ -157,16 +186,30 @@ export async function runRoomTest(opts: RoomTestOptions): Promise<RoomTestResult
   await new Promise<void>((r) => wss.once("listening", () => r()));
   const port = (wss.address() as AddressInfo).port;
 
+  let sendToBot: ((m: object) => void) | null = null;
+  const queued: RoomEvent[] = [];
+  const deliver = (e: RoomEvent) => {
+    const message = eventMessage(e);
+    if (!message || !sendToBot) return;
+    const name = e.user ?? "tester";
+    if (e.type === "leave") present.delete(name); else present.set(name, userOf(name));
+    result.actions.push(eventLine(e));
+    mark("event", eventLine(e));
+    sendToBot(message);
+  };
+  let onConnected!: () => void;
+  const connected = new Promise<void>((r) => { onConnected = r; });
+
   wss.on("connection", (ws) => {
     result.connected = true;
-    const send = (m: object) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(m));
+    const send = (m: object) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
     send({
       _type: "SessionMetadata", user_id: "bot-test", room_info: { owner_id: "u-owner", room_name: "Kojy test room" },
       rate_limits: { client: [100, 1], socials: [100, 1] }, connection_id: "test-conn", sdk_version: "25.1.0",
     });
     ws.on("message", (raw) => {
       let msg: Record<string, unknown>;
-      try { msg = JSON.parse(String(raw)); } catch { return; }
+      try { msg = JSON.parse(String(raw)) as Record<string, unknown>; } catch { return; }
       if (msg._type === "KeepaliveRequest") return send({ _type: "KeepaliveResponse" });
       const line = describe(msg);
       if (line && result.actions.length < 80) result.actions.push(line.slice(0, 300));
@@ -185,41 +228,30 @@ export async function runRoomTest(opts: RoomTestOptions): Promise<RoomTestResult
         send({ _type: type.replace(/Request$/, "Response"), rid: msg.rid, ...extra });
       }
     });
-    let at = 3000;
-    for (const e of opts.events) {
-      if (e.type === "wait") { at += (e.seconds ?? 3) * 1000; continue; }
-      const message = eventMessage(e)!;
-      setTimeout(() => {
-        const name = e.user ?? "tester";
-        if (e.type === "leave") present.delete(name); else present.set(name, userOf(name));
-        result.actions.push(eventLine(e));
-        mark("event", eventLine(e));
-        send(message);
-      }, at);
-      at += 2500;
-    }
+    sendToBot = send;
+    for (const e of queued.splice(0)) deliver(e);
+    onConnected();
   });
 
   let started: ReturnType<typeof spawnAs>;
   try {
     started = spawnAs(opts.uid, opts.python, [opts.launcher], {
-    cwd: work,
-    env: {
-      ...opts.env,
-      KOJY_ENTRY: opts.entrypoint,
-      HR_BOTAPI_URL: `ws://127.0.0.1:${port}`,
-      HIGHRISE_ROOM_ID: opts.env.HIGHRISE_ROOM_ID ?? "test-room",
-      HIGHRISE_BOT_TOKEN: opts.env.HIGHRISE_BOT_TOKEN ?? "test-token",
-      PYTHONUNBUFFERED: "1",
-      KOJY_WATCHDOG: "off", // a short test run; the fake room doesn't answer room checks
-    },
-    stdio: ["ignore", "pipe", "pipe"],
+      cwd: work,
+      env: {
+        ...opts.env,
+        KOJY_ENTRY: opts.entrypoint,
+        HR_BOTAPI_URL: `ws://127.0.0.1:${port}`,
+        HIGHRISE_ROOM_ID: opts.env.HIGHRISE_ROOM_ID ?? "test-room",
+        HIGHRISE_BOT_TOKEN: opts.env.HIGHRISE_BOT_TOKEN ?? "test-token",
+        PYTHONUNBUFFERED: "1",
+        KOJY_WATCHDOG: "off", // the fake room doesn't answer room checks
+      },
+      stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (err) {
     wss.close();
     rmSync(work, { recursive: true, force: true });
-    result.errors.push((err as Error).message);
-    return result;
+    throw err;
   }
   const { child, kill } = started;
   const collect = (into: string[], isErr: boolean) => (chunk: Buffer) => {
@@ -228,18 +260,63 @@ export async function runRoomTest(opts: RoomTestOptions): Promise<RoomTestResult
       if (into.length < 120) into.push(line.slice(0, 400));
       if (isErr && /Traceback|Error|Exception/.test(line) && result.errors.length < 60) result.errors.push(line.slice(0, 400));
       if (isErr) mark("error", line.slice(0, 400));
+      else opts.onLine?.("output", line.slice(0, 400));
     }
   };
   child.stdout?.on("data", collect(result.output, false));
   child.stderr?.on("data", collect(result.output, true));
-
-  await new Promise<void>((resolve) => {
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; kill("SIGTERM"); setTimeout(() => kill("SIGKILL"), 3000); }, seconds * 1000);
-    child.once("exit", (code) => { clearTimeout(timer); result.exitCode = code; result.exitedEarly = !timedOut; resolve(); });
-    child.once("error", (err) => { clearTimeout(timer); result.errors.push(err.message); resolve(); });
+  const exited = new Promise<number | null>((resolve) => {
+    child.once("exit", (code) => { result.exitCode = code; resolve(code); });
+    child.once("error", (err) => { result.errors.push(err.message); resolve(null); });
   });
-  wss.close();
-  rmSync(work, { recursive: true, force: true });
-  return result;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    wss.close();
+    rmSync(work, { recursive: true, force: true });
+  };
+  void exited.then(cleanup);
+
+  return {
+    send: (e) => { if (sendToBot) deliver(e); else queued.push(e); },
+    stop: async () => {
+      if (result.exitCode === null && !cleaned) {
+        kill("SIGTERM");
+        const t = setTimeout(() => kill("SIGKILL"), 3000);
+        await exited;
+        clearTimeout(t);
+      }
+      cleanup();
+    },
+    connected, exited, result,
+    people: () => [...present.keys()],
+  };
+}
+
+export async function runRoomTest(opts: RoomTestOptions): Promise<RoomTestResult> {
+  const waits = opts.events.reduce((n, e) => n + (e.type === "wait" ? (e.seconds ?? 3) : 2.5), 0);
+  const seconds = Math.min(Math.max(opts.seconds ?? 12 + waits, 8), opts.maxSeconds ?? 60);
+  let room: LiveRoom;
+  try {
+    room = await startLiveRoom(opts);
+  } catch (err) {
+    return { connected: false, exitedEarly: false, exitCode: null, actions: [], output: [], errors: [(err as Error).message], timeline: [] };
+  }
+  // The events, ~2.5s apart, from 3s after the bot connected.
+  const timers: NodeJS.Timeout[] = [];
+  void room.connected.then(() => {
+    let at = 3000;
+    for (const e of opts.events) {
+      if (e.type === "wait") { at += (e.seconds ?? 3) * 1000; continue; }
+      timers.push(setTimeout(() => room.send(e), at));
+      at += 2500;
+    }
+  });
+  let timedOut = false;
+  await Promise.race([room.exited, new Promise<void>((r) => timers.push(setTimeout(() => { timedOut = true; r(); }, seconds * 1000)))]);
+  for (const t of timers) clearTimeout(t);
+  room.result.exitedEarly = !timedOut;
+  await room.stop();
+  return room.result;
 }

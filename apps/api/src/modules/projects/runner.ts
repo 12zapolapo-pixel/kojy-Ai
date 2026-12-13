@@ -46,3 +46,11 @@ export async function inspectBot<T>(uuid: string, op: "commands" | "report", tim
 export function reportAfterUpload(uuid: string): void {
   void inspectBot(uuid, "report", 15_000, { trigger: "upload" }).catch(() => undefined);
 }
+
+/** The browser's test room (apps/runner/src/agent/testRoom.ts): start, send, stop, replay, save. */
+export async function testRoom<T>(uuid: string, op: "start" | "send" | "stop" | "replay" | "save", extra: Record<string, unknown> = {}): Promise<T> {
+  // Starting can install the bot's packages first.
+  const reply = await askRunner<InspectReply<T>>(uuid, "testroom", { ...extra, op }, op === "start" || op === "replay" ? 180_000 : 15_000);
+  if (!reply.ok) throw new TRPCError({ code: "BAD_REQUEST", message: reply.message });
+  return reply.data;
+}

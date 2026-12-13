@@ -21,13 +21,14 @@ import { DataTab } from "../projects/DataTab";
 import { ShellTab } from "../projects/ShellTab";
 import { GitTab } from "../projects/GitTab";
 import { ChecksTab } from "../projects/ChecksTab";
+import { TestRoomTab } from "../projects/TestRoomTab";
 import { StatusBadge } from "../projects/StatusBadge";
 import { NewBot } from "./NewBot";
 
 type BotItem = RouterOutputs["studio"]["bots"][number];
-type Panel = "console" | "checks" | "code" | "shell" | "git" | "data" | "secrets" | "settings";
+type Panel = "console" | "checks" | "test" | "code" | "shell" | "git" | "data" | "secrets" | "settings";
 const PANELS: { id: Panel; label: string }[] = [
-  { id: "console", label: "Console" }, { id: "checks", label: "Checks" }, { id: "code", label: "Code" }, { id: "shell", label: "Shell" }, { id: "git", label: "Git" },
+  { id: "console", label: "Console" }, { id: "checks", label: "Checks" }, { id: "test", label: "Test room" }, { id: "code", label: "Code" }, { id: "shell", label: "Shell" }, { id: "git", label: "Git" },
   { id: "data", label: "Data" }, { id: "secrets", label: "Secrets" }, { id: "settings", label: "Settings" },
 ];
 
@@ -133,6 +134,7 @@ function PythonBot({ id }: { id: string }) {
               </div>
             )}
             {panel === "console" ? <ConsoleTab key={`c-${p.id}`} project={p} onAskKojy={askKojy} />
+            : panel === "test" ? <TestRoomTab key={`x-${p.id}`} projectId={p.id} />
             : panel === "checks" ? <ChecksTab key={`r-${p.id}`} projectId={p.id} />
             : panel === "code" ? <CodeTab key={`k-${p.id}`} project={p} />
             : panel === "git" ? <GitTab key={`g-${p.id}`} projectId={p.id} />

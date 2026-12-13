@@ -19,6 +19,8 @@ fake channel, and records what the bot sends and does:
     {"modal": {"Reason": "spam"}, "user": "amy"}                        fills in and submits the last form (modal)
     {"member_join": "carol"}                                            a member joins the server
     {"reaction": "👍", "user": "amy"}                                   a reaction on the bot's last message
+With "serve": true it then reads more steps, one JSON per line, from stdin
+(the browser's test room), and prints step_done after each.
 Slash and !command steps call the command's callback: its permission checks
 don't run. A "message" step goes through discord.py's own command handling,
 checks included.
@@ -119,6 +121,9 @@ def describe_send(args, kwargs) -> dict:
     if view is not None:
         out["view"] = type(view).__name__
         out["buttons"] = item_labels(view)
+        menus = select_menus(view)
+        if menus:
+            out["menus"] = menus
     if kwargs.get("file") is not None or kwargs.get("files"):
         out["file"] = True
     return out
@@ -131,6 +136,18 @@ def item_labels(view) -> list:
         if text:
             labels.append(str(text))
     return labels
+
+
+def select_menus(view) -> list:
+    """The view's select menus with their choices (for the browser's test room)."""
+    menus = []
+    for item in attr(view, "children") or []:
+        options = attr(item, "options")
+        if options is None:
+            continue
+        name = str(attr(item, "placeholder") or attr(item, "custom_id") or "menu")
+        menus.append({"name": name, "options": [{"label": str(attr(o, "label")), "value": str(attr(o, "value"))} for o in options or []][:25]})
+    return menus
 
 
 def recorder(step: int, where: str):
@@ -324,7 +341,7 @@ def make_interaction(bot, step: int, guild, channel, user):
         done["v"] = True
         LAST["modal"] = modal
         fields = [names[0] for names, _inner in form_fields(modal)]
-        emit(step=step, kind="sent", where="modal", content=f"{getattr(modal, 'title', '') or type(modal).__name__} (fields: {', '.join(fields) or 'none'})")
+        emit(step=step, kind="sent", where="modal", fields=fields, content=f"{getattr(modal, 'title', '') or type(modal).__name__} (fields: {', '.join(fields) or 'none'})")
 
     async def defer(*_a, **_k):
         done["v"] = True
@@ -608,17 +625,36 @@ async def run_steps(bot) -> None:
     cogs = sorted(getattr(bot, "cogs", {}) or {})
     emit(kind="ready", slash=slash_names(bot), prefix=prefix, cogs=cogs, failed_cogs=[f["name"] for f in COG_FAILURES])
     for i, s in enumerate(STEPS):
-        CURRENT["step"] = i
-        runner = next((fn for key, fn in RUNNERS if s.get(key) not in (None, "", {})), None)
-        try:
-            if runner is None:
-                emit(step=i, kind="error", error="a step needs one of: " + ", ".join(k for k, _ in RUNNERS))
-            else:
-                await runner(bot, i, s)
-        except asyncio.TimeoutError:
-            emit(step=i, kind="error", error="the step didn't finish within 15s")
-        except Exception as exc:  # noqa: BLE001 — every bot error is reported, the test goes on
-            emit(step=i, kind="error", error=short_tb(exc))
+        await run_one(bot, i, s)
+    if SPEC.get("serve"):
+        # The browser's test room: one step per line on stdin, until stdin closes.
+        loop = asyncio.get_running_loop()
+        i = len(STEPS)
+        while True:
+            line = await loop.run_in_executor(None, sys.stdin.readline)
+            if not line:
+                break
+            try:
+                step = json.loads(line)
+            except ValueError:
+                continue
+            await run_one(bot, i, step)
+            emit(step=i, kind="step_done")
+            i += 1
+
+
+async def run_one(bot, i: int, s: dict) -> None:
+    CURRENT["step"] = i
+    runner = next((fn for key, fn in RUNNERS if s.get(key) not in (None, "", {})), None)
+    try:
+        if runner is None:
+            emit(step=i, kind="error", error="a step needs one of: " + ", ".join(k for k, _ in RUNNERS))
+        else:
+            await runner(bot, i, s)
+    except asyncio.TimeoutError:
+        emit(step=i, kind="error", error="the step didn't finish within 15s")
+    except Exception as exc:  # noqa: BLE001 — every bot error is reported, the test goes on
+        emit(step=i, kind="error", error=short_tb(exc))
 
 
 def prepare(bot) -> None:

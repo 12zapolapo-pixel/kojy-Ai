@@ -35,7 +35,7 @@ import { listThread, addToThread, agentProgress, noteOwnerEdit } from "./chat.js
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
 import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, type BotCommands, type BotReport } from "@kojyai/shared/projects";
-import { inspectBot, reportAfterUpload } from "./runner.js";
+import { inspectBot, reportAfterUpload, testRoom } from "./runner.js";
 import { HostApiError, botHostProvider } from "@kojyai/shared/bothost";
 
 /** Undo label for the owner's own edits; one snapshot per editing session of this length. */
@@ -330,6 +330,53 @@ export const projectsRouter = router({
       report: (full?.data ?? null) as BotReport | null,
       history: rows.filter((r) => r.status === "done").map((r) => ({ id: r.id, trigger: r.trigger, reds: r.reds, warns: r.warns, at: r.createdAt })),
     };
+  }),
+
+  // ── the test room ─────────────────────────────────────────────────────────
+
+  /**
+   * What happened in the bot's test room since line `after` of `session`, and whether it's running.
+   * When `session` isn't the room's current one, all of the current one's lines come back with reset.
+   */
+  testRoomLines: permittedProc("bots:read").input(projectId.extend({ after: z.number().int().min(0).default(0), session: z.string().max(40).optional() })).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const redis = getRedis();
+    const stopped: Record<string, unknown> = { running: false };
+    if (!redis) return { state: stopped, reset: true, lines: [] as Array<{ i: number; s: string; t: number; kind: string; text: string; data?: Record<string, unknown> }> };
+    const [state, raw] = await Promise.all([redis.get(`testroom:${project.uuid}:state`), redis.lrange(`testroom:${project.uuid}`, 0, -1)]);
+    type Line = { i: number; s: string; t: number; kind: string; text: string; data?: Record<string, unknown> };
+    const st = (state ? JSON.parse(state) : { running: false }) as Record<string, unknown>;
+    const current = typeof st.session === "string" ? st.session : undefined;
+    const reset = input.session !== current;
+    const lines = raw.map((l: string) => { try { return JSON.parse(l) as Line; } catch { return null; } })
+      .filter((l): l is Line => !!l && l.s === current && (reset || l.i > input.after));
+    return { state: st, reset, lines };
+  }),
+
+  testRoomStart: permittedProc("bots:update").input(projectId).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    return testRoom<{ session: string; platform: string }>(project.uuid, "start");
+  }),
+
+  testRoomSend: permittedProc("bots:update").input(projectId.extend({ event: z.record(z.unknown()) })).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    if (JSON.stringify(input.event).length > 8000) throw new TRPCError({ code: "BAD_REQUEST", message: "That's too long for the test room." });
+    return testRoom<{ sent: boolean }>(project.uuid, "send", { event: input.event });
+  }),
+
+  testRoomStop: permittedProc("bots:update").input(projectId).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    return testRoom<{ stopped: boolean }>(project.uuid, "stop");
+  }),
+
+  testRoomReplay: permittedProc("bots:update").input(projectId).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    return testRoom<{ session: string; platform: string }>(project.uuid, "replay");
+  }),
+
+  testRoomSave: permittedProc("bots:update").input(projectId.extend({ name: z.string().trim().min(1).max(80) })).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    return testRoom<{ saved: string }>(project.uuid, "save", { name: input.name });
   }),
 
   /** "Test all": the runner makes a new card (about a minute); report shows it when it's done. */

@@ -979,6 +979,12 @@ export class Agent {
     })().catch((err: unknown) => log.warn({ err, uuid }, "Report card failed"));
   }
 
+  /** A tool context for a bot, for KojyAI's own checks outside a chat (the test room). */
+  async toolContext(uuid: string): Promise<ToolContext | null> {
+    const [project] = await this.db.select().from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
+    return project ? this.gateContext(project) : null;
+  }
+
   /** A tool context for KojyAI's own checks (no undo snapshots: the fix took its own). */
   private gateContext(project: ProjectRow): ToolContext {
     return { db: this.db, supervisor: this.supervisor, project, snapshotted: true, changedFiles: new Set(), git: this.git };
