@@ -187,6 +187,49 @@ export function orderLanes<T extends { provider: string }>(lanes: T[], order: st
 const LANES = buildLanes();
 LANES.forEach((l, i) => { l.order = i; });
 
+/**
+ * Step 19: three jobs, each with its own order of the same AIs.
+ *   think — the first step of a request, the self-review and checks: the strongest first (the main order).
+ *   work  — the many small tool steps: fast models first.
+ *   quick — titles, summaries, explanations: the cheapest first.
+ * Chosen by, in turn: the AI page (saved in Redis "ai_jobs"), AGENT_<JOB>_ORDER
+ * (providers or models, like AGENT_LANE_ORDER), then these defaults. Every
+ * job still falls through to all the other AIs when its first ones fail.
+ */
+export type Job = "think" | "work" | "quick";
+export const JOBS: Job[] = ["think", "work", "quick"];
+const FAST = /(?<![a-z])(?:flash|mini|small|lite|nano|instant|haiku)|\b(?:7|8|9|20|24|32)b\b/i;
+const CHEAP = /(?<![a-z])(?:lite|mini|nano|small|instant)|\b(?:7|8|9|20)b\b/i;
+const FAST_PROVIDERS = new Set(["groq", "cerebras", "sambanova"]);
+
+/** The default order for a job, from the main order (stable: ties keep it). */
+export function defaultJobOrder<T extends { provider: string; model: string }>(lanes: T[], job: Job): T[] {
+  if (job === "think") return lanes;
+  const fast = (l: T) => (FAST.test(l.model) || FAST_PROVIDERS.has(l.provider) ? 1 : 0);
+  const cheap = (l: T) => (CHEAP.test(l.model) ? 1 : 0);
+  const score = job === "work" ? fast : (l: T) => cheap(l) * 2 + fast(l);
+  return lanes.map((l, i) => ({ l, i })).sort((a, b) => score(b.l) - score(a.l) || a.i - b.i).map((x) => x.l);
+}
+
+/** A saved order of lane ids: those listed first, in that order, then any not listed (a new key) in the default order. */
+export function applySavedOrder<T extends { id: string }>(lanes: T[], ids: string[]): T[] {
+  const rank = new Map(ids.map((id, i) => [id, i]));
+  return lanes.map((l, i) => ({ l, i })).sort((a, b) => (rank.get(a.l.id) ?? 1e6 + a.i) - (rank.get(b.l.id) ?? 1e6 + b.i)).map((x) => x.l);
+}
+
+const envJobOrder = (job: Job) => (process.env[`AGENT_${job.toUpperCase()}_ORDER`] ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+/** Orders saved on the AI page, refreshed from Redis now and then. */
+let savedJobOrders: Partial<Record<Job, string[]>> = {};
+export function setSavedJobOrders(saved: Partial<Record<Job, string[]>>): void { savedJobOrders = saved; }
+
+export function lanesFor(job: Job): Lane[] {
+  const saved = savedJobOrders[job];
+  if (saved?.length) return applySavedOrder(LANES, saved);
+  const env = envJobOrder(job);
+  if (env.length) return orderLanes(LANES.map((l) => ({ ...l, provider: env.includes(l.model.toLowerCase()) ? l.model.toLowerCase() : l.provider })), env).map((x) => LANES.find((l) => l.id === x.id)!);
+  return defaultJobOrder(LANES, job);
+}
+
 /** Output limits learned from a model's own error ("max_tokens must be ≤ 8192"), per lane. */
 const learnedCap = new Map<string, number>();
 
@@ -513,6 +556,8 @@ export interface ChatOptions {
    * Called with "" when an AI's answer is dropped and the next one starts over.
    */
   onText?: (soFar: string) => void;
+  /** Which job this is (default "think": the main order): each job tries the AIs in its own order. */
+  job?: Job;
   signal?: AbortSignal;
 }
 
@@ -616,6 +661,8 @@ export async function readStream(body: ReadableStream<Uint8Array>, onText?: (soF
 }
 
 export async function chat(opts: ChatOptions): Promise<ChatResult> {
+  // This job's order of the AIs (the module's LANES, reordered).
+  const LANES = lanesFor(opts.job ?? "think");
   if (LANES.length === 0) {
     throw new AiUnavailableError("The coder AI needs an AI key: set AGENT_API_KEY or AGENT_API_KEYS (Gemini keys from aistudio.google.com/apikey), MISTRAL_API_KEY, GROQ_API_KEY, or a LiteLLM/Cerebras/SambaNova/GitHub Models/OpenRouter/GonkaRouter key and model list in the server's .env.");
   }
@@ -901,4 +948,21 @@ export async function testLanes(timeoutMs = 20_000): Promise<LaneTest[]> {
       return done(false, err instanceof Error && err.name === "TimeoutError" ? `No answer within ${timeoutMs / 1000}s` : `Couldn't be reached (${(err as Error).message})`);
     }
   }));
+}
+
+/**
+ * Reads the job orders saved on the AI page (Redis "ai_jobs": job → lane ids,
+ * comma-separated) and publishes the order each job really uses ("ai_job_orders"),
+ * defaults included, so the page shows them. Called at start and every 30s.
+ */
+export async function syncJobOrders(redis: { hgetall(key: string): Promise<Record<string, string>>; hset(key: string, field: string, value: string): Promise<unknown> }): Promise<void> {
+  const raw = await redis.hgetall("ai_jobs").catch((): Record<string, string> => ({}));
+  const configured = new Set(LANES.map((l) => l.id));
+  const saved: Partial<Record<Job, string[]>> = {};
+  for (const job of JOBS) {
+    const ids = (raw[job] ?? "").split(",").filter((id) => configured.has(id));
+    if (ids.length) saved[job] = ids;
+  }
+  setSavedJobOrders(saved);
+  await Promise.all(JOBS.map((job) => redis.hset("ai_job_orders", job, lanesFor(job).map((l) => l.id).join(",")))).catch(() => undefined);
 }

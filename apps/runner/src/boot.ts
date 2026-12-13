@@ -23,7 +23,7 @@ import { FOLDER_KEY, PACKAGE_SITE_RECHECK_KEY, folderId, folderMismatch, type Fo
 import type { PackageSiteStatus } from "./pipErrors.js";
 import { initSandbox, sandboxReport } from "./sandbox.js";
 import { Agent } from "./agent/agent.js";
-import { setUsageSink, testLanes } from "./agent/groq.js";
+import { setUsageSink, syncJobOrders, testLanes } from "./agent/groq.js";
 import { Terminals } from "./terminal.js";
 import { GitService } from "./git.js";
 import { Inspector } from "./inspect.js";
@@ -158,6 +158,9 @@ async function main(): Promise<void> {
   setInterval(() => void checkSubscription(), 60_000).unref();
 
   await supervisor.restoreAll();
+  // Step 19: the AI page's order of the AIs for each job.
+  await syncJobOrders(redis);
+  setInterval(() => void syncJobOrders(redis), 30_000).unref();
   log.info("Runner ready");
 
   // Heartbeat + host stats for the Infrastructure page (the runner sees the

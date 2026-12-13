@@ -28,10 +28,15 @@ export interface AiModelUsage {
   reason: string;
 }
 
+export type AiJob = "think" | "work" | "quick";
+export const AI_JOBS: AiJob[] = ["think", "work", "quick"];
+
 export interface AiUsageResult {
   /** UTC day the counts are for; they start again at 00:00 UTC. */
   date: string;
   models: AiModelUsage[];
+  /** Step 19: the order each job tries the models in (model ids), and whether it was set on the AI page. */
+  jobs: { job: AiJob; order: string[]; custom: boolean }[];
 }
 
 /** The one Redis command this needs. */
@@ -42,8 +47,8 @@ const num = (v: string | undefined) => { const n = Number(v); return Number.isFi
 
 export async function readAiUsage(redis: HashReader | null, now = Date.now()): Promise<AiUsageResult> {
   const date = new Date(now).toISOString().slice(0, 10);
-  if (!redis) return { date, models: [] };
-  const [lanes, day] = await Promise.all([redis.hgetall("ai_lanes"), redis.hgetall(`ai_usage:${date}`)]);
+  if (!redis) return { date, models: [], jobs: [] };
+  const [lanes, day, orders, saved] = await Promise.all([redis.hgetall("ai_lanes"), redis.hgetall(`ai_usage:${date}`), redis.hgetall("ai_job_orders"), redis.hgetall("ai_jobs")]);
 
   const models: AiModelUsage[] = [];
   for (const [id, raw] of Object.entries(lanes)) {
@@ -68,5 +73,11 @@ export async function readAiUsage(redis: HashReader | null, now = Date.now()): P
     });
   }
   models.sort((a, b) => a.order - b.order);
-  return { date, models };
+  const known = new Set(models.map((m) => m.id));
+  const jobs = AI_JOBS.map((job) => {
+    const order = (orders[job] ?? "").split(",").filter((id) => known.has(id));
+    // The runner hasn't published this job yet: the main order.
+    return { job, order: order.length ? order : models.map((m) => m.id), custom: !!saved[job] };
+  });
+  return { date, models, jobs };
 }

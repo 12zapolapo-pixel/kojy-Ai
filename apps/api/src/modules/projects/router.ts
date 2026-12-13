@@ -15,7 +15,7 @@ import { and, asc, desc, eq } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { randomUUID } from "node:crypto";
 import { router, permittedProc, adminProc } from "../../trpc.js";
-import { readAiUsage } from "./aiUsage.js";
+import { readAiUsage, AI_JOBS } from "./aiUsage.js";
 import { schema } from "../../db/client.js";
 import { resolveOrgId } from "../../utils/resolveOrgId.js";
 import { getRedis, getRedisPublisher } from "../../utils/redis.js";
@@ -560,6 +560,17 @@ export const projectsRouter = router({
    * circle). Platform-wide, so admins only. Counts come from the runner.
    */
   aiUsage: adminProc.query(async () => readAiUsage(getRedis())),
+  /** Settings → AI: the order one job tries the models in (null: back to the default). The runner picks it up within 30s. */
+  aiJobOrder: adminProc.input(z.object({ job: z.enum(AI_JOBS as [string, ...string[]]), order: z.array(z.string().max(200)).max(100).nullable() }))
+    .mutation(async ({ input }) => {
+      const redis = getRedis();
+      if (!redis) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Redis is down, so the order can't be saved right now." });
+      if (input.order?.length) {
+        await redis.hset("ai_jobs", input.job, input.order.join(","));
+        await redis.hset("ai_job_orders", input.job, input.order.join(","));
+      } else await redis.hdel("ai_jobs", input.job);
+      return { ok: true };
+    }),
   /** Settings → AI's Test button: one tiny request to each model (keys stay on the server). */
   aiTest: adminProc.mutation(async ({ ctx }) => {
     const limit = await checkRateLimit(getRedis(), String(ctx.user.id), { windowMs: 3_600_000, maxHits: 10, keyPrefix: "rl:ai-test" });
