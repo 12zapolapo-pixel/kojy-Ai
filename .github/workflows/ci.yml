@@ -23,6 +23,10 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint # errors fail the build; warnings (loose typing) are shown only
       - run: pnpm test
+      - name: Bot sandbox isolation (security S0; real users, ACLs and firewall, so as root)
+        run: |
+          sudo apt-get install -y --no-install-recommends acl iptables
+          sudo env "PATH=$PATH" KOJY_SANDBOX_TEST=1 pnpm vitest run tests/security/sandbox-isolation.test.ts
       - run: pnpm build
       - run: pnpm check:bundle # the website stays light (step 42)
 

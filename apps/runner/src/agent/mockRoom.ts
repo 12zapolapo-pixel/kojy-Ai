@@ -10,6 +10,7 @@
  * changes the real bot's files or database.
  */
 
+import { holeForBot } from "../egress.js";
 import { grantDir, spawnAs } from "../sandbox.js";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -185,6 +186,8 @@ export async function startLiveRoom(opts: LiveRoomOptions): Promise<LiveRoom> {
   const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   await new Promise<void>((r) => wss.once("listening", () => r()));
   const port = (wss.address() as AddressInfo).port;
+  // S0/S3: only this bot may reach the fake room's port (other bots can't reach this machine at all).
+  const closeHole = holeForBot(opts.uid, port);
 
   let sendToBot: ((m: object) => void) | null = null;
   const queued: RoomEvent[] = [];
@@ -250,6 +253,7 @@ export async function startLiveRoom(opts: LiveRoomOptions): Promise<LiveRoom> {
     });
   } catch (err) {
     wss.close();
+    closeHole();
     rmSync(work, { recursive: true, force: true });
     throw err;
   }
@@ -274,6 +278,7 @@ export async function startLiveRoom(opts: LiveRoomOptions): Promise<LiveRoom> {
     if (cleaned) return;
     cleaned = true;
     wss.close();
+    closeHole();
     rmSync(work, { recursive: true, force: true });
   };
   void exited.then(cleanup);

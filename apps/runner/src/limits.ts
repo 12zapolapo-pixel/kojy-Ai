@@ -12,7 +12,13 @@ import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
 import { processTree, rssOf } from "./agent/perfTools.js";
 
 export interface Sample { at: number; mb: number; cpu: number }
-export interface Watched { uuid: string; pid: number; limitMb: number }
+export interface Watched { uuid: string; pid: number; limitMb: number; dir?: string }
+
+/** Security plan S0: a bot's folder may not grow past this (it's stopped). 0 = no limit. */
+export const DISK_MAX_MB = Number(process.env.RUNNER_BOT_MAX_DISK_MB ?? 4096);
+/** S4: a bot using this much CPU on average for 10 minutes is reported to the admins (a miner's signature). */
+export const HOT_CPU = Number(process.env.RUNNER_HOT_CPU_PERCENT ?? 90);
+const DISK_EVERY = 60; // ticks: every 5 minutes
 
 const KEEP = 120;          // 10 minutes of samples, 5 s apart
 const OVER_SAMPLES = 3;    // over the limit this many samples in a row: stopped
@@ -37,7 +43,11 @@ export class ResourceWatch {
     running: () => Watched[];
     warn: (uuid: string, mb: number, limitMb: number) => void;
     stop: (uuid: string, mb: number, limitMb: number) => void;
+    diskFull?: (uuid: string, mb: number, limitMb: number) => void;
+    hotCpu?: (uuid: string, avgCpu: number) => void;
   }) {}
+  private ticks = 0;
+  private hot = new Set<string>();
 
   start(everyMs = 5000): () => void {
     const timer = setInterval(() => { try { this.tick(); } catch { /* /proc gone mid-read */ } }, everyMs);
@@ -47,6 +57,7 @@ export class ResourceWatch {
 
   tick(now = Date.now()): void {
     const seen = new Set<string>();
+    const diskTurn = this.ticks++ % DISK_EVERY === DISK_EVERY - 1;
     for (const w of this.deps.running()) {
       seen.add(w.uuid);
       const pids = processTree(w.pid);
@@ -67,8 +78,16 @@ export class ResourceWatch {
       const over = mb > w.limitMb ? (this.over.get(w.uuid) ?? 0) + 1 : 0;
       this.over.set(w.uuid, over);
       if (over >= OVER_SAMPLES) { this.over.set(w.uuid, 0); this.deps.stop(w.uuid, mb, w.limitMb); }
+      if (list.length >= KEEP && !this.hot.has(w.uuid)) {
+        const avg = list.reduce((n, x) => n + x.cpu, 0) / list.length;
+        if (avg >= HOT_CPU) { this.hot.add(w.uuid); this.deps.hotCpu?.(w.uuid, Math.round(avg)); }
+      }
+      if (diskTurn && w.dir && DISK_MAX_MB > 0) {
+        const used = folderMb(w.dir);
+        if (used > DISK_MAX_MB) this.deps.diskFull?.(w.uuid, used, DISK_MAX_MB);
+      }
     }
-    for (const uuid of this.last.keys()) if (!seen.has(uuid)) { this.last.delete(uuid); this.over.delete(uuid); this.warned.delete(uuid); }
+    for (const uuid of this.last.keys()) if (!seen.has(uuid)) { this.last.delete(uuid); this.over.delete(uuid); this.warned.delete(uuid); this.hot.delete(uuid); }
   }
 
   /** The last 10 minutes (kept after the bot stops, until it starts again). */

@@ -106,6 +106,9 @@ services:
       redis: { condition: service_healthy }
       api: { condition: service_healthy }
     stop_grace_period: 15s # bots get SIGTERM, then 10s to exit
+    # S0: the runner firewalls each bot's outgoing traffic (no Postgres, Redis,
+    # API, cloud metadata or private ranges) with iptables, which needs this.
+    cap_add: [NET_ADMIN, NET_RAW]
     networks: [internal]
 
   # Optional music server for Discord music bots (step 32): docker compose --profile music up -d,

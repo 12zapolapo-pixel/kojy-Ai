@@ -21,6 +21,8 @@ import { RunnerLock, describeRunner } from "./runnerLock.js";
 import { FOLDER_KEY, PACKAGE_SITE_RECHECK_KEY, folderId, folderMismatch, type FolderAnnouncement } from "@kojyai/shared/projects";
 import type { PackageSiteStatus } from "./pipErrors.js";
 import { initSandbox, sandboxReport } from "./sandbox.js";
+import { initEgress, egressReport } from "./egress.js";
+import { startEgressWatch } from "./egressWatch.js";
 import { Agent } from "./agent/agent.js";
 import { setUsageSink, syncJobOrders, testLanes } from "./agent/groq.js";
 import { explainError } from "./agent/explain.js";
@@ -119,6 +121,8 @@ async function main(): Promise<void> {
   const supervisor = new Supervisor(db);
   // V-01: per-project users for Python code; closes the shared folders to other users.
   initSandbox([PROJECTS_DIR, VENVS_DIR]);
+  // S0: what bots may reach on the network (needs the sandbox: it tells bots apart by user).
+  initEgress(sandboxReport().enabled);
 
   setUsageSink(redis); // per-model AI usage for the chat's "AI models" circle
   const agent = new Agent(db, supervisor, redis);
@@ -184,6 +188,7 @@ async function main(): Promise<void> {
   alerts.start();
   setReportRedHook((projectId, detail) => alerts.raise(projectId, "report_red", detail));
   startGitWatch({ redis, git, check: (uuid, branch, message) => agent.checkPulled(uuid, branch, message) }); // step 27: Watch this branch
+  startEgressWatch(db); // security S0/S4: bots that hit the egress firewall
   log.info("Runner ready");
 
   // Heartbeat + host stats for the Infrastructure page (the runner sees the
@@ -218,7 +223,7 @@ async function main(): Promise<void> {
       ts: Date.now(), bots: supervisor.runningCount(), rssMb: Math.round(process.memoryUsage().rss / 1048576),
       load: os.loadavg().map((n) => +n.toFixed(2)), cpus: os.cpus().length,
       memTotalMb: Math.round(os.totalmem() / 1048576), memFreeMb: Math.round(os.freemem() / 1048576),
-      uptimeS: Math.round(process.uptime()), hostUptimeS: Math.round(os.uptime()), disk, sandbox: sandboxReport(),
+      uptimeS: Math.round(process.uptime()), hostUptimeS: Math.round(os.uptime()), disk, sandbox: sandboxReport(), egress: egressReport(),
       runner: lock.me, projectsDir: PROJECTS_DIR, folderProblem, packageSite, checkingPackageSite: checkingSite, tidy,
     }), "EX", 60).catch(() => undefined);
   };

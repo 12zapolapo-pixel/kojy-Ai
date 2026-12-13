@@ -85,6 +85,7 @@ export default function InfraPage() {
 
   const runner = data.runner.heartbeat as null | { bots: number; rssMb: number; load: number[]; cpus: number; memTotalMb: number; memFreeMb: number; hostUptimeS: number; uptimeS: number; disk: { totalGb: number; freeGb: number; usedShare?: number; warn?: boolean } | null; tidy?: { at: number; removed: number; freedMb: number } | null;
     sandbox?: { enabled: boolean; mode: string; reason: string; commandsAllowed: boolean };
+    egress?: { enabled: boolean; mode: string; reason: string };
     runner?: RunnerId; projectsDir?: string; folderProblem?: string | null; packageSite?: PackageSite | null; checkingPackageSite?: boolean };
   const standby = ((data.runner as { standby?: RunnerId[] }).standby ?? []);
   const worker = data.worker.heartbeat as null | { rssMb: number; uptimeS: number };
@@ -111,6 +112,12 @@ export default function InfraPage() {
                 : `It isn't working here (${runner.sandbox.reason}), so the Shell and Kojy's commands are refused.`}{" "}
               Run KojyAI from its Docker image (it includes the sandbox), or see docs/SECURITY_RUNNER.md.
             </p>
+          </div>
+        )}
+        {runner?.sandbox?.enabled && runner.egress && !runner.egress.enabled && (
+          <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <p className="font-semibold">The bots' network firewall is off: bots can reach the database, Redis, the API and the cloud metadata address.</p>
+            <p className="mt-1">{runner.egress.reason}. Give the runner the NET_ADMIN capability, or see docs/SECURITY_RUNNER.md.</p>
           </div>
         )}
         {runner?.folderProblem && (

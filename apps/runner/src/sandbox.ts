@@ -23,8 +23,8 @@
  *
  * RUNNER_SANDBOX=auto (default) uses it when the self-test passes and logs a
  * loud warning otherwise; =on refuses to run Python code without it; =off
- * turns it off. Not covered here (needs host-level changes): network egress
- * filtering and CPU/memory limits per bot.
+ * turns it off. Network rules per bot: egress.ts. Process, file and CPU
+ * priority caps: limitArgs() below.
  */
 
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
@@ -53,6 +53,28 @@ export function sandboxUid(projectId: number): number {
 
 function helperArgs(uid: number): string[] {
   return [`--reuid=${uid}`, `--regid=${uid}`, "--clear-groups", "--no-new-privs", "--inh-caps=-all", "--"];
+}
+
+/**
+ * Security plan S0: caps on every sandboxed process, so one bot can't starve
+ * the server. Processes and threads (RLIMIT_NPROC counts per user, and each
+ * bot is its own user, so this is per bot), open files, the size of any one
+ * file, no core dumps, and a lower CPU priority than the runner and the API.
+ * Memory is watched by the supervisor (each bot's own limit, step 35).
+ */
+export const BOT_LIMITS = {
+  procs: Number(process.env.RUNNER_BOT_MAX_PROCS ?? 256),
+  files: Number(process.env.RUNNER_BOT_MAX_FILES ?? 4096),
+  fileMb: Number(process.env.RUNNER_BOT_MAX_FILE_MB ?? 1024),
+  nice: Number(process.env.RUNNER_BOT_NICE ?? 10),
+};
+
+export function limitArgs(): string[] {
+  const { procs, files, fileMb, nice } = BOT_LIMITS;
+  return [
+    "prlimit", `--nproc=${procs}`, `--nofile=${files}`, `--fsize=${fileMb * 1024 * 1024}`, "--core=0", "--",
+    "nice", "-n", String(nice),
+  ];
 }
 
 function acl(args: string[]): void {
@@ -172,7 +194,7 @@ export interface Sandboxed {
 export function spawnAs(uid: number, cmd: string, args: string[], opts: SpawnOptions): Sandboxed {
   const { enabled, reason } = sandboxState();
   if (!enabled && MODE === "on") throw new SandboxUnavailableError(`The bot sandbox isn't working (${reason}); Python code won't run.`);
-  const child = enabled ? spawn(HELPER, [...helperArgs(uid), cmd, ...args], opts) : spawn(cmd, args, opts);
+  const child = enabled ? spawn(HELPER, [...helperArgs(uid), ...limitArgs(), cmd, ...args], opts) : spawn(cmd, args, opts);
   const kill = (signal: NodeJS.Signals = "SIGTERM") => {
     if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
     if (!enabled) { child.kill(signal); return; }

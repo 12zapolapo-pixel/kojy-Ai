@@ -17,6 +17,7 @@
  * Kojy's fixes, but the process lives on the host.
  */
 
+import { openForBot } from "./egress.js";
 import { spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync, renameSync, appendFileSync, rmSync } from "node:fs";
@@ -199,7 +200,19 @@ export class Supervisor {
   private discordLive = new Map<string, DiscordLive>();
   /** Step 35: memory and CPU of each running bot, its memory limit, fair CPU. */
   readonly resources = new ResourceWatch({
-    running: () => [...this.procs.entries()].filter(([, r]) => r.child.pid && !r.stopping).map(([uuid, r]) => ({ uuid, pid: r.child.pid!, limitMb: r.limitMb })),
+    running: () => [...this.procs.entries()].filter(([, r]) => r.child.pid && !r.stopping).map(([uuid, r]) => ({ uuid, pid: r.child.pid!, limitMb: r.limitMb, dir: path.join(PROJECTS_DIR, uuid) })),
+    // S0: a folder past the disk limit stops the bot (it would fill the server's disk).
+    diskFull: (uuid, mb, limit) => {
+      const msg = `Stopped: its folder uses ${mb} MB, over the ${limit} MB limit. Delete files it doesn't need (old logs, downloads), then run it again.`;
+      this.console(uuid, "system", `✖ ${msg}`);
+      void this.db.update(botProjects).set({ desiredState: "stopped", statusMessage: msg }).where(eq(botProjects.uuid, uuid))
+        .then(() => this.handle(uuid, "stop")).catch(() => undefined);
+    },
+    // S4: a bot using the CPU flat out for 10 minutes (often a crypto miner): the admins hear about it.
+    hotCpu: (uuid, cpu) => {
+      const run = this.procs.get(uuid);
+      void sendAlert(`⚠️ ${run?.project.name ?? uuid} has used ${cpu}% CPU on average for 10 minutes. If it isn't doing real work, check it isn't a miner (Admin → Bots → Suspend).`);
+    },
     warn: (uuid, mb, limit) => this.console(uuid, "system", `⚠ Using ${mb} MB of its ${limit} MB memory limit. Over the limit, the bot is stopped and started again (raise the limit in Settings, or ask Kojy why it uses so much).`),
     stop: (uuid, mb, limit) => {
       const run = this.procs.get(uuid);
@@ -401,6 +414,8 @@ export class Supervisor {
 
       const env = await this.botEnv(project, python, dir);
       const uid = sandboxUid(project.id); // ensureVenv already granted it the folders
+      // S0: its refusals are counted, and a program bot may reach its own web port on this machine.
+      openForBot(uid, isStartCommand(project.entrypoint) ? [botWebPort(project.id)] : []);
 
       await this.setStatus(uuid, "starting", "Starting…");
       this.console(uuid, "system", `▶ Starting ${project.entrypoint}${reason ? ` (${reason})` : ""}`);

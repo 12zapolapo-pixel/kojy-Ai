@@ -98,7 +98,7 @@ FROM ${NODE_IMAGE} AS runner
 # git, less, nano and procps are for the owner's shell and the Git panel
 # (apps/runner/src/terminal.ts, git.ts).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv python3-dev python3-pyflakes build-essential ca-certificates acl libcap2-bin git less nano procps ffmpeg libopus0 \
+ && apt-get install -y --no-install-recommends python3 python3-venv python3-dev python3-pyflakes build-essential ca-certificates acl libcap2-bin iptables git less nano procps ffmpeg libopus0 \
  && (apt-get install -y --no-install-recommends setpriv || true) \
  && rm -rf /var/lib/apt/lists/*
 # ruff (Kojy's check_code, lint_code, format_code) and mypy (type_check), pinned, in their own small environment.
@@ -118,6 +118,14 @@ RUN test -x /usr/bin/setpriv \
  && install -d -m 0755 /usr/local/libexec \
  && install -o root -g node -m 0750 /usr/bin/setpriv /usr/local/libexec/kojy-setpriv \
  && setcap cap_setuid,cap_setgid+ep /usr/local/libexec/kojy-setpriv
+# S0 egress firewall (apps/runner/src/egress.ts): a copy of iptables the "node"
+# group alone can run, with only the network-admin capabilities. Needs the
+# container started with NET_ADMIN (docker-compose.yml has cap_add); without it
+# the runner says "egress firewall off" on the Status page.
+RUN install -d -o root -g node -m 0750 /usr/local/libexec/kojy-net \
+ && install -o root -g node -m 0750 "$(readlink -f /usr/sbin/iptables-nft)" /usr/local/libexec/kojy-net/iptables \
+ && ln /usr/local/libexec/kojy-net/iptables /usr/local/libexec/kojy-net/ip6tables \
+ && setcap cap_net_admin,cap_net_raw+ep /usr/local/libexec/kojy-net/iptables
 ENV NODE_ENV=production \
     PROJECTS_DIR=/app/projects \
     VENVS_DIR=/app/venvs \
@@ -140,7 +148,7 @@ COPY --from=build /src/apps/web/dist /srv
 # builds this. Started by scripts/allinone.mjs; see docs/DEPLOY_RAILWAY.md.
 FROM ${NODE_IMAGE} AS allinone
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates python3 python3-venv python3-dev python3-pyflakes build-essential acl libcap2-bin git less nano procps ffmpeg libopus0 \
+ && apt-get install -y --no-install-recommends curl ca-certificates python3 python3-venv python3-dev python3-pyflakes build-essential acl libcap2-bin iptables git less nano procps ffmpeg libopus0 \
  && (apt-get install -y --no-install-recommends setpriv || true) \
  && install -d /usr/share/postgresql-common/pgdg \
  && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
@@ -168,6 +176,14 @@ RUN test -x /usr/bin/setpriv \
  && install -d -m 0755 /usr/local/libexec \
  && install -o root -g node -m 0750 /usr/bin/setpriv /usr/local/libexec/kojy-setpriv \
  && setcap cap_setuid,cap_setgid+ep /usr/local/libexec/kojy-setpriv
+# S0 egress firewall (apps/runner/src/egress.ts): a copy of iptables the "node"
+# group alone can run, with only the network-admin capabilities. Needs the
+# container started with NET_ADMIN (docker-compose.yml has cap_add); without it
+# the runner says "egress firewall off" on the Status page.
+RUN install -d -o root -g node -m 0750 /usr/local/libexec/kojy-net \
+ && install -o root -g node -m 0750 "$(readlink -f /usr/sbin/iptables-nft)" /usr/local/libexec/kojy-net/iptables \
+ && ln /usr/local/libexec/kojy-net/iptables /usr/local/libexec/kojy-net/ip6tables \
+ && setcap cap_net_admin,cap_net_raw+ep /usr/local/libexec/kojy-net/iptables
 ENV NODE_ENV=production \
     DATA_DIR=/data \
     API_PORT=3001 \
