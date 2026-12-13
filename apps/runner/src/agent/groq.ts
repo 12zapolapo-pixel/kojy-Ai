@@ -558,6 +558,10 @@ export interface ChatOptions {
   onText?: (soFar: string) => void;
   /** Which job this is (default "think": the main order): each job tries the AIs in its own order. */
   job?: Job;
+  /** Providers not to use (a second opinion must come from another one). None left: AiUnavailableError. */
+  avoidProviders?: string[];
+  /** How long to wait for a resting AI before giving up (default 150s; 0: don't wait). */
+  maxWaitMs?: number;
   signal?: AbortSignal;
 }
 
@@ -596,6 +600,8 @@ export interface ChatResult {
   truncated: boolean;
   /** The output limit (tokens) the answering AI had for this step. */
   outputLimit: number;
+  /** The answering AI's provider ("mistral", "gemini"…). */
+  provider?: string;
   /** Which AI answered, for people ("Mistral mistral-large-latest"); never a key. */
   label?: string;
   /** Set when another AI failed during this request and this one took over: what happened. */
@@ -662,7 +668,8 @@ export async function readStream(body: ReadableStream<Uint8Array>, onText?: (soF
 
 export async function chat(opts: ChatOptions): Promise<ChatResult> {
   // This job's order of the AIs (the module's LANES, reordered).
-  const LANES = lanesFor(opts.job ?? "think");
+  const LANES = lanesFor(opts.job ?? "think").filter((l) => !opts.avoidProviders?.includes(l.provider));
+  if (!LANES.length && opts.avoidProviders?.length) throw new AiUnavailableError("No other AI provider is set up.");
   if (LANES.length === 0) {
     throw new AiUnavailableError("The coder AI needs an AI key: set AGENT_API_KEY or AGENT_API_KEYS (Gemini keys from aistudio.google.com/apikey), MISTRAL_API_KEY, GROQ_API_KEY, or a LiteLLM/Cerebras/SambaNova/GitHub Models/OpenRouter/GonkaRouter key and model list in the server's .env.");
   }
@@ -691,7 +698,7 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
   /** Each lane gets a couple of tries per request; waiting for one doesn't use them up. */
   const maxAttempts = LANES.length * 2 + 4;
   /** Waiting on rate limits stops here; then a shorter request (Groq) or an error. */
-  const deadline = Date.now() + 150_000;
+  const deadline = Date.now() + (opts.maxWaitMs ?? 150_000);
   let waits = 0;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -816,7 +823,7 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
       if (cutOff) log.warn({ lane: lane.label, outputLimit: out, brokenCalls: broken }, "Answer was cut off at its output limit");
       return {
         message: { role: "assistant", content, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
-        model: lane.model, truncated: cutOff, outputLimit: out, label: shortLabel(lane.label),
+        model: lane.model, truncated: cutOff, outputLimit: out, label: shortLabel(lane.label), provider: lane.provider,
         handoff: handoffText(LANES.filter((l) => l !== lane && (lastCool.get(l.id)?.at ?? 0) >= startedAt)
           .sort((a, b) => lastCool.get(a.id)!.at - lastCool.get(b.id)!.at)
           .map((l) => ({ label: l.label, why: lastCool.get(l.id)!.why })), lane.label),
@@ -966,3 +973,6 @@ export async function syncJobOrders(redis: { hgetall(key: string): Promise<Recor
   setSavedJobOrders(saved);
   await Promise.all(JOBS.map((job) => redis.hset("ai_job_orders", job, lanesFor(job).map((l) => l.id).join(",")))).catch(() => undefined);
 }
+
+/** How many different providers are set up (a second opinion needs two). */
+export const providerCount = () => new Set(LANES.map((l) => l.provider)).size;

@@ -44,7 +44,8 @@ import { MEMORY_TOOL_NAMES, MEMORY_TOOL_SPECS, recentWork, recentWorkPrompt, rec
 import { STUDIO_TOOL_SPECS, runStudioTool, studioSnapshot, type StudioContext } from "./studioTools.js";
 import { JS_TOOL_SPECS, runJsTool, type JsContext } from "./jsTools.js";
 import { runCheckups } from "./checkup.js";
-import { codeStamp, gateNote, latestReport, runReport } from "./report.js";
+import { codeStamp, gateNote, latestReport, platformOf, runReport } from "./report.js";
+import { secondReview, secondReviewNote, shouldReview } from "./secondReview.js";
 import { FIXABLE, IncidentLedger, type Incident, type IncidentCategory, type IncidentPatch } from "../incidents.js";
 import { addRequirement, hasRequirement, isLocalModule, packageFor } from "../packages.js";
 import { checkFix, saveRegressionTest, type FixCheck, type FixEvent } from "./verifyFix.js";
@@ -184,6 +185,8 @@ interface Scope {
    * has red lines Kojy can fix; null when green, unchanged, or already asked twice in this request.
    */
   reportGate?(): Promise<string | null>;
+  /** Step 20: after a bigger change, another provider's AI reviews it (once). The note for Kojy when it has notes. */
+  secondReview?(answeredBy: string, signal?: AbortSignal): Promise<string | null>;
   /** The bot's entrypoint now (bot chats only): what kind of bot it is decides some core tools. */
   entrypoint?(): string;
 }
@@ -202,7 +205,7 @@ export class Agent {
   private watching = new Map<string, { snapshotId: string; signature: string; tail: string[]; files: Record<string, string>; incidentId: number | null; survived?: CrashFix["survived"]; timer: NodeJS.Timeout }>();
   private again = new Set<string>();
   /** Per running request: whether its undo snapshot was taken (shared by all its parts). */
-  private runShared = new Map<string, { snapshotted: boolean; snapshotId?: string | undefined; reviewed?: boolean; gates?: number }>();
+  private runShared = new Map<string, { snapshotted: boolean; snapshotId?: string | undefined; reviewed?: boolean; secondReviewed?: boolean; gates?: number }>();
   /** Crashes that came in while Kojy was busy with the bot, by signature; fixed as soon as it's free. */
   private queuedCrash = new Map<string, Map<string, { streak: number; tail: string[]; context: CrashContext }>>();
   /** Every problem the bots had (shared with the supervisor). */
@@ -417,6 +420,29 @@ export class Agent {
         shared.reviewed = true;
         return reviewText(project.uuid, shared.snapshotId);
       },
+      secondReview: async (answeredBy, signal) => {
+        if (!shared.snapshotId || shared.secondReviewed) return null;
+        const diff = reviewText(project.uuid, shared.snapshotId);
+        if (!shouldReview(diff)) return null;
+        shared.secondReviewed = true;
+        const [req] = await this.db.select({ content: projectMessages.content }).from(projectMessages)
+          .where(and(eq(projectMessages.thread, `project:${project.id}`), eq(projectMessages.role, "user"), eq(projectMessages.kind, "text")))
+          .orderBy(desc(projectMessages.id)).limit(1);
+        await this.progress(project.uuid, "A second AI is checking the work…", project.orgId);
+        try {
+          const r = await secondReview({
+            request: req?.content ?? "", diff, answeredBy, ...(signal ? { signal } : {}),
+            platform: platformOf(ctx.project.entrypoint, projectCodeFiles(project.uuid)),
+          });
+          const n = r.notes.length;
+          await this.add({ thread: `project:${project.id}`, projectId: project.id, key, orgId: project.orgId }, "assistant",
+            `🔎 Reviewed by ${r.label}: ${n ? `${n} note${n === 1 ? "" : "s"}` : "no problems found"}${n ? `\n${r.notes.map((x) => `- ${x}`).join("\n")}` : ""}`, "event", { secondReview: r });
+          return n ? secondReviewNote(r) : null;
+        } catch (err) {
+          log.info({ err: (err as Error).message, uuid: project.uuid }, "The second review was skipped");
+          return null;
+        }
+      },
       reportGate: async () => {
         if (!shared.snapshotId || (shared.gates ?? 0) >= MAX_REPORT_GATES || process.env.KOJY_REPORT_GATE === "off") return null;
         if (!reviewText(project.uuid, shared.snapshotId)) return null; // the request's changes were undone
@@ -551,6 +577,9 @@ export class Agent {
           // Done with code changes: one look over them before telling the owner (bugs a test didn't catch).
           const changes: string | null | undefined = review ? null : scope.review?.();
           if (changes) { review = { draft, note: REVIEW_NOTE + changes }; stream.end(); continue; }
+          // Then a second AI, from another provider, after bigger changes.
+          const second = answer.provider ? await scope.secondReview?.(answer.provider, signal) : null;
+          if (second) { review = { draft, note: second }; stream.end(); continue; }
           // Then the report card: done only when it's green, or each red line is explained.
           const gate = await scope.reportGate?.();
           if (gate) { review = { draft, note: gate }; stream.end(); continue; }

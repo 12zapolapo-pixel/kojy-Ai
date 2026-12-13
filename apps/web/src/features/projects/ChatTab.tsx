@@ -618,7 +618,7 @@ function MessageView({ m, projectId, onResolved, onPanel, onOpenBot, onDraft }: 
     );
   }
   if (m.kind === "error") return <p className="text-sm text-red-700">⚠ {m.content}</p>;
-  if (m.kind === "event") return <p className="text-xs text-ink-3">{m.content}</p>;
+  if (m.kind === "event") return <p className="text-xs text-ink-3 whitespace-pre-line">{m.content}</p>;
   return (
     <div className="flex gap-3">
       <span className="kj-face mt-0.5" style={{ width: 28, height: 28 }} aria-hidden="true" />

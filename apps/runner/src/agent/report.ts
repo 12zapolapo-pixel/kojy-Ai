@@ -180,7 +180,7 @@ function upText(ms: number): string {
 
 // ── building one card ────────────────────────────────────────────────────────
 
-function platformOf(entrypoint: string | null, files: CodeFile[]): BotReport["platform"] {
+export function platformOf(entrypoint: string | null, files: CodeFile[]): BotReport["platform"] {
   if (entrypoint && !isStartCommand(entrypoint)) return "highrise";
   if (files.some((f) => /^\s*(import discord|from discord\b)/m.test(f.text))) return "discord";
   if (files.some((f) => /^\s*(import telegram|from telegram\b|from aiogram\b|import telebot)/m.test(f.text))) return "telegram";
