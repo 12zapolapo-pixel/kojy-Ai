@@ -103,19 +103,19 @@ export const TOOL_SPECS: ToolSpec[] = [
   fn("undo_changes", "Put the code back as it was before your changes in this request (the current code stays in Undo too). For when an approach went wrong."),
   fn("check_code", "Install requirements.txt changes, compile every .py file, find imports nothing provides, undefined names, calls to functions the bot's modules don't have and other sure bugs, warn about code that blocks the bot, and load the entrypoint. Discord bots: also every cog must load, and common Discord mistakes. Each problem with file, line and fix. fix=true first tidies what ruff can fix safely.",
     { fix: { type: "boolean", description: "let ruff fix what it safely can first (unused imports, needless f-strings)" } }),
-  fn("test_in_room", "Run a copy of the bot for a few seconds in a fake Highrise room (real room and data are untouched) and return what the bot did and any errors. Use `chat` for simple tests (user 'tester' says the lines); use `events` to test whispers, tips, emotes, joins, leaves or several users. Set moderator=false to check how the bot behaves without moderator rights.",
+  fn("test_in_room", "Run a copy of the bot in a fake Highrise room for a few seconds (the real room and data are untouched); returns what it did and any errors. `chat` for simple lines from 'tester'; `events` for whispers, tips, emotes, joins, leaves or several users.",
     {
       chat: { type: "array", items: { type: "string" }, description: "lines 'tester' says, e.g. [\"!help\", \"hi bot\"]" },
       join: { type: "boolean", description: "with chat: 'tester' joins first" },
       events: {
-        type: "array", description: "what happens, in order (up to 12), e.g. [{type:'join',user:'amy'},{type:'tip',user:'amy',amount:50},{type:'whisper',user:'bob',message:'!balance'}]",
+        type: "array", description: "in order, up to 12, e.g. [{type:'tip',user:'amy',amount:50},{type:'whisper',user:'bob',message:'!balance'}]",
         items: { type: "object", properties: {
           type: { type: "string", enum: [...ROOM_EVENT_TYPES] }, user: str("username, default tester"), message: str("chat/whisper text"),
           amount: { type: "integer", description: "tip gold" }, emote: str("emote id"), seconds: { type: "number", description: "wait length" },
         }, required: ["type"] },
       },
       moderator: { type: "boolean", description: "is the bot a moderator in the test room (default true)" },
-      expect: { type: "array", items: { type: "string" }, description: "texts the bot's replies/actions must contain, e.g. [\"Welcome\", \"emote-wave\"]; the test fails if one is missing" },
+      expect: { type: "array", items: { type: "string" }, description: "texts the replies/actions must contain, e.g. [\"Welcome\"]" },
       seconds: { type: "integer" },
     }),
   fn("test_discord", "Test a Discord bot (discord.py) in a fake server, no token needed: shows its replies, what it did (roles, kicks…), cogs that failed to load, and errors with tracebacks. Use it after every change to a Discord bot.",
