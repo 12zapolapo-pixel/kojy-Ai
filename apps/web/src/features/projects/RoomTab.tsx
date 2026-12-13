@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from "react";
 import clsx from "clsx";
-import { EMOTE_CATALOG } from "@kojyai/shared/emotes";
+import { EMOTE_CATALOG } from "@kojyai/shared/projects/emoteCatalog";
 import { trpc } from "../../lib/trpc";
 
 const field = "flex-1 min-w-0 bg-ink/[0.03] border border-line rounded-lg px-3 py-2 text-sm text-ink focus:outline-none focus:border-co/40";
