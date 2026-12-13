@@ -109,7 +109,7 @@ function AccountSettings({ user }: { user: any }) {
               {(zones.includes(timezone) ? zones : [timezone, ...zones]).map((z) => <option key={z} value={z}>{z}</option>)}
             </select>
           </div>
-          {profile.isError && <p className={errorBox} role="alert">{(profile.error as Error).message}</p>}
+          {profile.isError && <p className={errorBox} role="alert">{(profile.error).message}</p>}
           {profile.isSuccess && <p className={noteBox} role="status">Saved.</p>}
           <button type="submit" className={primaryBtn} disabled={profile.isPending || username.trim().length < 3}>{profile.isPending ? "Saving…" : "Save"}</button>
         </form>
@@ -123,7 +123,7 @@ function AccountSettings({ user }: { user: any }) {
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); changeEmail.mutate(); }}>
           <Field label="Email" type="email" value={email} onChange={setEmail} autoComplete="email" />
           <Field label="Your password" type="password" value={password} onChange={setPassword} autoComplete="current-password" help="To confirm it's you." />
-          {changeEmail.isError && <p className={errorBox} role="alert">{(changeEmail.error as Error).message}</p>}
+          {changeEmail.isError && <p className={errorBox} role="alert">{(changeEmail.error).message}</p>}
           {changeEmail.isSuccess && <p className={noteBox} role="status">Email changed.</p>}
           <button type="submit" className={lineBtn} disabled={changeEmail.isPending || !password || email.trim() === user?.email}>{changeEmail.isPending ? "Changing…" : "Change email"}</button>
         </form>
