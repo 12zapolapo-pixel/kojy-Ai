@@ -133,6 +133,8 @@ export const TOOL_SPECS: ToolSpec[] = [
     }, ["steps"]),
   fn("test_commands", "Try every command the bot has (or the ones named), each once with sample options, in a copy of the bot in the fake room or fake Discord: which answer, which fail with an error (and the error), which don't answer. Use it after a bigger change, an upload or an import. To check what a command should say, save_test it with expect.",
     { names: { type: "array", items: { type: "string" }, description: "optional: only these commands, e.g. [\"!daily\", \"/pay\"]" } }),
+  fn("safe_refactor", "For a big restructure (split a large file into modules or cogs, move code between files, rename across files): step=start before changing anything tests every command and saves the code; step=finish afterwards tests them again and, if any command that worked no longer does, puts ALL the code back as it was.",
+    { step: { type: "string", enum: ["start", "finish"], description: "start before the change, finish after it" } }, ["step"]),
   fn("save_test", "Keep a test that passed so it can be run again after later changes (regression test). Same events/chat/moderator as test_in_room, plus expect (texts the bot must say or do) and a short name. Saving under an existing name replaces it.",
     {
       name: str("short name, e.g. 'greets new people'"),
@@ -872,6 +874,32 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
       case "test_discord":
         return await discordTest(ctx, args);
 
+      case "safe_refactor": {
+        const uuid = ctx.project.uuid;
+        const run = async () => {
+          try { return await testAllCommands(ctx); } catch (err) { if (err instanceof CommandListError) return null; throw err; }
+        };
+        if (args.step === "start") {
+          const before = await run();
+          if (!before) return { ok: false, output: "Couldn't list the bot's commands, so there's nothing to compare. Make the change carefully and test it with test_commands.", summary: "Safe refactor: no commands to compare" };
+          const snap = snapshotProject(uuid, "Before a big restructure (safe_refactor)");
+          refactorBaselines.set(uuid, { snapshotId: snap.id, verdicts: new Map(before.results.map((r) => [r.name, r.verdict])) });
+          const passed = before.results.filter((r) => r.verdict === "passed").length;
+          return { ok: true, output: `Saved the code and tested ${before.results.length} commands (${passed} work${before.startProblem ? `; the bot didn't start: ${before.startProblem}` : ""}). Make the change, then call safe_refactor step=finish.`, summary: `Safe refactor: ${passed} of ${before.results.length} commands work before the change` };
+        }
+        const base = refactorBaselines.get(uuid);
+        if (!base) return { ok: false, output: "Call safe_refactor step=start before the change first.", summary: "Safe refactor: not started" };
+        const after = await run();
+        const now = new Map((after?.results ?? []).map((r) => [r.name, r.verdict]));
+        const broke = [...base.verdicts].filter(([name, v]) => v === "passed" && now.get(name) !== "passed").map(([name]) => `${name} (${now.get(name) ?? "gone"})`);
+        refactorBaselines.delete(uuid);
+        if (broke.length || after?.startProblem) {
+          const files = restoreSnapshot(uuid, base.snapshotId);
+          return { ok: false, output: `Results differ after the change: ${after?.startProblem ? `the bot no longer starts (${after.startProblem}); ` : ""}${broke.length ? `these worked before and don't now: ${broke.join(", ")}` : ""}.\nAll the code was put back as it was before the change (${files} file${files === 1 ? "" : "s"}). Try again in smaller steps, testing as you go.`, summary: `Safe refactor: ${broke.length || 1} broke — the change was undone` };
+        }
+        const passed = [...now.values()].filter((v) => v === "passed").length;
+        return { ok: true, output: `Same results before and after: every command that worked still works (${passed} pass).`, summary: `Safe refactor: all ${passed} working commands still work` };
+      }
       case "test_commands": {
         const names = (Array.isArray(args.names) ? args.names : []).map(String).filter(Boolean).slice(0, 50);
         let report: CommandTestReport;
@@ -1273,6 +1301,9 @@ ${next}`, 8000), cardKind: "report", card: { reportId: id, report },
     return { ok: false, output: message, summary: `${name} failed: ${message.slice(0, 80)}` };
   }
 }
+
+/** safe_refactor's "before": the saved code and each command's verdict, per bot. */
+const refactorBaselines = new Map<string, { snapshotId: string; verdicts: Map<string, string> }>();
 
 export async function loadMemories(db: Database, project: { orgId: number; id: number }): Promise<string[]> {
   const rows = await db.select({ id: agentMemories.id, content: agentMemories.content, projectId: agentMemories.projectId, source: agentMemories.source, pinned: agentMemories.pinned })

@@ -24,6 +24,8 @@ import type { InstallCheck } from "../baseRequirements.js";
 import { createLogger } from "../logger.js";
 import { testAllCommands } from "./commandTests.js";
 import { diagnoseDiscord, type CodeFile, type DiscordDiagnosis } from "./discord.js";
+import { helpOnlyCommands, unreadSettings } from "./halfBuilt.js";
+import { listCommands } from "./commands.js";
 import { processTree, rssOf } from "./perfTools.js";
 import { discordSecrets, loadSecrets, projectCodeFiles, type ToolContext, type ToolResult } from "./tools.js";
 
@@ -132,8 +134,8 @@ export function commandsSection(r: CommandTestReport): ReportSection {
   return makeSection("commands", summary, lines.slice(0, MAX_LINES));
 }
 
-/** Unfinished: database tables the code never uses, functions left as NotImplementedError, TODOs. */
-export function unfinishedSection(files: CodeFile[]): ReportSection {
+/** Unfinished: database tables the code never uses, settings never read, help for commands that don't exist, NotImplementedError, TODOs. */
+export function unfinishedSection(files: CodeFile[], commands?: { names: string[]; prefix: string | null }): ReportSection {
   const all = files.map((f) => f.text).join("\n");
   const tables = new Set<string>();
   for (const f of files) for (const m of f.text.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"[]?(\w+)/gi)) tables.add(m[1]!);
@@ -144,6 +146,10 @@ export function unfinishedSection(files: CodeFile[]): ReportSection {
   });
   const lines: ReportLine[] = [];
   if (unused.length) lines.push({ mark: "warn", text: `tables never used: ${unused.slice(0, 8).join(", ")}${unused.length > 8 ? ` and ${unused.length - 8} more` : ""}`, fixBy: "kojy" });
+  const unread = unreadSettings(files);
+  if (unread.length) lines.push({ mark: "warn", text: `settings never read: ${unread.slice(0, 8).join(", ")}${unread.length > 8 ? ` and ${unread.length - 8} more` : ""}`, fixBy: "kojy" });
+  const helpOnly = commands ? helpOnlyCommands(files, commands.names, commands.prefix) : [];
+  if (helpOnly.length) lines.push({ mark: "warn", text: `the help lists commands the bot doesn't have: ${helpOnly.slice(0, 8).join(", ")}`, fixBy: "kojy" });
   for (const f of files) {
     f.text.split("\n").forEach((l, i) => {
       if (/^\s*raise NotImplementedError\b/.test(l) && lines.length < 10) lines.push({ mark: "warn", text: "left unfinished (raise NotImplementedError)", where: `${f.path}:${i + 1}`, fixBy: "kojy" });
@@ -231,7 +237,8 @@ export async function buildReport(ctx: ToolContext, trigger: ReportTrigger, runT
     ? safely("discord", async () => discordSection(token ? await diagnoseDiscord({ token, guildId, files }) : null, !!token))
     : null;
   const healthP = safely("health", () => health(ctx));
-  const unfinished = unfinishedSection(files);
+  const listed = await listCommands(ctx.project).catch(() => null);
+  const unfinished = unfinishedSection(files, listed ? { names: listed.commands.map((c) => c.name), prefix: listed.prefix } : undefined);
 
   let codeResult: ToolResult;
   try { codeResult = await code; } catch (err) { codeResult = { ok: false, output: (err as Error).message, summary: "Code check: couldn't run" }; }

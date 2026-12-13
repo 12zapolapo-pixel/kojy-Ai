@@ -46,6 +46,7 @@ import { JS_TOOL_SPECS, runJsTool, type JsContext } from "./jsTools.js";
 import { runCheckups } from "./checkup.js";
 import { codeStamp, gateNote, latestReport, platformOf, runReport } from "./report.js";
 import { secondReview, secondReviewNote, shouldReview } from "./secondReview.js";
+import { checklistText } from "./checklists.js";
 import { FIXABLE, IncidentLedger, type Incident, type IncidentCategory, type IncidentPatch } from "../incidents.js";
 import { addRequirement, hasRequirement, isLocalModule, packageFor } from "../packages.js";
 import { checkFix, saveRegressionTest, type FixCheck, type FixEvent } from "./verifyFix.js";
@@ -427,7 +428,11 @@ export class Agent {
       review: () => {
         if (!shared.snapshotId || shared.reviewed) return null;
         shared.reviewed = true;
-        return reviewText(project.uuid, shared.snapshotId);
+        const changes = reviewText(project.uuid, shared.snapshotId);
+        // Step 24: with the checklist for this kind of bot.
+        if (!changes) return changes;
+        const platform = platformOf(ctx.project.entrypoint, projectCodeFiles(project.uuid));
+        return `${changes}\n\nAlso check the change against this list for ${platform === "other" ? "a" : `a ${platform}`} bot (only what the change touches):\n${checklistText(platform)}`;
       },
       secondReview: async (answeredBy, signal) => {
         if (!shared.snapshotId || shared.secondReviewed) return null;
@@ -1615,6 +1620,7 @@ function describeCall(name: string, args: Record<string, unknown>): string {
     case "search_code": return "Searching the code…";
     case "list_commands": return "Listing the bot's commands…";
     case "test_commands": return "Trying every command…";
+    case "safe_refactor": return "Testing every command before and after…";
     case "report_card": return "Checking everything (report card)…";
     case "outline_file": return `Outlining${p}…`;
     case "find_symbol": return `Finding ${typeof args.name === "string" ? args.name.slice(0, 40) : "a name"} in the code…`;

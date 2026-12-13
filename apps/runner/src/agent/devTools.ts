@@ -39,6 +39,7 @@ import { untrusted } from "./prompt.js";
 import { projectFrames } from "./crashContext.js";
 import { packageFor } from "../packages.js";
 import { placeholderSecrets } from "./perfTools.js";
+import { crossFileProblems } from "./crossFile.js";
 
 type Args = Record<string, unknown>;
 const s = (v: unknown) => (typeof v === "string" ? v : "");
@@ -109,8 +110,13 @@ export async function syntaxNote(file: string, rel: string, partial: boolean): P
   const p = await syntaxProblem(file);
   if (p) return `\n⚠ ${rel} doesn't parse now (${p}).${partial ? " If you're still writing it in parts, finish it first; otherwise" : ""} fix this before anything else (read_file around that line).`;
   const names = await undefinedNames(file);
-  if (!names.length) return null;
-  return `\n⚠ ${rel} uses names that aren't defined or imported anywhere in it: ${names.join("; ")}.${partial ? " If the next part defines them, fine;" : ""} Add the import or definition, or fix the spelling (find_symbol helps).`;
+  if (names.length) return `\n⚠ ${rel} uses names that aren't defined or imported anywhere in it: ${names.join("; ")}.${partial ? " If the next part defines them, fine;" : ""} Add the import or definition, or fix the spelling (find_symbol helps).`;
+  // Step 24: names imported between the bot's own files must exist (a rename breaks every importer).
+  if (partial) return null;
+  const root = file.slice(0, file.length - rel.length).replace(/[\\/]$/, "");
+  const cross = crossFileProblems(root, rel);
+  if (!cross.length) return null;
+  return `\n⚠ Across files: ${cross.map((c) => `${c.file}:${c.line} ${c.text}`).join("; ")}. The bot fails at start like this: add the missing function, or fix the import (find_symbol helps).`;
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────

@@ -619,7 +619,7 @@ function AnswerActions({ m, send, retry }: { m: Msg; send: (text: string) => voi
   return (
     <div className="flex flex-wrap gap-1.5 pl-10 -mt-1" role="group" aria-label="Quick actions">
       <button type="button" className={btn} onClick={() => send("Run the bot and tell me if it starts properly.")}>▶ Run it</button>
-      <button type="button" className={btn} onClick={() => send("Test every command (test_all_commands) and tell me what fails.")}>🧪 Test it</button>
+      <button type="button" className={btn} onClick={() => send("Test every command (test_commands) and tell me what fails.")}>🧪 Test it</button>
       <button type="button" className={btn} onClick={() => send("Show me what you changed in your last request (show_changes).")}>Show the change</button>
       <button type="button" className={btn} onClick={() => window.dispatchEvent(new Event("kojy:undo"))}>↶ Undo</button>
       {m.ai && <button type="button" className={btn} onClick={retry} title={`Ask again; another AI than ${m.ai.label} answers`}>↻ Try again with another AI</button>}
