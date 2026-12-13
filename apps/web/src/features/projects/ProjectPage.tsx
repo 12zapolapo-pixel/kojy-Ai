@@ -17,6 +17,7 @@ import { ChecksTab } from "./ChecksTab";
 import { AboutTab } from "./AboutTab";
 import { RoomTab, isLauncherBot } from "./RoomTab";
 import { DiscordTab, useIsDiscord } from "./DiscordTab";
+import { WebAddressSection } from "./WebAddressSection";
 import { CopiesSection } from "./CopiesSection";
 import { BotStats } from "../analytics/AnalyticsPage";
 import { TestRoomTab } from "./TestRoomTab";
@@ -659,6 +660,8 @@ export function SettingsTab({ project }: { project: Project }) {
           {update.isSuccess && <p className="text-xs text-co-ink">Saved. Restart the bot to use a new entrypoint or Python version.</p>}
           <button className={primaryBtn} disabled={update.isPending || !name.trim()}>{update.isPending ? "Saving…" : "Save"}</button>
         </form>
+
+        {isStartCommandText(project.entrypoint) && <WebAddressSection project={project} />}
 
         <HostSection project={project} />
 

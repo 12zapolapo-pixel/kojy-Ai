@@ -20,6 +20,10 @@
 	handle /stripe/* {
 		reverse_proxy api:3001
 	}
+	# Bots' web addresses (step 34): /b/<bot id>/… goes to the bot, through the API.
+	handle /b/* {
+		reverse_proxy api:3001
+	}
 
 	# The website: a single-page app, so unknown paths fall back to index.html.
 	handle {

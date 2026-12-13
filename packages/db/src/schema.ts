@@ -877,6 +877,9 @@ export const botProjects = pgTable("bot_projects", {
   copyOf:        integer("copy_of"),
   // Step 34: the Python the bot runs on ("3.11", "3.12", "3.13"); null = the server's default.
   pythonVersion: varchar("python_version", { length: 5 }),
+  // Step 34: a web address for the bot (/b/<uuid>/ → its PORT), with an optional password (scrypt hash).
+  webEnabled:    boolean("web_enabled").notNull().default(false),
+  webPassword:   varchar("web_password", { length: 200 }),
   createdAt:     createdAt(),
   updatedAt:     updatedAt(),
 }, (t) => ({

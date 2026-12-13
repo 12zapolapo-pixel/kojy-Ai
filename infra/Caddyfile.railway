@@ -21,6 +21,10 @@
 	handle /stripe/* {
 		reverse_proxy 127.0.0.1:3001
 	}
+	# Bots' web addresses (step 34): /b/<bot id>/… goes to the bot, through the API.
+	handle /b/* {
+		reverse_proxy 127.0.0.1:3001
+	}
 	handle {
 		root * /srv
 		@assets path /assets/*

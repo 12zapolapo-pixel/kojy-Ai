@@ -63,6 +63,7 @@ services:
       <<: *node-env
       PROJECTS_DIR: /app/projects
       BACKUP_DIR: /app/backups # lists and restores each bot's nightly copies
+      RUNNER_BOT_HOST: runner # bots' web addresses (step 34) are forwarded to the runner
     volumes:
       - appdata:/app/data
       - projects:/app/projects

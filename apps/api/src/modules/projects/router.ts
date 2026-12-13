@@ -34,7 +34,7 @@ import { listDatabases, describeDatabase, readTable } from "./data.js";
 import { listThread, addToThread, addOwnerMessage, attachmentsInput, agentProgress, noteOwnerEdit } from "./chat.js";
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
-import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, type BotCommands, type BotReport } from "@kojyai/shared/projects";
+import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, hashWebPassword, type BotCommands, type BotReport } from "@kojyai/shared/projects";
 import { askRunner, inspectBot, reportAfterUpload, testRoom } from "./runner.js";
 import { HostApiError, botHostProvider } from "@kojyai/shared/bothost";
 
@@ -120,7 +120,7 @@ const publicProject = (p: typeof botProjects.$inferSelect) => ({
   id: p.uuid, name: p.name, entrypoint: p.entrypoint, desiredState: p.desiredState, status: p.status,
   // Whether it's really in its room (not just running), from the runner's latest room check.
   room: roomState(p), roomName: p.roomName, presenceNote: p.presenceNote, presenceAt: p.presenceAt,
-  statusMessage: p.statusMessage, lastExitCode: p.lastExitCode, restartCount: p.restartCount, pythonVersion: p.pythonVersion,
+  statusMessage: p.statusMessage, lastExitCode: p.lastExitCode, restartCount: p.restartCount, pythonVersion: p.pythonVersion, web: { on: p.webEnabled, locked: !!p.webPassword, path: botWebPath(p.uuid), port: botWebPort(p.id) },
   lastStartedAt: p.lastStartedAt, agentState: p.agentState, autoFix: p.autoFix, dailyCheckup: p.dailyCheckup, lastCheckupAt: p.lastCheckupAt, createdAt: p.createdAt, updatedAt: p.updatedAt,
   // Where it runs: no hostId = KojyAI's server; a hostId without a server = waiting for a free one.
   hostId: p.hostId, hostServer: p.hostServer,
@@ -267,6 +267,18 @@ export const projectsRouter = router({
       }
       const [row] = await ctx.db.update(botProjects)
         .set({ ...(input.name !== undefined && { name: input.name }), ...(input.entrypoint !== undefined && { entrypoint: input.entrypoint }), ...(input.pythonVersion !== undefined && { pythonVersion: input.pythonVersion }) })
+        .where(eq(botProjects.id, project.id)).returning();
+      return publicProject(row!);
+    }),
+
+  /** Step 34: turn the bot's web address on or off, and set or clear its password. */
+  setWeb: permittedProc("bots:update")
+    .input(projectId.extend({ on: z.boolean(), password: z.string().min(6).max(100).nullable().optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const project = await loadProject(ctx, input.id);
+      if (input.on && !isStartCmd(project.entrypoint)) throw new TRPCError({ code: "BAD_REQUEST", message: "Web addresses are for bots started with a command (run: …) that serve a web page." });
+      const [row] = await ctx.db.update(botProjects)
+        .set({ webEnabled: input.on, ...(input.password !== undefined && { webPassword: input.password === null ? null : hashWebPassword(input.password) }) })
         .where(eq(botProjects.id, project.id)).returning();
       return publicProject(row!);
     }),

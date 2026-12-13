@@ -46,6 +46,7 @@ import { connectRedis, getRedis } from "./utils/redis.js";
 import { FOLDER_KEY, PROJECTS_DIR, folderId, type FolderAnnouncement } from "@kojyai/shared/projects";
 import { handleStripeWebhook } from "./modules/billing/webhook.js";
 import { radioRoutes } from "./modules/radio/routes.js";
+import { botWebRoutes } from "./modules/projects/web.js";
 
 
 const log = createLogger("boot");
@@ -278,6 +279,7 @@ app.get("/client-config", (c) => c.json({ sentryDsn: (process.env.SENTRY_DSN_WEB
 // KojyAI Radio: a bot's own radio station for its Highrise room (public
 // playlist and stream; requests need the bot's radio key).
 app.route("/radio", radioRoutes);
+app.route("/b", botWebRoutes); // step 34: bots' web addresses
 
 // Health check — used by load balancer and k8s readiness probe
 app.get("/health", async (c) => {

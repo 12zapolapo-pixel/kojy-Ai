@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { zipSync, strToU8 } from "fflate";
-import { ApiClient, runScript, stackUp, testAccount } from "../helpers/liveStack.js";
+import { ApiClient, apiUrl, runScript, stackUp, testAccount } from "../helpers/liveStack.js";
 
 const up = await stackUp();
 const test = up ? it : it.skip;
@@ -299,4 +299,46 @@ describe("choosing the Python version (step 34)", () => {
     const hr = await api.call("projects.update", { id, entrypoint: "bot:MyBot", pythonVersion: "3.12" });
     expect(hr.error?.message).toContain("Highrise bots run on Python 3.11");
   }, 300_000);
+});
+
+describe("a web address per bot (step 34)", () => {
+  let id = "";
+  afterAll(async () => { if (up && id) { await api.call("projects.stop", { id }); await api.call("projects.delete", { id }); } });
+
+  test("the bot's page is served at /b/<id>/, with an optional password, and redirects stay under it", async () => {
+    const r = await api.call<{ id: string }>("projects.create", { name: "E2E web bot" });
+    id = r.data.id;
+    await api.call("projects.writeFile", { id, path: "main.py", content: `import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/old":
+            self.send_response(302); self.send_header("Location", "/new"); self.end_headers(); return
+        body = ("hello from the bot at " + self.path + " prefix " + self.headers.get("x-forwarded-prefix", "")).encode()
+        self.send_response(200); self.send_header("Content-Type", "text/plain"); self.end_headers(); self.wfile.write(body)
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers.get("content-length", 0)))
+        self.send_response(200); self.end_headers(); self.wfile.write(b"got " + data)
+print("listening on", os.environ["PORT"], flush=True)
+HTTPServer(("0.0.0.0", int(os.environ["PORT"])), H).serve_forever()
+` });
+    await api.call("projects.update", { id, entrypoint: "run: python main.py" });
+    const url = `${apiUrl()}/b/${id}/`;
+    expect((await fetch(url)).status).toBe(404); // off by default
+
+    const on = await api.call<{ web: { on: boolean; path: string } }>("projects.setWeb", { id, on: true });
+    expect(on.data.web).toMatchObject({ on: true, path: `/b/${id}/` });
+    await api.call("projects.start", { id });
+    const page = await waitFor("the page", () => fetch(`${url}hello?x=1`).then(async (res) => ({ status: res.status, body: await res.text() })), (x) => x.status === 200, 60_000, 1000);
+    expect(page.body).toBe(`hello from the bot at /hello?x=1 prefix /b/${id}`);
+    expect(await (await fetch(`${url}hook`, { method: "POST", body: "ping" })).text()).toBe("got ping");
+    const moved = await fetch(`${url}old`, { redirect: "manual" });
+    expect(moved.headers.get("location")).toBe(`/b/${id}/new`);
+
+    await api.call("projects.setWeb", { id, on: true, password: "secret123" });
+    expect((await fetch(url)).status).toBe(401);
+    const auth = { authorization: `Basic ${Buffer.from("x:secret123").toString("base64")}` };
+    expect((await fetch(url, { headers: auth })).status).toBe(200);
+    expect((await fetch(url, { headers: { authorization: `Basic ${Buffer.from("x:wrong").toString("base64")}` } })).status).toBe(401);
+  }, 180_000);
 });

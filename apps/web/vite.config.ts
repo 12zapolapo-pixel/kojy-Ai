@@ -44,6 +44,7 @@ export default defineConfig(({ mode }) => ({
         changeOrigin: true,
         rewrite:     (p) => p.replace(/^\/api/, ""),
       },
+      "/b/": { target: process.env.KOJY_API_URL ?? "http://localhost:3001", changeOrigin: true },
       "/ws": {
         target:  (process.env.KOJY_API_URL ?? "http://localhost:3001").replace(/^http/, "ws"),
         ws:      true,
