@@ -152,3 +152,40 @@ describe("the new Highrise starters (step 29)", () => {
     });
   }, 480_000);
 });
+
+describe("one bot in many rooms (step 30)", () => {
+  const ids: string[] = [];
+  afterAll(async () => { if (up) for (const id of ids.reverse()) await api.call("projects.delete", { id }); });
+
+  test("a copy gets the code and other secrets, its own room, and later code from the original", async () => {
+    const r = await api.call<{ id: string }>("projects.create", { name: "E2E rooms A", templateId: "greeter" });
+    expect(r.error).toBeUndefined();
+    ids.push(r.data.id);
+    const a = r.data.id;
+    for (const [key, value] of [["HIGHRISE_ROOM_ID", "room-a-123"], ["HIGHRISE_BOT_TOKEN", "token-a-1234567890"], ["GREETING", "hey"]]) {
+      expect((await api.call("projects.setSecret", { id: a, key, value })).error).toBeUndefined();
+    }
+    expect((await api.call("projects.writeFile", { id: a, path: "data/visits.json", content: "{\"a\": 1}" })).error).toBeUndefined();
+
+    const c = await api.call<{ id: string }>("projects.copyToRoom", { id: a, name: "E2E rooms B", roomId: "room-b-456", botToken: "token-b-1234567890" });
+    expect(c.error).toBeUndefined();
+    ids.push(c.data.id);
+    const b = c.data.id;
+    const bot = await api.query<{ entrypoint: string; secrets: { key: string }[] }>("projects.get", { id: b });
+    expect(bot.data.entrypoint).toBe("bot:GreeterBot");
+    expect(bot.data.secrets.map((s) => s.key).sort()).toEqual(["GREETING", "HIGHRISE_BOT_TOKEN", "HIGHRISE_ROOM_ID"]);
+    const files = (await api.query<{ path: string }[]>("projects.listFiles", { id: b })).data.map((f) => f.path);
+    expect(files).toContain("bot.py");
+    expect(files).not.toContain("data/visits.json");
+
+    const group = await api.query<{ name: string; original: boolean; me: boolean }[]>("projects.copies", { id: b });
+    expect(group.data.map((g) => [g.name, g.original, g.me])).toEqual([["E2E rooms A", true, false], ["E2E rooms B", false, true]]);
+
+    // A change in the copy goes back to the original; the original's data stays.
+    expect((await api.call("projects.writeFile", { id: b, path: "extra.py", content: "X = 1\n" })).error).toBeUndefined();
+    const sent = await api.call<{ sent: number }>("projects.sendToCopies", { id: b });
+    expect(sent.data?.sent).toBe(1);
+    expect((await api.query<{ content: string }>("projects.readFile", { id: a, path: "extra.py" })).data.content).toBe("X = 1\n");
+    expect((await api.query<{ content: string }>("projects.readFile", { id: a, path: "data/visits.json" })).data.content).toBe("{\"a\": 1}");
+  });
+});

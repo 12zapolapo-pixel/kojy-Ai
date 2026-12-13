@@ -26,7 +26,7 @@ import { encryptApiKey, signBotControlMessage } from "@kojyai/shared/crypto";
 import {
   ProjectFileError, MAX_UPLOAD_BYTES, ensureProjectDir, removeProjectDir, listFiles, readProjectFile,
   writeProjectFile, deleteProjectPath, extractZip, detectEntrypoint, readLogs, cleanRelPath, removeSnapshots, listSnapshots, restoreSnapshot, BOT_TEMPLATES,
-  snapshotUnlessRecent, compareSnapshot, isPersistentData, applyImportFixes, codeFileMap, GIT_WATCH_KEY, findTokens, moveTokenOut,
+  snapshotUnlessRecent, compareSnapshot, isPersistentData, applyImportFixes, codeFileMap, GIT_WATCH_KEY, copyCode, ROOM_SECRETS, findTokens, moveTokenOut,
   botArchive, listBotBackups, readBotBackup, restoreBotBackup, removeBotBackups,
 } from "@kojyai/shared/projects";
 import { stopRadio } from "../radio/routes.js";
@@ -257,6 +257,12 @@ export const projectsRouter = router({
     await ctx.db.delete(schema.agentWorkLog).where(eq(schema.agentWorkLog.thread, `project:${project.id}`));
     await ctx.db.delete(schema.roomTests).where(eq(schema.roomTests.projectId, project.id));
     await ctx.db.delete(botProjects).where(eq(botProjects.id, project.id));
+    // Step 30: the first copy of a deleted original becomes the one the others copy from.
+    const orphans = await ctx.db.select({ id: botProjects.id }).from(botProjects).where(eq(botProjects.copyOf, project.id)).orderBy(asc(botProjects.id));
+    if (orphans.length) {
+      await ctx.db.update(botProjects).set({ copyOf: orphans[0]!.id }).where(eq(botProjects.copyOf, project.id));
+      await ctx.db.update(botProjects).set({ copyOf: null }).where(eq(botProjects.id, orphans[0]!.id));
+    }
     removeProjectDir(project.uuid);
     removeSnapshots(project.uuid);
     removeBotBackups(project.uuid);
@@ -615,6 +621,58 @@ export const projectsRouter = router({
       } else await redis.hdel("ai_jobs", input.job);
       return { ok: true };
     }),
+  /** Step 30: this bot and its copies in other rooms (the original first). */
+  copies: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const root = project.copyOf ?? project.id;
+    const rows = await ctx.db.select({ id: botProjects.uuid, pk: botProjects.id, name: botProjects.name, status: botProjects.status, roomName: botProjects.roomName, copyOf: botProjects.copyOf })
+      .from(botProjects).where(and(eq(botProjects.orgId, project.orgId), or(eq(botProjects.id, root), eq(botProjects.copyOf, root)))).orderBy(asc(botProjects.id));
+    return rows.length > 1 ? rows.map(({ pk, copyOf, ...r }) => ({ ...r, original: copyOf === null && pk === root, me: r.id === project.uuid })) : [];
+  }),
+
+  /** Step 30: the same code as a second bot in another room, with its own room secrets (the rest are copied). */
+  copyToRoom: permittedProc("bots:create")
+    .input(projectId.extend({
+      name: z.string().trim().min(1).max(150),
+      roomId: z.string().trim().min(5).max(100),
+      botToken: z.string().trim().min(10).max(500),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const project = await loadProject(ctx, input.id);
+      const existing = await ctx.db.select({ id: botProjects.id }).from(botProjects).where(eq(botProjects.orgId, project.orgId));
+      if (existing.length >= MAX_PROJECTS_PER_ORG) throw new TRPCError({ code: "FORBIDDEN", message: `You can have up to ${MAX_PROJECTS_PER_ORG} projects.` });
+      const uuid = randomUUID();
+      const [row] = await ctx.db.insert(botProjects).values({ uuid, orgId: project.orgId, ownerId: ctx.user.id, name: input.name, entrypoint: project.entrypoint, copyOf: project.copyOf ?? project.id }).returning();
+      files(() => copyCode(project.uuid, uuid));
+      const secrets = await ctx.db.select().from(projectSecrets).where(eq(projectSecrets.projectId, project.id));
+      for (const sec of secrets.filter((x) => !ROOM_SECRETS.has(x.key))) {
+        await ctx.db.insert(projectSecrets).values({ projectId: row!.id, key: sec.key, valueVault: sec.valueVault });
+      }
+      await saveSecret(ctx.db, row!.id, "HIGHRISE_ROOM_ID", input.roomId);
+      await saveSecret(ctx.db, row!.id, "HIGHRISE_BOT_TOKEN", input.botToken);
+      await addToThread(ctx.db, `project:${row!.id}`, row!.id, "assistant", "text", `This is a copy of ${project.name} for another room. It has the same code and secrets, its own room and bot token, and its own data. Changes made here can go to every copy from the Settings tab (Copies).`);
+      await emitAuditLog(ctx.db, { orgId: project.orgId, actorId: ctx.user.id, actorType: "user", action: "project.copy", resourceType: "project", resourceId: uuid, afterState: { from: project.uuid } });
+      return { id: uuid };
+    }),
+
+  /** Step 30: sends this bot's code to its other copies (their data and secrets stay); running ones restart. */
+  sendToCopies: permittedProc("bots:update").input(projectId).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const root = project.copyOf ?? project.id;
+    const others = (await ctx.db.select().from(botProjects).where(and(eq(botProjects.orgId, project.orgId), or(eq(botProjects.id, root), eq(botProjects.copyOf, root)))))
+      .filter((b) => b.id !== project.id);
+    if (!others.length) throw new TRPCError({ code: "BAD_REQUEST", message: "This bot has no copies." });
+    for (const other of others) {
+      files(() => snapshotUnlessRecent(other.uuid, `Before getting ${project.name}'s code`, 0));
+      files(() => copyCode(project.uuid, other.uuid));
+      await ctx.db.update(botProjects).set({ entrypoint: project.entrypoint, updatedAt: new Date() }).where(eq(botProjects.id, other.id));
+      await noteOwnerEdit(ctx.db, other.id, `The owner sent ${project.name}'s code to this copy. Files you read before may have changed: read them again.`);
+      if (other.desiredState === "running") await control(other.uuid, "restart").catch(() => undefined);
+      reportAfterUpload(other.uuid);
+    }
+    return { sent: others.length };
+  }),
+
   /** Step 28: the live room panel — the chat since the bot started, and (look) who's in the room and the saved spots. */
   room: permittedProc("bots:read").input(projectId.extend({ look: z.boolean().optional() })).query(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);

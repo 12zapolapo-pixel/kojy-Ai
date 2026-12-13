@@ -873,6 +873,8 @@ export const botProjects = pgTable("bot_projects", {
   // Highrise was seen listing this bot among its room's users, so from now on
   // the bot missing from that list means it isn't in the room.
   roomListsBot:  boolean("room_lists_bot").default(false).notNull(),
+  // Step 30: a copy of another bot running in another room (that bot's id). Code changes can go to every copy at once.
+  copyOf:        integer("copy_of"),
   createdAt:     createdAt(),
   updatedAt:     updatedAt(),
 }, (t) => ({

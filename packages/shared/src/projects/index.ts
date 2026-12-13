@@ -12,3 +12,4 @@ export * from "./report.js";
 /** Set by the Status page's "Check again": the runner checks the package site (PyPI) at its next heartbeat. */
 export const PACKAGE_SITE_RECHECK_KEY = "runner:recheck-package-site";
 export * from "./importFixes.js";
+export * from "./copies.js";
