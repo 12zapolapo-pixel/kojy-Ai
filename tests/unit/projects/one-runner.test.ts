@@ -107,6 +107,26 @@ function lockScenarios(name: string, make: () => { redis: LockRedis; advance: (m
       await b.release();
     });
 
+    it("a runner too busy to renew takes its expired lock back, unless another runner has it", async () => {
+      const { redis, advance, ttl } = make();
+      const a = new RunnerLock(redis, who("a"), { ttlMs: ttl, renewMs: 50, pollMs: 50 });
+      const b = new RunnerLock(redis, who("b"), { ttlMs: ttl, renewMs: 50, pollMs: 50 });
+      await a.tryAcquire();
+      expect((await a.keep()).state).toBe("kept");
+      await advance(ttl + 50); // a was stuck: nobody renewed, nobody else took it
+      expect((await a.keep()).state).toBe("retaken");
+      expect((await a.holder())?.id).toBe("a");
+      expect(await b.tryAcquire()).toBe(false);
+      await advance(ttl + 50); // stuck again, and this time b takes over first
+      expect(await b.tryAcquire()).toBe(true);
+      const r = await a.keep();
+      expect(r.state).toBe("lost");
+      expect(r.state === "lost" && r.holder?.id).toBe("b");
+      await a.release();
+      expect((await b.holder())?.id).toBe("b");
+      await b.release();
+    });
+
     it("renewing keeps the lock past its expiry", async () => {
       const { redis, advance, ttl } = make();
       const a = new RunnerLock(redis, who("a"), { ttlMs: ttl, renewMs: 50, pollMs: 50 });
