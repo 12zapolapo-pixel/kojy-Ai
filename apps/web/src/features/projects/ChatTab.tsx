@@ -7,8 +7,10 @@
  */
 
 import { Fragment, useEffect, useRef, useState } from "react";
+import { ReportCard } from "./ChecksTab";
 import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
+import { useShortcut } from "../../lib/shortcuts";
 import { trpc, trpcClient, type RouterOutputs } from "../../lib/trpc";
 import { AiUsageCircle } from "./AiUsage";
 import { useWsStore } from "../../state/wsStore";
@@ -23,6 +25,34 @@ const SUGGESTIONS = [
   "Give me 5 feature ideas for my bot.",
   "Build a new bot that greets people when they join and has a !dance command.",
 ];
+
+/** Step 21: a screenshot or text file waiting to go with the next message. */
+type Attachment = { kind: "image"; name: string; mime: "image/jpeg" | "image/png"; data: string } | { kind: "text"; name: string; data: string };
+const TEXT_FILE = /\.(py|txt|log|json|md|toml|ya?ml|js|ts|cfg|ini|csv|env\.example)$/i;
+const MAX_TEXT = 60_000;
+
+/** Shrinks a screenshot to at most 1600px wide or tall (JPEG, or PNG for small ones), so it stays well under the 1 MB limit. */
+async function shrinkImage(file: File | Blob): Promise<{ mime: "image/jpeg" | "image/png"; data: string }> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  for (const [mime, q] of [["image/png", undefined], ["image/jpeg", 0.85], ["image/jpeg", 0.6]] as const) {
+    const url = canvas.toDataURL(mime, q);
+    const data = url.slice(url.indexOf(",") + 1);
+    if (data.length < 1_400_000) return { mime, data };
+  }
+  throw new Error("That image is too big, even made smaller.");
+}
+
+async function toAttachment(file: File): Promise<Attachment> {
+  if (file.type.startsWith("image/")) return { kind: "image", name: file.name || "screenshot.png", ...(await shrinkImage(file)) };
+  if (!TEXT_FILE.test(file.name) && !file.type.startsWith("text/")) throw new Error(`${file.name}: send a screenshot, a text file (.py, .log, .txt, .json…) or your bot's code as a .zip.`);
+  const text = await file.text();
+  return { kind: "text", name: file.name, data: text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}\n… (the rest of the file is left out: it's over ${MAX_TEXT.toLocaleString()} characters)` : text };
+}
 
 async function fileToBase64(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -60,7 +90,13 @@ export function ChatTab({ project, jsBot, onPanel }: {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [files, setFiles] = useState<Attachment[]>([]);
   const lastId = useRef(0);
+  /**
+   * Bumped by "New chat": an answer to a request sent before it is dropped,
+   * so a poll that was already on its way can't put the old messages back.
+   */
+  const generation = useRef(0);
   /** Older messages: the oldest one shown, and whether there are more before it. */
   const [older, setOlder] = useState<{ firstId: number | null; hasMore: boolean; loading: boolean }>({ firstId: null, hasMore: false, loading: false });
   /** Set while older messages are put on top, so the view doesn't jump to the bottom. */
@@ -92,6 +128,7 @@ export function ChatTab({ project, jsBot, onPanel }: {
       inFlight = true;
       clearTimeout(timer);
       let next = 5000;
+      const gen = generation.current;
       try {
         const afterId = lastId.current || undefined;
         const res: { agentState: string; progress: string | null; lastId: number; messages: Msg[]; hasMore: boolean; firstId: number | null; orgId: number } = pid
@@ -99,16 +136,19 @@ export function ChatTab({ project, jsBot, onPanel }: {
           : jid ? await trpcClient.studio.jsChatList.query({ id: jid, afterId })
           : await trpcClient.studio.chatList.query({ afterId });
         if (stopped) return;
-        if (!afterId) {
+        // Asked before "New chat": drop it and ask again (below).
+        const stale = gen !== generation.current;
+        if (stale) again = true;
+        if (!stale && !afterId) {
           setOlder({ firstId: res.firstId, hasMore: res.hasMore, loading: false });
           const ws = useWsStore.getState();
           if (res.orgId && !ws.subscribedOrgs.has(String(res.orgId))) ws.subscribeOrg(String(res.orgId));
         }
-        const fresh = res.messages.filter((m) => m.id > lastId.current);
+        const fresh = stale ? [] : res.messages.filter((m) => m.id > lastId.current);
         if (fresh.length) setMessages((prev) => [...prev, ...fresh]);
         // A new "show the console" card from Kojy switches the panel (old ones don't).
         if (afterId) for (const m of fresh) if (m.kind === "ui" && m.card?.panel) onPanelRef.current?.(m.card.panel);
-        lastId.current = Math.max(lastId.current, res.lastId);
+        if (!stale) lastId.current = Math.max(lastId.current, res.lastId);
         setState((prev) => {
           if (prev.agentState === "working" && res.agentState !== "working") { void utils.projects.invalidate(); void utils.studio.invalidate(); }
           return { agentState: res.agentState, progress: res.progress };
@@ -125,6 +165,20 @@ export function ChatTab({ project, jsBot, onPanel }: {
     void poll();
     return () => { stopped = true; clearTimeout(timer); pollNow.current = () => undefined; };
   }, [pid, jid, utils]);
+
+  // Kojy's answer as it's written: shown until the stored message arrives (any new message clears it).
+  const chatStream = useWsStore((st) => st.chatStream);
+  const [liveText, setLiveText] = useState("");
+  const liveAfter = useRef(0);
+  useEffect(() => {
+    if (!chatStream) return;
+    const mine = pid ? chatStream.thread === pid : jid ? chatStream.thread === `jsbot-${jid}` : chatStream.thread.startsWith("studio-");
+    if (mine) { setLiveText(chatStream.text); liveAfter.current = lastId.current; }
+  }, [chatStream, pid, jid]);
+  useEffect(() => {
+    if (liveText && messages.length && (messages.at(-1)?.id ?? 0) > liveAfter.current) setLiveText("");
+  }, [messages, liveText]);
+  useEffect(() => { if (state.agentState !== "working") setLiveText(""); }, [state.agentState]);
 
   const chatUpdate = useWsStore((st) => st.lastChatUpdate);
   useEffect(() => {
@@ -144,11 +198,13 @@ export function ChatTab({ project, jsBot, onPanel }: {
   const loadOlder = async () => {
     if (!older.firstId || older.loading) return;
     setOlder((o) => ({ ...o, loading: true }));
+    const gen = generation.current;
     try {
       const beforeId = older.firstId;
       const res = pid ? await trpcClient.projects.chatList.query({ id: pid, beforeId })
         : jid ? await trpcClient.studio.jsChatList.query({ id: jid, beforeId })
         : await trpcClient.studio.chatList.query({ beforeId });
+      if (gen !== generation.current) return;
       keepScroll.current = box.current ? box.current.scrollHeight - box.current.scrollTop : null;
       setMessages((prev) => [...res.messages.filter((m) => !prev.some((p) => p.id === m.id)), ...prev]);
       setOlder({ firstId: res.firstId, hasMore: res.hasMore, loading: false });
@@ -158,21 +214,39 @@ export function ChatTab({ project, jsBot, onPanel }: {
     }
   };
 
-  const send = async (msg: string) => {
-    if (!msg.trim()) return;
+  const send = async (msg: string, attach: Attachment[] = files) => {
+    const withFiles = jid ? [] : attach;
+    if (!msg.trim() && !withFiles.length) return;
     setError(null);
     try {
-      if (pid) await trpcClient.projects.chatSend.mutate({ id: pid, text: msg.trim() });
+      const attachments = withFiles.length ? withFiles : undefined;
+      if (pid) await trpcClient.projects.chatSend.mutate({ id: pid, text: msg.trim(), ...(attachments ? { attachments } : {}) });
       else if (jid) await trpcClient.studio.jsChatSend.mutate({ id: jid, text: msg.trim() });
-      else await trpcClient.studio.chatSend.mutate({ text: msg.trim() });
+      else await trpcClient.studio.chatSend.mutate({ text: msg.trim(), ...(attachments ? { attachments } : {}) });
       setText("");
+      if (withFiles.length) setFiles([]);
       setState((s) => ({ ...s, agentState: "working", progress: "Thinking…" }));
       pollNow.current();
     } catch (e) { setError((e as Error).message); }
   };
 
+  /** Screenshots and text files wait under the box; a zip is the bot's code and is uploaded at once. */
+  const attach = async (list: File[]) => {
+    setError(null);
+    for (const f of list) {
+      if (/\.zip$/i.test(f.name) || f.type === "application/zip") { await upload(f); continue; }
+      try {
+        const a = await toAttachment(f);
+        setFiles((prev) => {
+          if (prev.length >= 4 || (a.kind === "image" && prev.filter((x) => x.kind === "image").length >= 3)) { setError("At most 3 images and 4 files per message."); return prev; }
+          return [...prev, a];
+        });
+      } catch (e) { setError((e as Error).message); }
+    }
+  };
+
   const upload = async (file: File) => {
-    if (!pid) return;
+    if (!pid) { setError("Open a bot to upload its code as a .zip."); return; }
     setError(null);
     if (file.size > 30 * 1024 * 1024) { setError("That zip is over 30 MB."); return; }
     setUploading(true);
@@ -180,7 +254,7 @@ export function ChatTab({ project, jsBot, onPanel }: {
       const r = await trpcClient.projects.uploadZip.mutate({ id: pid, zipBase64: await fileToBase64(file) });
       void utils.projects.invalidate();
       void utils.studio.bots.invalidate();
-      await send(`I uploaded my bot's code (${file.name}: ${r.written} files${r.keptData.length ? `, kept ${r.keptData.length} existing data files` : ""}${r.entrypoint ? `, entrypoint ${r.entrypoint}` : ""}). Look at it, tell me briefly what it does, find which secrets it needs, and get it running.`);
+      await send(`I uploaded my bot's code (${file.name}: ${r.written} files${r.keptData.length ? `, kept ${r.keptData.length} existing data files` : ""}${r.entrypoint ? `, entrypoint ${r.entrypoint}` : ""}). Look at it, tell me briefly what it does, find which secrets it needs, and get it running.${r.tokens.length ? ` KojyAI found ${r.tokens.length} token${r.tokens.length === 1 ? "" : "s"} written in the code (${r.tokens.slice(0, 3).map((t) => `${t.file}:${t.line}`).join(", ")}): tell me to move ${r.tokens.length === 1 ? "it" : "them"} to Secrets (the Secrets tab has a Move to Secrets button).` : ""}`);
     } catch (e) { setError((e as Error).message); }
     finally { setUploading(false); }
   };
@@ -188,7 +262,40 @@ export function ChatTab({ project, jsBot, onPanel }: {
   const stop = () => void (pid ? trpcClient.projects.chatStop.mutate({ id: pid })
     : jid ? trpcClient.studio.jsChatStop.mutate({ id: jid }) : trpcClient.studio.chatStop.mutate());
   const working = state.agentState === "working";
-  const cleared = () => { lastId.current = 0; setMessages([]); setOlder({ firstId: null, hasMore: false, loading: false }); };
+  /** After "New chat": a fresh, empty chat right away, then the lists around it refreshed. */
+  const cleared = () => {
+    generation.current++;
+    lastId.current = 0;
+    setMessages([]);
+    setOlder({ firstId: null, hasMore: false, loading: false });
+    setError(null);
+    void utils.projects.invalidate();
+    void utils.studio.invalidate();
+    pollNow.current();
+  };
+  // Step 22: the checklist shown is the newest (it ticks itself as Kojy works); actions go under the last messages.
+  const latestTodo = [...messages].reverse().find((m) => m.kind === "todo")?.id;
+  const lastOwner = [...messages].reverse().find((m) => m.role === "user" && m.kind === "text")?.id;
+  const lastAnswer = (() => { const last = [...messages].reverse().find((m) => m.role === "assistant" && m.kind === "text"); return last && last.id > (lastOwner ?? 0) ? last.id : undefined; })();
+  const retry = async () => {
+    if (!pid) return;
+    setError(null);
+    try {
+      await trpcClient.projects.chatRetry.mutate({ id: pid });
+      setState((s) => ({ ...s, agentState: "working", progress: "Trying again with another AI…" }));
+      pollNow.current();
+    } catch (e) { setError((e as Error).message); }
+  };
+  /** Step 26: ideas built on what the bot already has (half-built bits from the last check first). */
+  const ideas = async (id: string) => {
+    const r = await utils.projects.report.fetch({ id }).catch(() => null);
+    const started = r?.report?.sections.find((x) => x.id === "unfinished")?.lines.filter((l) => l.mark !== "ok").map((l) => `- ${l.text}`) ?? [];
+    void send([
+      "Give me 5 ideas for new features for this bot, built on what it already has (its commands, data and settings), not generic ones.",
+      ...(started.length ? ["Its last check found these started but not finished; turn them into ideas first:", ...started.slice(0, 6)] : []),
+      "Keep each to one line saying what it would use, then ask which one to build.",
+    ].join("\n"));
+  };
   /** Puts text in the message box (e.g. "Change the plan: ") and focuses it. */
   const draft = (t: string) => { setText(t); setTimeout(() => { const el = textArea.current; if (el) { el.focus(); el.setSelectionRange(t.length, t.length); } }, 0); };
   const openBot = (kind: string, id: string) => navigate(`/studio/${kind === "javascript" ? "j" : "p"}/${id}`);
@@ -196,9 +303,9 @@ export function ChatTab({ project, jsBot, onPanel }: {
   return (
     <div className="h-full flex flex-col min-h-0"
       onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) void upload(f); }}>
+      onDrop={(e) => { e.preventDefault(); if (!jsBot) void attach([...e.dataTransfer.files]); }}>
       {project ? <ChatToolbar project={project} working={working} onCleared={cleared}
-        onIdeas={() => void send("Give me 5 ideas for new features that would make this bot more fun for my room. Keep each to one line, then ask which one to build.")} /> : <StudioToolbar working={working} onCleared={cleared} jsBot={jsBot} />}
+        onIdeas={() => void ideas(project.id)} /> : <StudioToolbar working={working} onCleared={cleared} jsBot={jsBot} />}
 
       {project && <BuildProgress messages={messages} working={working} />}
       <div ref={box} className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3">
@@ -228,8 +335,17 @@ export function ChatTab({ project, jsBot, onPanel }: {
             </div>
           </div>
         )}
-        {messages.map((m) => <Fragment key={m.id}><MessageView m={m} projectId={pid} onPanel={onPanel} onOpenBot={openBot} onDraft={draft} onResolved={(id, saved, extra) =>
-          setMessages((prev) => prev.map((x) => (x.id === id && x.card ? { ...x, card: { ...x.card, ...extra, resolved: true, saved } } : x)))} /></Fragment>)}
+        {messages.map((m) => (m.kind === "todo" && m.id !== latestTodo ? null : <Fragment key={m.id}><MessageView m={m} projectId={pid} onPanel={onPanel} onOpenBot={openBot} onDraft={draft} onResolved={(id, saved, extra) =>
+          setMessages((prev) => prev.map((x) => (x.id === id && x.card ? { ...x, card: { ...x.card, ...extra, resolved: true, saved } } : x)))} />
+          {!working && m.id === lastOwner && <div className="flex justify-end -mt-2"><button type="button" onClick={() => draft(m.content)} className="text-[11px] text-ink-3 hover:text-ink">✎ Edit and send again</button></div>}
+          {!working && pid && m.id === lastAnswer && <AnswerActions m={m} send={(t) => void send(t, [])} retry={() => void retry()} />}
+        </Fragment>))}
+        {working && liveText && (
+          <div className="flex gap-3" aria-live="polite" aria-label="Kojy is writing">
+            <span className="kj-face mt-0.5" style={{ width: 28, height: 28 }} aria-hidden="true" />
+            <div className="max-w-[88%] min-w-0 text-[15px] text-ink leading-relaxed"><RichText text={liveText} /><span className="inline-block w-1.5 h-4 ml-0.5 align-middle bg-co/60 animate-pulse" /></div>
+          </div>
+        )}
         {working && (
           <div className="flex items-center gap-2 text-xs text-ink-3">
             <span className="inline-block w-2 h-2 rounded-full bg-co animate-pulse" />
@@ -240,25 +356,47 @@ export function ChatTab({ project, jsBot, onPanel }: {
 
       <div className="px-4 pb-4 pt-2 space-y-2">
         {error && <p className="text-[13.5px] text-red-700">{error}</p>}
+        {files.length > 0 && (
+          <ul className="flex flex-wrap gap-2" aria-label="Files to send">
+            {files.map((f, i) => (
+              <li key={`${f.name}-${i}`} className="flex items-center gap-2 bg-white border border-line rounded-lg pl-1.5 pr-1 py-1 text-xs text-ink-2">
+                {f.kind === "image"
+                  ? <img src={`data:${f.mime};base64,${f.data}`} alt="" className="w-8 h-8 object-cover rounded" />
+                  : <span aria-hidden="true">📄</span>}
+                <span className="max-w-[12rem] truncate">{f.name}</span>
+                <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
+                  className="w-5 h-5 rounded text-ink-3 hover:text-ink hover:bg-ink/[0.05]">×</button>
+              </li>
+            ))}
+          </ul>
+        )}
         <form className="flex gap-2 items-end" onSubmit={(e) => { e.preventDefault(); void send(text); }}>
-          {project && (
+          {!jsBot && (
             <>
-              <input ref={fileInput} type="file" accept=".zip,application/zip" className="hidden"
-                onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void upload(f); }} />
-              <button type="button" title="Upload code (.zip)" aria-label="Upload code (.zip)" disabled={uploading} onClick={() => fileInput.current?.click()}
+              <input ref={fileInput} type="file" multiple accept={`${project ? ".zip,application/zip," : ""}image/*,.py,.txt,.log,.json,.md,.toml,.yml,.yaml,.js,.ts,.cfg,.ini,.csv`} className="hidden"
+                aria-label="Attach files"
+                onChange={(e) => { const list = [...(e.target.files ?? [])]; e.target.value = ""; void attach(list); }} />
+              <button type="button" title={project ? "Attach a screenshot, a file, or your code (.zip)" : "Attach a screenshot or a file"} aria-label="Attach a file" disabled={uploading} onClick={() => fileInput.current?.click()}
                 className="h-11 w-11 inline-flex items-center justify-center bg-white border border-line-strong rounded-[10px] text-ink-2 hover:text-ink hover:border-[#B4BACB] disabled:opacity-50">
                 {uploading ? "…" : <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11.5 12 19.5a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.7 17.2a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6" /></svg>}
               </button>
             </>
           )}
-          <textarea ref={textArea} value={text} onChange={(e) => setText(e.target.value)} rows={Math.min(6, Math.max(1, text.split("\n").length))}
+          <textarea ref={textArea} value={text} onChange={(e) => setText(e.target.value)}
+            onPaste={(e) => {
+              // A pasted screenshot (or copied file) is attached; pasted text stays text.
+              const pasted = [...e.clipboardData.files];
+              if (!pasted.length || jsBot) return;
+              e.preventDefault();
+              void attach(pasted.map((f, i) => (f.name && f.name !== "image.png" ? f : new File([f], `screenshot-${Date.now()}${i ? `-${i}` : ""}.png`, { type: f.type }))));
+            }} rows={Math.min(6, Math.max(1, text.split("\n").length))}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(text); } }}
             placeholder={working ? "Kojy is working — you can still add a message" : project || jsBot ? "Ask Kojy to build, fix or explain something…" : "Ask Kojy about your bots…"}
             aria-label="Message to Kojy"
             className="flex-1 resize-none bg-white border border-line-strong rounded-2xl px-4 py-2.5 text-[15.5px] text-ink placeholder:text-ink-3 shadow-[0_8px_24px_-18px_rgba(15,18,34,0.35)] focus:outline-none focus:border-co focus:ring-[3px] focus:ring-[#E2E8FF]" maxLength={8000} />
           {working
             ? <button type="button" onClick={stop} className="h-11 px-4 bg-white border border-[#F0C7C7] text-[#B42323] text-[14.5px] font-semibold rounded-[10px] hover:bg-[#FDF3F3]">Stop</button>
-            : <button type="submit" disabled={!text.trim()} className="h-11 px-5 bg-co text-white text-[14.5px] font-semibold rounded-[10px] shadow-glow-primary hover:bg-co-press disabled:opacity-40 disabled:shadow-none">Send</button>}
+            : <button type="submit" disabled={!text.trim() && !files.length} className="h-11 px-5 bg-co text-white text-[14.5px] font-semibold rounded-[10px] shadow-glow-primary hover:bg-co-press disabled:opacity-40 disabled:shadow-none">Send</button>}
         </form>
       </div>
     </div>
@@ -323,6 +461,12 @@ function StudioToolbar({ working, onCleared, jsBot }: { working: boolean; onClea
 function ChatToolbar({ project, working, onCleared, onIdeas }: { project: Project; working: boolean; onCleared: () => void; onIdeas: () => void }) {
   const utils = trpc.useUtils();
   const [showUndo, setShowUndo] = useState(false);
+  const [panel, setPanel] = useState<"search" | "memory" | null>(null);
+  useEffect(() => {
+    const open = () => setShowUndo(true);
+    window.addEventListener("kojy:undo", open);
+    return () => window.removeEventListener("kojy:undo", open);
+  }, []);
   const snapshots = trpc.projects.snapshots.useQuery({ id: project.id }, { enabled: showUndo });
   const [preview, setPreview] = useState<string | null>(null);
   const diff = trpc.projects.snapshotDiff.useQuery({ id: project.id, snapshotId: preview ?? "0" }, { enabled: showUndo && !!preview, retry: false });
@@ -333,6 +477,8 @@ function ChatToolbar({ project, working, onCleared, onIdeas }: { project: Projec
   const autoFixOn = autoFix.isPending ? autoFix.variables?.autoFix ?? project.autoFix : project.autoFix;
   const checkupOn = checkup.isPending ? checkup.variables?.dailyCheckup ?? project.dailyCheckup : project.dailyCheckup;
   const clear = trpc.projects.chatClear.useMutation({ onSuccess: onCleared });
+  const newChat = () => { if (!working && !clear.isPending && window.confirm("Start a new chat? Kojy keeps what it learned about this bot and the work history.")) clear.mutate({ id: project.id }); };
+  useShortcut("N", newChat);
 
   return (
     <div className="px-4 py-2 border-b border-line flex flex-wrap items-center gap-3 text-xs relative">
@@ -348,10 +494,13 @@ function ChatToolbar({ project, working, onCleared, onIdeas }: { project: Projec
         <AiUsageCircle />
         <button className="text-ink-3 hover:text-ink disabled:opacity-40" disabled={working} onClick={onIdeas}>💡 Ideas</button>
         <WorkHistoryButton projectId={project.id} />
+        <button className="text-ink-3 hover:text-ink" onClick={() => setPanel((p) => (p === "search" ? null : "search"))} aria-expanded={panel === "search"}>🔍 Search</button>
+        <button className="text-ink-3 hover:text-ink" onClick={() => setPanel((p) => (p === "memory" ? null : "memory"))} aria-expanded={panel === "memory"}>🧠 What Kojy knows</button>
         <button className="text-ink-3 hover:text-ink disabled:opacity-40" disabled={working} onClick={() => setShowUndo((v) => !v)}>↶ Undo AI changes</button>
-        <button className="text-ink-3 hover:text-ink disabled:opacity-40" disabled={working || clear.isPending}
-          onClick={() => { if (window.confirm("Start a new chat? Kojy keeps what it learned about this bot and the work history.")) clear.mutate({ id: project.id }); }}>New chat</button>
+        <button className="text-ink-3 hover:text-ink disabled:opacity-40" disabled={working || clear.isPending} title="New chat (Shift+N)" onClick={newChat}>New chat</button>
       </div>
+      {panel === "search" && <ChatSearch projectId={project.id} onClose={() => setPanel(null)} />}
+      {panel === "memory" && <MemoryPanel projectId={project.id} onClose={() => setPanel(null)} />}
       {showUndo && (
         <div className="absolute right-4 top-full mt-1 z-10 w-[26rem] max-w-[calc(100vw-2rem)] max-h-[70vh] overflow-y-auto bg-white border border-line rounded-lg p-2 shadow-xl space-y-1"
           onKeyDown={(e) => { if (e.key === "Escape") setShowUndo(false); }}>
@@ -403,18 +552,120 @@ function ChatToolbar({ project, working, onCleared, onIdeas }: { project: Projec
  * *italic*, "- " and "1. " lists, "#" headings and [links](https://…).
  * Built from React elements — never raw HTML — and only http(s) links.
  */
+const PANEL = "absolute right-4 top-full mt-1 z-10 w-[28rem] max-w-[calc(100vw-2rem)] max-h-[70vh] overflow-y-auto bg-white border border-line rounded-lg p-3 shadow-xl space-y-2 text-xs";
+
+/** Step 22: find words in this bot's chat. */
+function ChatSearch({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+  const [q, setQ] = useState("");
+  const [asked, setAsked] = useState("");
+  const found = trpc.projects.chatSearch.useQuery({ id: projectId, q: asked }, { enabled: asked.length >= 2 });
+  return (
+    <div className={PANEL} role="dialog" aria-label="Search this chat" onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); setAsked(q.trim()); }}>
+        <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Words from an old message…" aria-label="Search words"
+          className="flex-1 border border-line-strong rounded-md px-2 py-1.5 text-sm" />
+        <button type="submit" disabled={q.trim().length < 2} className="px-3 rounded-md bg-co text-white disabled:opacity-40">Search</button>
+      </form>
+      {found.isFetching && <p className="text-ink-3">Searching…</p>}
+      {found.data?.length === 0 && <p className="text-ink-3">Nothing found for "{asked}".</p>}
+      <ul className="space-y-1.5">
+        {found.data?.map((r) => (
+          <li key={r.id} className="border border-line rounded-md px-2 py-1.5">
+            <p className="text-ink-3">{r.role === "user" ? "You" : "Kojy"} · {new Date(r.createdAt).toLocaleString()}</p>
+            <p className="text-ink-2">{r.snippet}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Step 22: the notes Kojy keeps about this bot (and all bots), to read and correct. */
+function MemoryPanel({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+  const utils = trpc.useUtils();
+  const list = trpc.projects.memories.useQuery({ id: projectId });
+  const done = () => void utils.projects.memories.invalidate({ id: projectId });
+  const save = trpc.projects.memorySave.useMutation({ onSuccess: () => { setEditing(null); setAdding(""); done(); } });
+  const remove = trpc.projects.memoryDelete.useMutation({ onSuccess: done });
+  const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
+  const [adding, setAdding] = useState("");
+  return (
+    <div className={PANEL} role="dialog" aria-label="What Kojy knows" onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+      <p className="text-ink-2">What Kojy keeps in mind about this bot. Fix a wrong note once here and Kojy stops assuming it. Notes you write are kept for good.</p>
+      {list.isLoading && <p className="text-ink-3">Loading…</p>}
+      {list.data?.length === 0 && <p className="text-ink-3">No notes yet. Kojy writes them as it learns about the bot.</p>}
+      {(save.error ?? remove.error) && <p className="text-red-700">{(save.error ?? remove.error)!.message}</p>}
+      <ul className="space-y-1.5">
+        {list.data?.map((n) => (
+          <li key={n.id} className="border border-line rounded-md px-2 py-1.5">
+            {editing?.id === n.id ? (
+              <form className="space-y-1" onSubmit={(e) => { e.preventDefault(); save.mutate({ id: projectId, memoryId: n.id, content: editing.text }); }}>
+                <textarea value={editing.text} onChange={(e) => setEditing({ id: n.id, text: e.target.value })} rows={3} aria-label="Note"
+                  className="w-full border border-line-strong rounded px-2 py-1 text-sm" maxLength={500} />
+                <div className="flex gap-2"><button type="submit" disabled={save.isPending} className="px-2 py-1 rounded bg-co text-white">Save</button>
+                  <button type="button" onClick={() => setEditing(null)} className="px-2 py-1 text-ink-3">Cancel</button></div>
+              </form>
+            ) : (
+              <div className="flex gap-2 items-start">
+                <p className="flex-1 text-ink-2">{n.content}<span className="block text-ink-3">{n.source === "owner" ? "written by you" : "Kojy's note"}{n.projectId === null ? " · for all your bots" : ""}</span></p>
+                <button type="button" className="text-ink-3 hover:text-ink" onClick={() => setEditing({ id: n.id, text: n.content })} aria-label="Edit note">✎</button>
+                <button type="button" className="text-ink-3 hover:text-red-700" aria-label="Delete note"
+                  onClick={() => { if (window.confirm("Delete this note? Kojy will no longer know it.")) remove.mutate({ id: projectId, memoryId: n.id }); }}>✕</button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (adding.trim().length >= 3) save.mutate({ id: projectId, content: adding.trim() }); }}>
+        <input value={adding} onChange={(e) => setAdding(e.target.value)} placeholder="Add a note, e.g. The room's currency is gold bars" aria-label="New note"
+          className="flex-1 border border-line-strong rounded-md px-2 py-1.5 text-sm" maxLength={500} />
+        <button type="submit" disabled={adding.trim().length < 3 || save.isPending} className="px-3 rounded-md bg-co text-white disabled:opacity-40">Add</button>
+      </form>
+    </div>
+  );
+}
+
+/** Step 22: quick buttons under Kojy's last answer. */
+function AnswerActions({ m, send, retry }: { m: Msg; send: (text: string) => void; retry: () => void }) {
+  const btn = "px-2 py-1 rounded-md border border-line text-[11.5px] text-ink-2 hover:text-ink hover:border-line-strong";
+  return (
+    <div className="flex flex-wrap gap-1.5 pl-10 -mt-1" role="group" aria-label="Quick actions">
+      <button type="button" className={btn} onClick={() => send("Run the bot and tell me if it starts properly.")}>▶ Run it</button>
+      <button type="button" className={btn} onClick={() => send("Test every command (test_commands) and tell me what fails.")}>🧪 Test it</button>
+      <button type="button" className={btn} onClick={() => send("Show me what you changed in your last request (show_changes).")}>Show the change</button>
+      <button type="button" className={btn} onClick={() => window.dispatchEvent(new Event("kojy:undo"))}>↶ Undo</button>
+      {m.ai && <button type="button" className={btn} onClick={retry} title={`Ask again; another AI than ${m.ai.label} answers`}>↻ Try again with another AI</button>}
+    </div>
+  );
+}
+
+/** Step 22: a code block with a Copy button. */
+function CodeBlock({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => void navigator.clipboard?.writeText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => undefined);
+  return (
+    <div className="relative group my-2">
+      <pre className="p-2 pr-14 bg-ink/[0.04] rounded text-xs overflow-x-auto font-mono">{code}</pre>
+      <button type="button" onClick={copy} aria-label="Copy code"
+        className="absolute top-1 right-1 px-1.5 py-0.5 rounded border border-line bg-white text-[11px] text-ink-2 hover:text-ink opacity-80 group-hover:opacity-100">
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
 function RichText({ text }: { text: string }) {
   const parts = text.split(/```(?:[\w+-]+)?\n?/);
   return (
     <>
       {parts.map((p, i) => i % 2
-        ? <pre key={i} className="my-2 p-2 bg-ink/[0.04] rounded text-xs overflow-x-auto font-mono">{p.replace(/\n$/, "")}</pre>
+        ? <CodeBlock key={i} code={p.replace(/\n$/, "")} />
         : <MarkdownBlocks key={i} text={p} />)}
     </>
   );
 }
 
-function MarkdownBlocks({ text }: { text: string }) {
+export function MarkdownBlocks({ text }: { text: string }) {
   const blocks: React.ReactNode[] = [];
   let list: { ordered: boolean; items: string[] } | null = null;
   let para: string[] = [];
@@ -520,7 +771,20 @@ function MessageView({ m, projectId, onResolved, onPanel, onOpenBot, onDraft }: 
   }
 
   if (m.role === "user" && m.kind === "text") {
-    return <div className="flex justify-end"><div className="max-w-[86%] bg-co text-white rounded-2xl rounded-br-[4px] px-3.5 py-2.5 text-[15px] leading-relaxed [&_a]:text-white [&_a]:underline [&_code]:bg-white/15 [&_code]:text-white"><RichText text={m.content} /></div></div>;
+    return (
+      <div className="flex justify-end"><div className="max-w-[86%] bg-co text-white rounded-2xl rounded-br-[4px] px-3.5 py-2.5 text-[15px] leading-relaxed [&_a]:text-white [&_a]:underline [&_code]:bg-white/15 [&_code]:text-white">
+        <RichText text={m.content} />
+        {m.attachments?.length ? <p className="mt-1 text-xs text-white/80">{m.attachments.map((a) => `${a.kind === "image" ? "📷" : "📄"} ${a.name}`).join("  ·  ")}</p> : null}
+      </div></div>
+    );
+  }
+  if (m.kind === "report" && m.card?.report && projectId) {
+    return (
+      <div className="space-y-1">
+        {m.role !== "tool" && <p className="text-xs text-ink-3">{m.content.split("\n")[0]}</p>}
+        <ReportCard report={m.card.report} projectId={projectId} compact />
+      </div>
+    );
   }
   if (m.kind === "checkup") {
     return (
@@ -568,11 +832,15 @@ function MessageView({ m, projectId, onResolved, onPanel, onOpenBot, onDraft }: 
     );
   }
   if (m.kind === "error") return <p className="text-sm text-red-700">⚠ {m.content}</p>;
-  if (m.kind === "event") return <p className="text-xs text-ink-3">{m.content}</p>;
+  if (m.kind === "event") return <p className="text-xs text-ink-3 whitespace-pre-line">{m.content}</p>;
   return (
     <div className="flex gap-3">
       <span className="kj-face mt-0.5" style={{ width: 28, height: 28 }} aria-hidden="true" />
-      <div className="max-w-[88%] min-w-0 text-[15px] text-ink leading-relaxed"><RichText text={m.content} /></div>
+      <div className="max-w-[88%] min-w-0 text-[15px] text-ink leading-relaxed">
+        {m.ai?.handoff && <p className="mb-1 text-xs text-amber-700">↪ {m.ai.handoff}</p>}
+        <RichText text={m.content} />
+        {m.ai && <p className="mt-1 text-[11px] text-ink-3" title="The AI that wrote this answer">{m.ai.label}</p>}
+      </div>
     </div>
   );
 }

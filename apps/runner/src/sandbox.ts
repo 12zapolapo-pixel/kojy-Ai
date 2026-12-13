@@ -23,8 +23,8 @@
  *
  * RUNNER_SANDBOX=auto (default) uses it when the self-test passes and logs a
  * loud warning otherwise; =on refuses to run Python code without it; =off
- * turns it off. Not covered here (needs host-level changes): network egress
- * filtering and CPU/memory limits per bot.
+ * turns it off. Network rules per bot: egress.ts. Process, file and CPU
+ * priority caps: limitArgs() below.
  */
 
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
@@ -53,6 +53,28 @@ export function sandboxUid(projectId: number): number {
 
 function helperArgs(uid: number): string[] {
   return [`--reuid=${uid}`, `--regid=${uid}`, "--clear-groups", "--no-new-privs", "--inh-caps=-all", "--"];
+}
+
+/**
+ * Security plan S0: caps on every sandboxed process, so one bot can't starve
+ * the server. Processes and threads (RLIMIT_NPROC counts per user, and each
+ * bot is its own user, so this is per bot), open files, the size of any one
+ * file, no core dumps, and a lower CPU priority than the runner and the API.
+ * Memory is watched by the supervisor (each bot's own limit, step 35).
+ */
+export const BOT_LIMITS = {
+  procs: Number(process.env.RUNNER_BOT_MAX_PROCS ?? 256),
+  files: Number(process.env.RUNNER_BOT_MAX_FILES ?? 4096),
+  fileMb: Number(process.env.RUNNER_BOT_MAX_FILE_MB ?? 1024),
+  nice: Number(process.env.RUNNER_BOT_NICE ?? 10),
+};
+
+export function limitArgs(): string[] {
+  const { procs, files, fileMb, nice } = BOT_LIMITS;
+  return [
+    "prlimit", `--nproc=${procs}`, `--nofile=${files}`, `--fsize=${fileMb * 1024 * 1024}`, "--core=0", "--",
+    "nice", "-n", String(nice),
+  ];
 }
 
 function acl(args: string[]): void {
@@ -111,6 +133,26 @@ export function sandboxStatus(): { enabled: boolean; reason: string } {
 }
 
 /**
+ * Whether arbitrary commands (the Shell, Kojy's run_command and run_python)
+ * may run. With the sandbox they run as the bot's own user. Without it they
+ * would run as the runner's user, which can read the server's secrets, so
+ * they're refused unless the owner turned the sandbox off on purpose
+ * (RUNNER_SANDBOX=off; RUNNER_TERMINAL_UNSANDBOXED=true is still honoured).
+ */
+export function unsandboxedCommandsAllowed(): { ok: boolean; reason: string } {
+  const s = sandboxState();
+  if (s.enabled) return { ok: true, reason: s.reason };
+  if (MODE === "off") return { ok: true, reason: "RUNNER_SANDBOX=off (the owner turned the sandbox off)" };
+  if (process.env.RUNNER_TERMINAL_UNSANDBOXED === "true") return { ok: true, reason: "RUNNER_TERMINAL_UNSANDBOXED=true" };
+  return { ok: false, reason: `the bot sandbox isn't working on this server (${s.reason})` };
+}
+
+/** For the Status page: whether the sandbox is on, how it was set, and why it's off. */
+export function sandboxReport(): { enabled: boolean; mode: string; reason: string; commandsAllowed: boolean } {
+  return { ...sandboxState(), mode: MODE, commandsAllowed: unsandboxedCommandsAllowed().ok };
+}
+
+/**
  * Gives `uid` read/write on `dir` (recursively) and makes new files there
  * readable/writable by both the project user and the runner/API user.
  */
@@ -152,7 +194,7 @@ export interface Sandboxed {
 export function spawnAs(uid: number, cmd: string, args: string[], opts: SpawnOptions): Sandboxed {
   const { enabled, reason } = sandboxState();
   if (!enabled && MODE === "on") throw new SandboxUnavailableError(`The bot sandbox isn't working (${reason}); Python code won't run.`);
-  const child = enabled ? spawn(HELPER, [...helperArgs(uid), cmd, ...args], opts) : spawn(cmd, args, opts);
+  const child = enabled ? spawn(HELPER, [...helperArgs(uid), ...limitArgs(), cmd, ...args], opts) : spawn(cmd, args, opts);
   const kill = (signal: NodeJS.Signals = "SIGTERM") => {
     if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
     if (!enabled) { child.kill(signal); return; }
@@ -162,6 +204,23 @@ export function spawnAs(uid: number, cmd: string, args: string[], opts: SpawnOpt
   };
   child.once("error", () => undefined);
   return { child, kill };
+}
+
+/** Runs `cmd` as the project's user and collects its output (stdout and stderr, up to 20,000 characters); killed after `timeoutMs`. */
+export function captureAs(uid: number, cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ code: number | null; out: string }> {
+  return new Promise((resolve) => {
+    let started: Sandboxed;
+    try { started = spawnAs(uid, cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] }); }
+    catch (e) { resolve({ code: -1, out: (e as Error).message }); return; }
+    const { child, kill } = started;
+    let out = "";
+    const add = (d: Buffer) => { if (out.length < 20_000) out += d.toString("utf8"); };
+    child.stdout?.on("data", add);
+    child.stderr?.on("data", add);
+    const timer = setTimeout(() => kill("SIGKILL"), timeoutMs);
+    child.once("error", (e) => { clearTimeout(timer); resolve({ code: -1, out: e.message }); });
+    child.once("exit", (code) => { clearTimeout(timer); resolve({ code, out }); });
+  });
 }
 
 function signalNumber(signal: NodeJS.Signals): number {

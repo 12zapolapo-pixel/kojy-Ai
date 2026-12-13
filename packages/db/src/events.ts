@@ -9,6 +9,7 @@
  * owner hears about a bot going down without having the site open.
  */
 
+import { pushToUser } from "./push.js";
 import type { Database } from "./client.js";
 import { botActivity, notifications } from "./schema.js";
 
@@ -57,6 +58,8 @@ export async function notifyUser(
   try {
     await db.insert(notifications).values({ userId, type, title: title.slice(0, 200), body, actionUrl: actionUrl ?? null });
   } catch { /* a notification must never break the caller */ }
+  // Step 40: and to their phone / browser, if they turned that on.
+  await pushToUser(db, userId, { title, body, url: actionUrl ?? null });
 }
 
 /** Posts to ALERT_WEBHOOK_URL (Discord/Slack-style `{content, text}`), if set. */

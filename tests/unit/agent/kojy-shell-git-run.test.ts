@@ -145,9 +145,20 @@ describe("Kojy's git tool", () => {
     expect(c).toMatchObject({ ok: true, summary: "Committed: Discord bot" });
     expect(c.output).toMatch(/me\/disco on main/);
 
-    const p = await tools.runTool("git", { action: "commit_and_push", message: "more" }, ctx({ git: svc }));
+    const p = await tools.runTool("git", { action: "commit_and_push", message: "more" }, ctx({ git: svc, ownerRequest: async () => "please push it to github" }));
     expect(p.ok).toBe(false);
     expect(p.output).toMatch(/Connect your GitHub account/);
+  });
+
+  it("pushes only when the owner's own message asks for it (security S4)", async () => {
+    const svc = new git.GitService(db as never, { publish: async () => 1 } as never);
+    for (const ownerRequest of [undefined, async () => null, async () => "make the bot greet people"]) {
+      const r = await tools.runTool("git", { action: "push" }, ctx({ git: svc, ...(ownerRequest ? { ownerRequest } : {}) }));
+      expect(r).toMatchObject({ ok: false, summary: "Push needs the owner's go-ahead" });
+    }
+    expect(tools.OWNER_ASKED_PUSH.test("can you push this to GitHub?")).toBe(true);
+    expect(tools.OWNER_ASKED_PUSH.test("commit and push")).toBe(true);
+    expect(tools.OWNER_ASKED_PUSH.test("pusher bot please")).toBe(false);
   });
 
   it("won't run without the git service", async () => {

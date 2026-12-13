@@ -95,6 +95,7 @@ export type ServerEvent =
   | SystemAlertEvent
   | DelegationStatusEvent
   | ChatUpdateEvent
+  | ChatStreamEvent
   | ErrorEvent;
 
 /**
@@ -106,6 +107,14 @@ export type ServerEvent =
 export interface ChatUpdateEvent {
   type: "chat_update";
   thread: string;
+  ts: number;
+}
+
+/** Kojy's answer as it's being written: the whole text so far ("" ends it). Sent on the org's channel by the runner. */
+export interface ChatStreamEvent {
+  type: "chat_stream";
+  thread: string;
+  text: string;
   ts: number;
 }
 

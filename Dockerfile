@@ -36,7 +36,6 @@ COPY packages/db/package.json         packages/db/
 COPY packages/engine/package.json     packages/engine/
 COPY packages/security/package.json   packages/security/
 COPY packages/shared/package.json     packages/shared/
-COPY packages/simulation/package.json packages/simulation/
 COPY packages/ui/package.json         packages/ui/
 RUN pnpm install --frozen-lockfile
 
@@ -53,10 +52,12 @@ RUN pnpm --filter @kojyai/api deploy --prod /out/api \
 FROM ${NODE_IMAGE} AS api
 ENV NODE_ENV=production \
     API_PORT=3001 \
-    SQLITE_DIR=/app/data/sqlite
+    SQLITE_DIR=/app/data/sqlite \
+    BACKUP_DIR=/app/backups
 WORKDIR /app
 COPY --from=build --chown=node:node /out/api ./
-RUN mkdir -p /app/data/sqlite /app/projects && chown -R node:node /app/data /app/projects
+# /app/backups: each bot's nightly copies, listed and restored from its page.
+RUN mkdir -p /app/data/sqlite /app/projects /app/backups && chown -R node:node /app/data /app/projects /app/backups
 USER node
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
@@ -79,10 +80,12 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
     SQLITE_DIR=/app/data/sqlite \
-    BACKUP_DIR=/app/backups
+    BACKUP_DIR=/app/backups \
+    PROJECTS_DIR=/app/projects
 WORKDIR /app
 COPY --from=build --chown=node:node /out/worker ./
-RUN mkdir -p /app/data/sqlite /app/backups && chown -R node:node /app/data /app/backups
+# /app/projects: the nightly backup copies every bot's folder from it.
+RUN mkdir -p /app/data/sqlite /app/backups /app/projects && chown -R node:node /app/data /app/backups /app/projects
 USER node
 CMD ["node", "--enable-source-maps", "--no-node-snapshot", "dist/boot.js"]
 
@@ -95,12 +98,18 @@ FROM ${NODE_IMAGE} AS runner
 # git, less, nano and procps are for the owner's shell and the Git panel
 # (apps/runner/src/terminal.ts, git.ts).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv python3-dev python3-pyflakes build-essential ca-certificates acl libcap2-bin git less nano procps \
+ && apt-get install -y --no-install-recommends python3 python3-venv python3-dev python3-pyflakes build-essential ca-certificates acl libcap2-bin iptables git less nano procps ffmpeg libopus0 \
  && (apt-get install -y --no-install-recommends setpriv || true) \
  && rm -rf /var/lib/apt/lists/*
 # ruff (Kojy's check_code, lint_code, format_code) and mypy (type_check), pinned, in their own small environment.
 RUN python3 -m venv /opt/kojy-tools && /opt/kojy-tools/bin/pip install --no-cache-dir ruff==0.8.4 mypy==1.13.0 \
  && ln -s /opt/kojy-tools/bin/ruff /usr/local/bin/ruff && ln -s /opt/kojy-tools/bin/mypy /usr/local/bin/mypy
+# Step 34: Python 3.12 and 3.13 for bots that choose them in Settings (standalone builds, via uv).
+ARG EXTRA_PYTHONS="3.12 3.13"
+RUN /opt/kojy-tools/bin/pip install --no-cache-dir uv==0.13.15 \
+ && UV_PYTHON_INSTALL_DIR=/opt/pythons /opt/kojy-tools/bin/uv python install $EXTRA_PYTHONS \
+ && for v in $EXTRA_PYTHONS; do ln -sf "$(ls -d /opt/pythons/cpython-$v.*/bin/python$v | head -1)" /usr/local/bin/python$v; done \
+ && chmod -R a+rX /opt/pythons && /opt/kojy-tools/bin/pip uninstall -y uv
 # V-01 bot sandbox: each project's Python code runs as its own user (see
 # apps/runner/src/sandbox.ts). The helper is setpriv with only the two
 # capabilities needed to switch user, executable by the "node" group alone —
@@ -109,6 +118,14 @@ RUN test -x /usr/bin/setpriv \
  && install -d -m 0755 /usr/local/libexec \
  && install -o root -g node -m 0750 /usr/bin/setpriv /usr/local/libexec/kojy-setpriv \
  && setcap cap_setuid,cap_setgid+ep /usr/local/libexec/kojy-setpriv
+# S0 egress firewall (apps/runner/src/egress.ts): a copy of iptables the "node"
+# group alone can run, with only the network-admin capabilities. Needs the
+# container started with NET_ADMIN (docker-compose.yml has cap_add); without it
+# the runner says "egress firewall off" on the Status page.
+RUN install -d -o root -g node -m 0750 /usr/local/libexec/kojy-net \
+ && install -o root -g node -m 0750 "$(readlink -f /usr/sbin/iptables-nft)" /usr/local/libexec/kojy-net/iptables \
+ && ln /usr/local/libexec/kojy-net/iptables /usr/local/libexec/kojy-net/ip6tables \
+ && setcap cap_net_admin,cap_net_raw+ep /usr/local/libexec/kojy-net/iptables
 ENV NODE_ENV=production \
     PROJECTS_DIR=/app/projects \
     VENVS_DIR=/app/venvs \
@@ -131,7 +148,7 @@ COPY --from=build /src/apps/web/dist /srv
 # builds this. Started by scripts/allinone.mjs; see docs/DEPLOY_RAILWAY.md.
 FROM ${NODE_IMAGE} AS allinone
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates python3 python3-venv python3-dev python3-pyflakes build-essential acl libcap2-bin git less nano procps \
+ && apt-get install -y --no-install-recommends curl ca-certificates python3 python3-venv python3-dev python3-pyflakes build-essential acl libcap2-bin iptables git less nano procps ffmpeg libopus0 \
  && (apt-get install -y --no-install-recommends setpriv || true) \
  && install -d /usr/share/postgresql-common/pgdg \
  && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
@@ -144,6 +161,12 @@ RUN apt-get update \
 # ruff (Kojy's check_code, lint_code, format_code) and mypy (type_check), pinned, in their own small environment.
 RUN python3 -m venv /opt/kojy-tools && /opt/kojy-tools/bin/pip install --no-cache-dir ruff==0.8.4 mypy==1.13.0 \
  && ln -s /opt/kojy-tools/bin/ruff /usr/local/bin/ruff && ln -s /opt/kojy-tools/bin/mypy /usr/local/bin/mypy
+# Step 34: Python 3.12 and 3.13 for bots that choose them in Settings (standalone builds, via uv).
+ARG EXTRA_PYTHONS="3.12 3.13"
+RUN /opt/kojy-tools/bin/pip install --no-cache-dir uv==0.13.15 \
+ && UV_PYTHON_INSTALL_DIR=/opt/pythons /opt/kojy-tools/bin/uv python install $EXTRA_PYTHONS \
+ && for v in $EXTRA_PYTHONS; do ln -sf "$(ls -d /opt/pythons/cpython-$v.*/bin/python$v | head -1)" /usr/local/bin/python$v; done \
+ && chmod -R a+rX /opt/pythons && /opt/kojy-tools/bin/pip uninstall -y uv
 COPY --from=caddy:2 /usr/bin/caddy /usr/bin/caddy
 # V-01 bot sandbox: each project's Python code runs as its own user (see
 # apps/runner/src/sandbox.ts). The helper is setpriv with only the two
@@ -153,6 +176,14 @@ RUN test -x /usr/bin/setpriv \
  && install -d -m 0755 /usr/local/libexec \
  && install -o root -g node -m 0750 /usr/bin/setpriv /usr/local/libexec/kojy-setpriv \
  && setcap cap_setuid,cap_setgid+ep /usr/local/libexec/kojy-setpriv
+# S0 egress firewall (apps/runner/src/egress.ts): a copy of iptables the "node"
+# group alone can run, with only the network-admin capabilities. Needs the
+# container started with NET_ADMIN (docker-compose.yml has cap_add); without it
+# the runner says "egress firewall off" on the Status page.
+RUN install -d -o root -g node -m 0750 /usr/local/libexec/kojy-net \
+ && install -o root -g node -m 0750 "$(readlink -f /usr/sbin/iptables-nft)" /usr/local/libexec/kojy-net/iptables \
+ && ln /usr/local/libexec/kojy-net/iptables /usr/local/libexec/kojy-net/ip6tables \
+ && setcap cap_net_admin,cap_net_raw+ep /usr/local/libexec/kojy-net/iptables
 ENV NODE_ENV=production \
     DATA_DIR=/data \
     API_PORT=3001 \

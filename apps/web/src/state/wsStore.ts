@@ -77,6 +77,8 @@ interface WsStore {
 
   /** The newest "a Kojy chat changed" nudge (the open chat fetches right away). */
   lastChatUpdate: { thread: string; ts: number } | null;
+  /** Kojy's answer as it's being written ("" when none). */
+  chatStream: { thread: string; text: string; ts: number } | null;
 
   // Actions
   connect:               () => void;
@@ -119,6 +121,7 @@ export const useWsStore = create<WsStore>()(
     subscribedDelegations: new Set(),
     lastDelegationEvent: null,
     lastChatUpdate: null,
+    chatStream: null,
 
     connect: () => {
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -390,6 +393,10 @@ function dispatchEvent(event: ServerEvent, set: any, get: () => WsStore): void {
 
     case "chat_update":
       set({ lastChatUpdate: { thread: event.thread, ts: Date.now() } });
+      break;
+
+    case "chat_stream":
+      set({ chatStream: { thread: event.thread, text: event.text, ts: Date.now() } });
       break;
 
     case "delegation_status":

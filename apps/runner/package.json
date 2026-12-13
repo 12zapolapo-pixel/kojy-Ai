@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/boot.ts",
-    "build": "node ../../scripts/build-server.mjs src/boot.ts dist/boot.js --copy src/launcher.py=dist/launcher.py --copy src/botcheck.py=dist/botcheck.py --copy src/codecheck.py=dist/codecheck.py --copy src/discordtest.py=dist/discordtest.py --copy src/codeintel.py=dist/codeintel.py --copy src/testrunner.py=dist/testrunner.py --copy src/perftools.py=dist/perftools.py --copy src/hoststart.py=dist/hoststart.py --copy src/kojy_shell.py=dist/kojy_shell.py --copy src/shellrc.sh=dist/shellrc.sh --copy ../../packages/db/migrations=dist/migrations",
+    "build": "node ../../scripts/build-server.mjs src/boot.ts dist/boot.js --copy src/launcher.py=dist/launcher.py --copy src/botcheck.py=dist/botcheck.py --copy src/codecheck.py=dist/codecheck.py --copy src/discordtest.py=dist/discordtest.py --copy src/telegramtest.py=dist/telegramtest.py --copy src/kojy_hooks=dist/kojy_hooks --copy src/codeintel.py=dist/codeintel.py --copy src/testrunner.py=dist/testrunner.py --copy src/perftools.py=dist/perftools.py --copy src/hoststart.py=dist/hoststart.py --copy src/kojy_shell.py=dist/kojy_shell.py --copy src/shellrc.sh=dist/shellrc.sh --copy ../../packages/db/migrations=dist/migrations",
     "start": "node dist/boot.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src/"
@@ -21,6 +21,7 @@
     "pg": "^8.13.0",
     "pino": "^9.3.2",
     "pino-pretty": "^11.2.2",
+    "web-push": "^3.6.7",
     "ws": "^8.18.0"
   },
   "devDependencies": {

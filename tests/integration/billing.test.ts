@@ -13,13 +13,14 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { apiUrl } from "../helpers/liveStack.js";
 import pg from "pg";
 import { Redis } from "ioredis";
 import crypto from "crypto";
 
 const DB_URL    = process.env.DATABASE_URL ?? "";
 const REDIS_URL = process.env.REDIS_URL    ?? "";
-const API_URL   = process.env.API_TEST_URL ?? "http://localhost:3001";
+const API_URL   = apiUrl();
 const WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET ?? "whsec_test_placeholder";
 
 // The webhook is only live when Stripe is configured (both keys set);

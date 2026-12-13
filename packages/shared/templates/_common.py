@@ -22,9 +22,22 @@ def save(name, value):
 
 
 def chunks(text, size=240):
-    """Highrise chat messages are short; split long text into pieces."""
+    """Highrise chat messages are short; split long text into pieces.
+
+    Splits at line breaks first. A single line that is too long by itself is
+    cut at a space when there is one, mid-word only for one very long word.
+    """
+    pieces = []
+    for part in str(text).split("\n"):
+        while len(part) > size:
+            cut = part.rfind(" ", 0, size + 1)
+            if cut <= 0:
+                cut = size
+            pieces.append(part[:cut].rstrip())
+            part = part[cut:].lstrip()
+        pieces.append(part)
     out, line = [], ""
-    for part in text.split("\n"):
+    for part in pieces:
         if len(line) + len(part) + 1 > size and line:
             out.append(line)
             line = part

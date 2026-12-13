@@ -10,12 +10,16 @@
  * fifty visitors is one line, not fifty. Kinds not seen at the last check-up
  * are marked new. A clean day only says so in the chat when the day before
  * wasn't clean, or once a week — not every day.
+ *
+ * The report card is made too (packages, code, secrets, every command): it
+ * goes in the chat only when a line went from green to red since the card
+ * before it.
  */
 
 import { and, desc, eq, gte, isNull, lt, or, count } from "drizzle-orm";
 import type { Database } from "@kojyai/db";
 import { botProjects, botActivity, projectMessages } from "@kojyai/db/schema";
-import { readLogs, type LogLine } from "@kojyai/shared/projects";
+import { readLogs, sinceText, type BotReport, type LogLine } from "@kojyai/shared/projects";
 import { createLogger } from "../logger.js";
 import { untrusted } from "./prompt.js";
 import { crashLocation, crashSignature, lastException, normalizeError } from "./autoFix.js";
@@ -92,15 +96,43 @@ export function describeKinds(kinds: ErrorKind[], previous: Set<string> | null):
 /** Kinds stored by older check-ups had a line number in them ("bot.py:302 in f"); now they don't. */
 const sameKey = (key: string) => key.replace(/:\d+ in /, " in ");
 
-export async function runCheckups(db: Database, startAgent: (uuid: string) => void, incidents?: IncidentLedger): Promise<void> {
+/** Makes and keeps a bot's report card (Agent: runReport with the check-up as the trigger). */
+export type MakeReport = (project: typeof botProjects.$inferSelect) => Promise<{ id: number; report: BotReport }>;
+
+/** The chat line for a card with new red lines (null when nothing went red). */
+export function newRedsText(report: BotReport): string | null {
+  if (!report.since?.fresh) return null;
+  const lines = report.since.freshLines.map((l) => `- ❌ ${l}`).join("\n");
+  return `🩺 Daily check-up: the report card has ${report.since.fresh} new ❌ (${sinceText(report)}):\n${lines}\nOpen the Checks tab, or press “Fix with Kojy” on the card.`;
+}
+
+export async function runCheckups(db: Database, startAgent: (uuid: string) => void, incidents?: IncidentLedger, makeReport?: MakeReport): Promise<void> {
   const due = await db.select().from(botProjects)
     .where(and(eq(botProjects.dailyCheckup, true), or(isNull(botProjects.lastCheckupAt), lt(botProjects.lastCheckupAt, new Date(Date.now() - DAY)))));
   for (const project of due) {
     try {
+      // The card first: a check-up that finds errors starts Kojy on them, and the card mustn't run beside it.
+      if (makeReport && project.agentState === "idle") await cardOf(db, project, makeReport);
       await checkOne(db, project, startAgent, incidents);
     } catch (err) {
       log.warn({ err, project: project.uuid }, "Check-up failed");
     }
+  }
+}
+
+let onReportRed: ((projectId: number, detail: string) => Promise<void>) | null = null;
+/** Step 36: a card that went from green to red is an alert too (set by boot). */
+export function setReportRedHook(f: typeof onReportRed): void { onReportRed = f; }
+
+async function cardOf(db: Database, project: typeof botProjects.$inferSelect, makeReport: MakeReport): Promise<void> {
+  try {
+    const { id, report } = await makeReport(project);
+    const text = newRedsText(report);
+    if (!text) return;
+    await onReportRed?.(project.id, text.slice(0, 600)).catch((err) => log.warn({ err }, "The report alert failed"));
+    await db.insert(projectMessages).values({ thread: `project:${project.id}`, projectId: project.id, role: "assistant", kind: "report", content: text, data: { card: { reportId: id, report } } });
+  } catch (err) {
+    log.warn({ err, project: project.uuid }, "The check-up's report card failed");
   }
 }
 

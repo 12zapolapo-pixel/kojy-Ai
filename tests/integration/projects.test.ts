@@ -7,6 +7,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { apiUrl } from "../helpers/liveStack.js";
 import pg from "pg";
 import { Redis } from "ioredis";
 import { zipSync, strToU8 } from "fflate";
@@ -22,7 +23,7 @@ let token = "";
 let projectId = "";
 
 async function call(procedure: string, input: unknown, kind: "mutation" | "query" = "mutation") {
-  const base = process.env.API_TEST_URL ?? "http://localhost:3001";
+  const base = apiUrl();
   const headers = { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
   const res = kind === "query"
     ? await fetch(`${base}/trpc/${procedure}?input=${encodeURIComponent(JSON.stringify({ json: input }))}`, { headers })

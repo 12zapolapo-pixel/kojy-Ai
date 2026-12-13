@@ -45,7 +45,7 @@ export const STUDIO_TOOL_SPECS: ToolSpec[] = [
     { bot: str("bot name"), request: str("what to do, in the owner's words plus useful detail") }, ["bot", "request"]),
   fn("create_bot", "Create a new Python bot and start building it in its own chat (Kojy writes, tests and starts it there). Use when the owner asks for a new bot. If a starter template fits, pass it: the bot then works right away and only the changes need coding.",
     { name: str("short bot name"), description: str("what the bot should do, in the owner's words plus useful detail"),
-      template: { type: "string", enum: BOT_TEMPLATES.map((t) => t.id), description: BOT_TEMPLATES.map((t) => `${t.id}: ${t.description}`).join(" · ") } },
+      template: { type: "string", enum: BOT_TEMPLATES.map((t) => t.id), description: BOT_TEMPLATES.map((t) => `${t.id} (${t.platform}): ${t.description}`).join(" · ") } },
     ["name", "description"]),
   fn("remember", "Save one short lesson that applies to all bots.", { note: str("one sentence") }, ["note"]),
 ];
@@ -191,7 +191,7 @@ export async function runStudioTool(name: string, args: Record<string, unknown>,
         await ctx.db.insert(projectMessages).values({
           thread: `project:${row!.id}`, projectId: row!.id, role: "user", kind: "text",
           content: template
-            ? `This bot was created from the ${template.name} template. What I want: ${description}\n\nChange the template to match (plan first if it's a big change), test it in the fake room, then ask me for the secrets it needs.`
+            ? `This bot was created from the ${template.name} template. What I want: ${description}\n\nChange the template to match (plan first if it's a big change), test it ${template.files["package.json"] ? "by starting it and reading get_logs (Node.js)" : template.platform === "discord" ? "in the fake Discord (test_discord)" : template.platform === "telegram" ? "in the fake Telegram (test_telegram)" : "in the fake room"}, then ask me for the secrets it needs.`
             : `Build a new Highrise bot called "${name}": ${description}\n\nStart small: write a working first version (Python, highrise-bot-sdk), set the entrypoint, check it and test it in the fake room. Then ask me for the secrets it needs (at least HIGHRISE_ROOM_ID and HIGHRISE_BOT_TOKEN).`,
         });
         ctx.startBotChat(uuid);

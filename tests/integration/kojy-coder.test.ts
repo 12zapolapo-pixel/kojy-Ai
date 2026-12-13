@@ -139,8 +139,11 @@ describe("Kojy on a model that can only answer so much", () => {
     const note = seen.find((x) => /Before you finish, review/.test(x.last.content ?? ""));
     expect(note?.last.content).toMatch(/--- review\.py \(new file\)\n\+   1 def total\(xs\):/);
     expect(p.file("review.py")).toContain("if xs else 0");
-    const texts = (await p.rows()).filter((r) => r.role === "assistant" && r.content).map((r) => r.content);
+    const all = await p.rows();
+    const texts = all.filter((r) => r.role === "assistant" && r.kind === "text" && r.content).map((r) => r.content);
     expect(texts).toEqual(["Added total(), and it handles an empty list."]); // the first "done" was held back, never shown
+    // The change got a report card in the chat before the answer.
+    expect(all.filter((r) => r.kind === "report").map((r) => r.content)).toEqual([expect.stringMatching(/^Report card:/)]);
     expect(seen.filter((x) => /Before you finish, review/.test(x.last.content ?? ""))).toHaveLength(1); // once per request
   });
 

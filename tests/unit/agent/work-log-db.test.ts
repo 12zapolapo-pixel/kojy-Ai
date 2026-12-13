@@ -1,6 +1,7 @@
 /**
  * Work log against a real Postgres (WORKLOG_TEST_DATABASE_URL). Creates only
- * the two tables it needs; skipped when no database is given.
+ * the two tables it needs; skipped when no database is given, except in CI's
+ * integration job, which sets REQUIRE_DB_TESTS so a missing database fails.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -10,6 +11,7 @@ import { projectMessages } from "../../../packages/db/src/schema.js";
 import { recordWork, recentWork, runMemoryTool } from "../../../apps/runner/src/agent/workLog.js";
 
 const URL = process.env.WORKLOG_TEST_DATABASE_URL ?? "";
+if (!URL && process.env.REQUIRE_DB_TESTS === "true") throw new Error("REQUIRE_DB_TESTS is set but no WORKLOG_TEST_DATABASE_URL was given");
 const test = URL ? it : it.skip;
 let db: Database;
 let pool: { end(): Promise<void> };

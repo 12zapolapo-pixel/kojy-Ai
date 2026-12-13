@@ -7,6 +7,9 @@
     ".": {
       "import": "./src/index.ts"
     },
+    "./report": {
+      "import": "./src/report.ts"
+    },
     "./types": {
       "import": "./src/types/index.ts"
     },
@@ -33,6 +36,9 @@
     },
     "./projects": {
       "import": "./src/projects/index.ts"
+    },
+    "./emotes": {
+      "import": "./src/projects/emoteCatalog.ts"
     },
     "./highrise": {
       "import": "./src/highrise/index.ts"

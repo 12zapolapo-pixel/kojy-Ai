@@ -131,6 +131,13 @@ export const users = pgTable("users", {
   lockedUntil:      ts("locked_until"),
   lastLoginAt:      ts("last_login_at"),
   lastLoginIp:      varchar("last_login_ip", { length: 45 }),
+  // Step 41: two-step sign-in. The secret is encrypted; it's only used once totpEnabledAt is set.
+  totpSecret:       varchar("totp_secret", { length: 600 }),
+  totpEnabledAt:    ts("totp_enabled_at"),
+  /** The last 30-second step a code was used for, so the same code can't be used twice. */
+  totpLastStep:     integer("totp_last_step"),
+  /** SHA-256 hashes of the unused recovery codes. */
+  recoveryCodes:    jsonb("recovery_codes").$type<string[]>().default([]).notNull(),
   deletedAt:        ts("deleted_at"),
   createdAt:        createdAt(),
   updatedAt:        updatedAt(),
@@ -168,6 +175,8 @@ export const sessions = pgTable("sessions", {
   // auth.switchOrg writes this; bots router resolveOrgId() reads it.
   // Nullable — null means "use the user's primary/first org".
   activeOrgId: integer("active_org_id"),
+  /** Step 41: when this device last used the site (updated at most every few minutes), for Settings → Security. */
+  lastSeenAt:  ts("last_seen_at"),
   createdAt:   createdAt(),
 }, (t) => ({
   userIdx:      index("session_user_idx").on(t.userId),
@@ -211,6 +220,9 @@ export const orgMembers = pgTable("org_members", {
   role:      userRoleEnum("role").default("user").notNull(),
   invitedBy: integer("invited_by"),
   joinedAt:  ts("joined_at").defaultNow().notNull(),
+  // Step 40: what this member may do with the team's bots. owner: everything;
+  // editor: use Kojy, edit code, run and stop; viewer: status and logs only.
+  teamRole:  varchar("team_role", { length: 10 }).default("owner").notNull(),
 }, (t) => ({
   orgUserIdx: uniqueIndex("org_member_unique").on(t.orgId, t.userId),
   orgIdx:     index("org_member_org_idx").on(t.orgId),
@@ -846,6 +858,9 @@ export const botProjects = pgTable("bot_projects", {
   // What the runner last reported.
   status:        projectStatusEnum("status").default("stopped").notNull(),
   statusMessage: text("status_message"),
+  /** Security plan S4: an admin took this bot down (miner, spam, abuse). It can't start until an admin restores it. */
+  takenDownAt:     timestamp("taken_down_at", { withTimezone: true }),
+  takenDownReason: text("taken_down_reason"),
   lastExitCode:  integer("last_exit_code"),
   restartCount:  integer("restart_count").default(0).notNull(),
   lastStartedAt: ts("last_started_at"),
@@ -873,6 +888,21 @@ export const botProjects = pgTable("bot_projects", {
   // Highrise was seen listing this bot among its room's users, so from now on
   // the bot missing from that list means it isn't in the room.
   roomListsBot:  boolean("room_lists_bot").default(false).notNull(),
+  // Step 30: a copy of another bot running in another room (that bot's id). Code changes can go to every copy at once.
+  copyOf:        integer("copy_of"),
+  // Step 34: the Python the bot runs on ("3.11", "3.12", "3.13"); null = the server's default.
+  pythonVersion: varchar("python_version", { length: 5 }),
+  // Step 34: a web address for the bot (/b/<uuid>/ → its PORT), with an optional password (scrypt hash).
+  webEnabled:    boolean("web_enabled").notNull().default(false),
+  webPassword:   varchar("web_password", { length: 200 }),
+  // Step 35: the most memory the bot (with its child processes) may use, in MB.
+  memoryLimitMb: integer("memory_limit_mb").default(512).notNull(),
+  // Step 36: problems with this bot are sent to the owner's alert channels.
+  alertsEnabled: boolean("alerts_enabled").default(true).notNull(),
+  // Step 40: a public page at /bot/<slug> (null: none) and what it says.
+  publicSlug:    varchar("public_slug", { length: 60 }),
+  publicAbout:   text("public_about"),
+  publicInvite:  varchar("public_invite", { length: 300 }),
   createdAt:     createdAt(),
   updatedAt:     updatedAt(),
 }, (t) => ({
@@ -1124,3 +1154,102 @@ export interface IncidentData {
     resumed?: boolean;
   };
 }
+
+/**
+ * Report cards (apps/runner/src/agent/report.ts): one row per check of a
+ * bot. "running" while the checks run; the newest "done" one is the card on
+ * the Checks tab, and the ones before it are its history.
+ */
+/** Step 34: a bot's scheduled jobs ("python report.py" every day at 09:00), run by the runner. */
+export const botJobs = pgTable("bot_jobs", {
+  id:         serial("id").primaryKey(),
+  projectId:  integer("project_id").notNull(),
+  command:    varchar("command", { length: 300 }).notNull(),
+  schedule:   varchar("schedule", { length: 100 }).notNull(),
+  timezone:   varchar("timezone", { length: 64 }).default("UTC").notNull(),
+  enabled:    boolean("enabled").default(true).notNull(),
+  lastRunAt:  ts("last_run_at"),
+  lastExit:   integer("last_exit"),
+  lastOutput: text("last_output"),
+  createdAt:  createdAt(),
+}, (t) => ({
+  projectIdx: index("bot_jobs_project_idx").on(t.projectId),
+}));
+
+/** Step 40: people invited to a team who don't have an account yet; they join when they sign up with that email. */
+export const teamInvites = pgTable("team_invites", {
+  id:        serial("id").primaryKey(),
+  orgId:     integer("org_id").notNull(),
+  email:     varchar("email", { length: 255 }).notNull(),
+  teamRole:  varchar("team_role", { length: 10 }).default("editor").notNull(),
+  invitedBy: integer("invited_by").notNull(),
+  createdAt: createdAt(),
+}, (t) => ({
+  orgEmailIdx: uniqueIndex("team_invites_org_email_idx").on(t.orgId, t.email),
+}));
+
+/** Step 40: phones and browsers that get alerts as notifications (Web Push). */
+export const pushSubscriptions = pgTable("push_subscriptions", {
+  id:        serial("id").primaryKey(),
+  userId:    integer("user_id").notNull(),
+  endpoint:  text("endpoint").notNull(),
+  p256dh:    varchar("p256dh", { length: 200 }).notNull(),
+  auth:      varchar("auth", { length: 100 }).notNull(),
+  createdAt: createdAt(),
+}, (t) => ({
+  endpointIdx: uniqueIndex("push_subscriptions_endpoint_idx").on(t.endpoint),
+  userIdx:     index("push_subscriptions_user_idx").on(t.userId),
+}));
+
+/** Step 40: keys the server makes for itself once (the Web Push key pair), shared by the API and the runner. */
+export const appKeys = pgTable("app_keys", {
+  name:      varchar("name", { length: 40 }).primaryKey(),
+  value:     text("value").notNull(),
+  createdAt: createdAt(),
+});
+
+/** Step 36: where a user's alerts go (one row per user). The Telegram token is encrypted. */
+export const alertSettings = pgTable("alert_settings", {
+  userId:         integer("user_id").primaryKey(),
+  email:          boolean("email").default(false).notNull(),
+  discordWebhook: varchar("discord_webhook", { length: 300 }),
+  telegramToken:  text("telegram_token"),
+  telegramChatId: varchar("telegram_chat_id", { length: 40 }),
+  quietStart:     integer("quiet_start"),
+  quietEnd:       integer("quiet_end"),
+  timeZone:       varchar("time_zone", { length: 64 }).default("UTC").notNull(),
+  weeklyReport:   boolean("weekly_report").default(false).notNull(),
+  lastWeeklyAt:   ts("last_weekly_at"),
+  updatedAt:      updatedAt(),
+});
+
+/** Step 36: one row per problem (not per crash). Open while closedAt is null; sentAt null = not sent yet (quiet hours). */
+export const botAlerts = pgTable("bot_alerts", {
+  id:         serial("id").primaryKey(),
+  projectId:  integer("project_id").notNull(),
+  kind:       varchar("kind", { length: 24 }).notNull(),
+  detail:     text("detail").default("").notNull(),
+  openedAt:   ts("opened_at").defaultNow().notNull(),
+  lastSeenAt: ts("last_seen_at").defaultNow().notNull(),
+  sentAt:     ts("sent_at"),
+  sentTo:     varchar("sent_to", { length: 100 }),
+  error:      varchar("error", { length: 300 }),
+  closedAt:   ts("closed_at"),
+}, (t) => ({
+  projectIdx: index("bot_alerts_project_idx").on(t.projectId, t.openedAt),
+}));
+
+export const botReports = pgTable("bot_reports", {
+  id:         serial("id").primaryKey(),
+  projectId:  integer("project_id").notNull(),
+  status:     varchar("status", { length: 10 }).default("running").notNull(),
+  trigger:    varchar("trigger", { length: 12 }).notNull(),
+  reds:       integer("reds").default(0).notNull(),
+  warns:      integer("warns").default(0).notNull(),
+  data:       jsonb("data").$type<Record<string, unknown>>(),
+  error:      varchar("error", { length: 400 }),
+  createdAt:  createdAt(),
+  finishedAt: ts("finished_at"),
+}, (t) => ({
+  projectIdx: index("bot_reports_project_idx").on(t.projectId, t.id),
+}));

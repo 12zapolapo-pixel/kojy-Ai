@@ -17,3 +17,9 @@ test-results/
 
 __pycache__/
 *.pyc
+
+# Bot files and their packages (the default PROJECTS_DIR and VENVS_DIR)
+/data/
+
+# Local Redis snapshot
+dump.rdb

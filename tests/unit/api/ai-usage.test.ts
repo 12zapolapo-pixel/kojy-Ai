@@ -49,7 +49,7 @@ describe("readAiUsage", () => {
   });
 
   it("copes with no Redis and with unreadable entries", async () => {
-    expect(await readAiUsage(null, NOW)).toEqual({ date: "2026-11-02", models: [] });
+    expect(await readAiUsage(null, NOW)).toEqual({ date: "2026-11-02", models: [], jobs: [] });
     const r = await readAiUsage(redis({ ai_lanes: { bad: "not json", ok: lane({ order: 0, provider: "groq", model: "m", keyNo: 1, coolUntil: 0, kind: null, reason: "" }) } }), NOW);
     expect(r.models.map((m) => m.id)).toEqual(["ok"]);
   });

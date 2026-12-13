@@ -376,7 +376,7 @@ class ErrorGuard:
             os._exit(ERROR_FLOOD_EXIT)
 
 
-def install_hooks(bot, channel: Channel, guard: ErrorGuard | None) -> None:
+def install_hooks(bot, channel: Channel, guard: ErrorGuard | None, spots: "Spots | None" = None) -> None:
     """Wrap the bot's event handlers: report room activity, and survive errors.
 
     Only handlers the bot itself implements are wrapped, on the instance, so
@@ -411,6 +411,16 @@ def install_hooks(bot, channel: Channel, guard: ErrorGuard | None) -> None:
                         command = command_word(args[1] if len(args) > 1 else kwargs.get("message"))
                     except Exception:
                         pass
+                if method == "on_chat":
+                    try:
+                        text = args[1] if len(args) > 1 else kwargs.get("message")
+                        who = args[0] if args else kwargs.get("user")
+                        if ROOM_PANEL:
+                            channel.send({"k": "said", "n": getattr(who, "username", None), "t": _clip(str(text), 300)})
+                        if spots is not None:
+                            spots.heard(who, str(text))
+                    except Exception:
+                        pass
                 if kind is not None:
                     amount = None
                     try:
@@ -442,13 +452,161 @@ def install_hooks(bot, channel: Channel, guard: ErrorGuard | None) -> None:
         if original is None:
             continue
 
-        def make_send(original):
+        def make_send(original, method=method):
             async def wrapper(self, *args, **kwargs):
                 emit("reply")
+                if method == "chat" and ROOM_PANEL:
+                    try:
+                        channel.send({"k": "said", "n": None, "t": _clip(str(args[0] if args else kwargs.get("message", "")), 300)})
+                    except Exception:
+                        pass
                 return await original(self, *args, **kwargs)
             return wrapper
 
         setattr(Highrise, method, make_send(original))
+
+
+# ── the website's room panel (step 28) ────────────────────────────────────────
+
+SPOTS_FILE = os.path.join("data", "spots.json")
+# The runner gave the room panel's pipe: only then is the live chat reported (not on bot hosts).
+ROOM_PANEL = os.environ.get("KOJY_ROOM_FD", "").strip() == "4"
+SPOT_COMMAND = re.compile(r"^\s*!spot\s+([A-Za-z0-9][\w-]{0,30})\s*$")
+
+
+def load_spots() -> dict:
+    try:
+        with open(SPOTS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _position(pos) -> dict | None:
+    if pos is None or not hasattr(pos, "x"):
+        return None  # sitting on furniture (an anchor), not a spot on the floor
+    return {"x": float(pos.x), "y": float(pos.y), "z": float(pos.z), "facing": str(getattr(pos, "facing", "FrontRight"))}
+
+
+def _failed(answer) -> str | None:
+    """The SDK answers a refused request with an Error object instead of raising."""
+    if type(answer).__name__ == "Error":
+        return str(getattr(answer, "message", answer))
+    return None
+
+
+class Spots:
+    """"!spot stage" from the room's owner saves where they stand in data/spots.json,
+    which the bot's code (and Kojy) can use for teleports. Only when the bot's
+    own code has no !spot command of its own."""
+
+    def __init__(self, bot) -> None:
+        self.bot = bot
+
+    @staticmethod
+    def wanted(bot) -> bool:
+        try:
+            import inspect
+            source = inspect.getsource(sys.modules[type(bot).__module__])
+            return "!spot" not in source and "\"spot\"" not in source and "'spot'" not in source
+        except Exception:
+            return True
+
+    def heard(self, user, text: str) -> None:
+        m = SPOT_COMMAND.match(text or "")
+        if not m or not STATE.room_owner or getattr(user, "id", None) != STATE.room_owner:
+            return
+        task = asyncio.get_running_loop().create_task(self._save(user, m.group(1).lower()))
+        _background.add(task)
+        task.add_done_callback(_background.discard)
+
+    async def _save(self, user, name: str) -> None:
+        hr = self.bot.highrise
+        answer = await hr.get_room_users()
+        where = next((_position(p) for u, p in getattr(answer, "content", []) if getattr(u, "id", None) == user.id), None)
+        if where is None:
+            await hr.send_whisper(user.id, "Stand on the floor (not on furniture) and try !spot again.")
+            return
+        spots = load_spots()
+        spots[name] = where
+        os.makedirs(os.path.dirname(SPOTS_FILE), exist_ok=True)
+        tmp = SPOTS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(spots, f, indent=1)
+        os.replace(tmp, SPOTS_FILE)
+        await hr.send_whisper(user.id, f"Saved spot \"{name}\". Ask Kojy for a !{name} command that takes people there.")
+
+
+class RoomControl:
+    """Commands from KojyAI's room panel, one JSON line each on fd 4: say,
+    whisper, emote, walk, look. Each answer goes to the side channel as
+    room_reply with the same req. Without fd 4 (run by hand, a bot host) it's off."""
+
+    def __init__(self, bot, channel: Channel) -> None:
+        self.bot = bot
+        self.channel = channel
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    def start(self, loop: asyncio.AbstractEventLoop) -> None:
+        # Only a pipe the runner says it gave (an inherited fd 4 could be anything).
+        if not ROOM_PANEL:
+            return
+        try:
+            os.fstat(4)
+        except OSError:
+            return
+        self.loop = loop
+        threading.Thread(target=self._read, daemon=True, name="kojy-room").start()
+
+    def _read(self) -> None:
+        try:
+            with os.fdopen(4, "r", encoding="utf-8", errors="replace") as commands:
+                for line in commands:
+                    try:
+                        cmd = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(cmd, dict) and self.loop is not None:
+                        asyncio.run_coroutine_threadsafe(self._answer(cmd), self.loop)
+        except Exception:
+            pass  # the panel stops working; the bot never does
+
+    async def _answer(self, cmd: dict) -> None:
+        try:
+            reply = {"ok": True, **(await asyncio.wait_for(self._do(cmd), 10))}
+        except Exception as error:
+            reply = {"ok": False, "msg": _clip(str(error) or type(error).__name__, 300)}
+        self.channel.send({"k": "room_reply", "req": str(cmd.get("req", "")), **reply})
+
+    async def _do(self, cmd: dict) -> dict:
+        hr = getattr(self.bot, "highrise", None)
+        if hr is None or not STATE.connected:
+            raise RuntimeError("The bot isn't in the room yet.")
+        op = cmd.get("op")
+        if op == "look":
+            answer = await hr.get_room_users()
+            if _failed(answer):
+                raise RuntimeError(_failed(answer))
+            users = [{"id": u.id, "n": u.username, "p": _position(p)} for u, p in getattr(answer, "content", []) if u.id != STATE.bot_id]
+            return {"users": users[:200], "spots": load_spots(), "room": STATE.room_name}
+        if op == "say":
+            answer = await hr.chat(_clip(str(cmd.get("text", "")), 500))
+        elif op == "whisper":
+            answer = await hr.send_whisper(str(cmd.get("user", "")), _clip(str(cmd.get("text", "")), 500))
+        elif op == "emote":
+            answer = await hr.send_emote(str(cmd.get("emote", "")), str(cmd["user"]) if cmd.get("user") else None)
+        elif op == "walk":
+            from highrise.models import Position
+            spot = load_spots().get(str(cmd.get("spot", ""))) if cmd.get("spot") else cmd
+            if not spot:
+                raise RuntimeError("No such spot.")
+            answer = await hr.walk_to(Position(float(spot["x"]), float(spot["y"]), float(spot["z"]), str(spot.get("facing", "FrontRight"))))
+        else:
+            raise RuntimeError(f"Unknown room command: {op}")
+        if _failed(answer):
+            raise RuntimeError(f"Highrise said: {_failed(answer)}")
+        return {"msg": "Done."}
 
 
 CONNECTED_PREFIX = "[kojy] Connected to Highrise"
@@ -880,7 +1038,8 @@ def main() -> None:
         raise SystemExit(1)
     keep_running = os.environ.get("KOJY_KEEP_RUNNING", "on").strip().lower() != "off"
     guard = ErrorGuard(channel) if keep_running else None
-    install_hooks(bot, channel, guard)
+    install_hooks(bot, channel, guard, Spots(bot) if Spots.wanted(bot) else None)
+    room_control = RoomControl(bot, channel)
     announce_connections(bot, check_rights=real_room, channel=channel)
     watchdog = Watchdog(bot, channel) if real_room else None
     if guard is not None:
@@ -907,6 +1066,7 @@ def main() -> None:
             loop.set_exception_handler(loop_error)
         if watchdog:
             watchdog.start(loop)
+        room_control.start(loop)
         await sdk_main([BotDefinition(bot, room_id, token)])
 
     try:

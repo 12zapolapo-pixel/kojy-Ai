@@ -150,6 +150,10 @@ export async function createContext(
             userId:      dbSession.userId,
             activeOrgId: dbSession.activeOrgId ?? null,
           };
+          // Step 41: "last used" for the devices list, written at most every 5 minutes.
+          if (!dbSession.lastSeenAt || Date.now() - dbSession.lastSeenAt.getTime() > 5 * 60_000) {
+            void db.update(schema.sessions).set({ lastSeenAt: new Date() }).where(eq(schema.sessions.id, dbSession.id)).catch(() => undefined);
+          }
 
         const [dbUser] = await db
           .select({
@@ -213,6 +217,8 @@ const t = initTRPC.context<TrpcContext>().create({
     const isProd = process.env.NODE_ENV === "production";
     return {
       ...shape,
+      // Step 41: people see plain words, never a database error or a JSON dump.
+      message: friendlyMessage(error),
       data: {
         ...shape.data,
         // [SECURITY PATCH — Phase 6 pentest] tRPC's default shape includes a
@@ -229,6 +235,25 @@ const t = initTRPC.context<TrpcContext>().create({
     };
   },
 });
+
+/**
+ * Step 41: what an error says to the person. Input mistakes: the first one,
+ * in words. Unexpected failures (a thrown Error the code didn't mean to show):
+ * a plain sentence; the details are in the server log (boot.ts onError).
+ */
+export function friendlyMessage(error: { code: string; message: string; cause?: unknown }): string {
+  const cause = error.cause as { name?: string; issues?: { path: (string | number)[]; message: string }[] } | undefined;
+  if (cause instanceof ZodError || (cause?.name === "ZodError" && Array.isArray(cause.issues))) {
+    const first = cause.issues?.[0];
+    if (!first) return "Something in the request isn't right.";
+    const where = first.path.filter((p) => typeof p === "string").join(" → ");
+    return where ? `Check ${where}: ${first.message}` : first.message;
+  }
+  if (error.code === "INTERNAL_SERVER_ERROR" && cause && !(cause instanceof TRPCError) && cause.name !== "TRPCError") {
+    return "Something went wrong on our side. Try again in a moment; if it keeps happening, tell the server's admin.";
+  }
+  return error.message;
+}
 
 export const router          = t.router;
 export const publicProcedure = t.procedure;
@@ -296,7 +321,60 @@ export function permittedProc(permission: Permission) {
       });
     }
     return next({ ctx });
+  }).use(async ({ ctx, path, type, next, getRawInput }) => {
+    // Step 40: inside a shared team, the member's team role narrows what they
+    // may do. Reads are open to every member; the rest is checked here.
+    if (!teamGuarded(permission)) return next();
+    const teamRole = await teamRoleOf(ctx.user.id, ctx.session.activeOrgId);
+    const problem = teamRoleProblem(teamRole, permission);
+    if (problem) throw new TRPCError({ code: "FORBIDDEN", message: problem });
+    const result = await next();
+    // Changes made by a team member feed the team's "who changed what" list.
+    if (type === "mutation" && result.ok && teamRole && teamRole.shared) {
+      const raw = (await getRawInput().catch(() => null)) as { id?: unknown; uuid?: unknown } | null;
+      const target = typeof raw?.id === "string" ? raw.id : typeof raw?.uuid === "string" ? raw.uuid : "";
+      await emitAuditLog(db, {
+        orgId:        teamRole.orgId,
+        actorId:      ctx.user.id,
+        actorType:    "user",
+        action:       `team.${path}`,
+        resourceType: "bot_project",
+        resourceId:   target.slice(0, 36),
+      });
+    }
+    return result;
   });
+}
+
+const TEAM_READS = new Set<string>(["bots:read", "bots:read_logs"]);
+function teamGuarded(permission: Permission): boolean {
+  return (permission.startsWith("bots:") && !TEAM_READS.has(permission)) || permission === "org:update";
+}
+
+/** The caller's role in the org this request is for (the same org resolveOrgId picks). */
+async function teamRoleOf(userId: number, activeOrgId: number | null): Promise<{ orgId: number; role: string; shared: boolean } | null> {
+  const rows = await db
+    .select({ orgId: schema.orgMembers.orgId, role: schema.orgMembers.teamRole })
+    .from(schema.orgMembers)
+    .where(eq(schema.orgMembers.userId, userId))
+    .orderBy(schema.orgMembers.joinedAt);
+  const row = rows.find((r) => r.orgId === activeOrgId) ?? rows[0];
+  if (!row) return null;
+  const others = await db
+    .select({ id: schema.orgMembers.id })
+    .from(schema.orgMembers)
+    .where(eq(schema.orgMembers.orgId, row.orgId))
+    .limit(2);
+  return { orgId: row.orgId, role: row.role, shared: others.length > 1 };
+}
+
+export function teamRoleProblem(teamRole: { role: string } | null, permission: Permission): string | null {
+  if (!teamRole) return null;
+  if (teamRole.role === "viewer") return "You can look at this team's bots, but a viewer can't change them. Ask the team owner for editor access.";
+  if (teamRole.role === "editor" && (permission === "bots:delete" || permission === "org:update")) {
+    return "Only the team owner can do this.";
+  }
+  return null;
 }
 
 // ─── Structural Admin Audit (M-04) ────────────────────────────────────────────

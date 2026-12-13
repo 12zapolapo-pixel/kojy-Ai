@@ -1,0 +1,21 @@
+# Step 42: just the databases, for running KojyAI from source (scripts/dev-setup.sh).
+# Postgres on localhost:5432 and Redis on localhost:6379, with dev passwords.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: kojyai
+      POSTGRES_PASSWORD: kojyai-dev
+      POSTGRES_DB: kojyai
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [devpg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kojyai -d kojyai"]
+      interval: 2s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--requirepass", "kojyai-dev"]
+    ports: ["127.0.0.1:6379:6379"]
+volumes:
+  devpg:

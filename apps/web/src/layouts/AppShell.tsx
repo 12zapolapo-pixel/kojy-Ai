@@ -27,8 +27,8 @@
  * MOBILE (<768px): the sidebar is replaced by a bottom tab bar.
  */
 
+import { TeamSwitcher } from "../features/settings/TeamSettings";
 import { useState, useEffect } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuthStore } from "../state/authStore";
 import { useNotificationStore } from "../state/notificationStore";
@@ -71,18 +71,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="relative flex-1 flex flex-col min-w-0 overflow-hidden">
         <MobileTopBar onSearch={() => setCommandOpen(true)} />
         <main className="relative flex-1 overflow-hidden">
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={location.pathname.startsWith("/studio") ? "/studio" : location.pathname}
-              className="h-full"
-              initial={motionOk ? { opacity: 0, y: 8 } : false}
-              animate={{ opacity: 1, y: 0 }}
-              exit={motionOk ? { opacity: 0 } : { opacity: 1 }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            >
-              {children}
-            </motion.div>
-          </AnimatePresence>
+          {/* Step 42: a CSS fade-in when the page changes (framer-motion was 114 KB for this alone). */}
+          <div key={location.pathname.startsWith("/studio") ? "/studio" : location.pathname} className={clsx("h-full", motionOk && "page-in")}>
+            {children}
+          </div>
         </main>
         <MobileBottomNav />
       </div>
@@ -195,12 +187,10 @@ function Sidebar({ collapsed, onToggle, onSearch }: { collapsed: boolean; onTogg
         <SideLink to="/settings" icon="gear" label="Settings" collapsed={collapsed} />
         <MoreSection collapsed={collapsed}>
           <SideLink to="/bots" icon="bot" label="JS bots (classic)" collapsed={collapsed} />
-          <SideLink to="/intelligence" icon="spark" label="Intelligence" collapsed={collapsed} />
-          <SideLink to="/marketplace" icon="store" label="Marketplace" collapsed={collapsed} />
-          <SideLink to="/security" icon="shield" label="Security" collapsed={collapsed} />
         </MoreSection>
       </div>
 
+      <TeamSwitcher collapsed={collapsed} />
       <div className={clsx("flex items-center gap-2.5 mx-3 mb-3 pt-3 px-1.5 border-t border-line", collapsed && "flex-col")}>
         <UserAvatar name={name} />
         {!collapsed && (

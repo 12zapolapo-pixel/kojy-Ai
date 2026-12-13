@@ -14,6 +14,7 @@ a bot whose entrypoint is a start command (`run: python main.py`) can be any
 long-running program, e.g. a Discord or Telegram bot, with the same Run/Stop,
 console, crash restarts and secrets.
 Status of each part: [docs/ROADMAP.md](docs/ROADMAP.md).
+Security (sandbox, firewall, accounts, abuse) and the pre-launch pen-test checklist: [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Run it on a server
 
@@ -23,7 +24,7 @@ Cloud's free Arm VM. Step-by-step guide: **[docs/DEPLOY_ORACLE.md](docs/DEPLOY_O
 Short version:
 
 ```bash
-git clone https://github.com/jaythegreat1/Kojy-ai.git && cd Kojy-ai
+git clone https://github.com/12zapolapo-pixel/kojy-Ai.git && cd kojy-Ai
 ./scripts/setup-env.sh          # creates .env with fresh secrets
 docker compose up -d --build    # website, API, worker, runner, Postgres, Redis
 ```
@@ -40,7 +41,7 @@ packages/
   db/       Postgres schema (Drizzle) + migrations — shared by api and worker
   shared/   Types, events, permissions, AI provider, crypto
   engine/   Highrise client, bot script sandbox, AI pipelines, personality/memory
-  security/ billing/ analytics/ ui/ contracts/ simulation/
+  security/ billing/ analytics/ ui/ contracts/
 infra/      Caddyfile (web front door: static site + /api and /ws proxy)
 scripts/    setup-env.sh, build-server.mjs (service bundler)
 tests/      unit, security, chaos, invariants, integration, e2e
@@ -56,18 +57,17 @@ browser ──► web (Caddy: HTTPS, website) ──/api, /ws──► api ─�
 
 ## Develop locally
 
-Needs Node 22.13+, pnpm 9, Postgres 16 with pgvector, and Redis 7.
+Needs Node 22.13+, pnpm 9, and Docker (for Postgres and Redis) or your own
+Postgres 16 with pgvector and Redis 7. Python 3.11 runs the bots.
 
 ```bash
-pnpm install
-cp .env.example .env    # then set DATABASE_URL, REDIS_URL, JWT_SECRET,
-                        # ENCRYPTION_KEY and GROQ_API_KEY (see comments inside)
-pnpm --filter @kojyai/api dev      # API on :3001 (applies DB migrations)
-pnpm --filter @kojyai/worker dev   # background jobs
-pnpm --filter @kojyai/runner dev   # Python bot runner (needs python3.11; set PYTHON_BIN)
-pnpm --filter @kojyai/web dev      # website on :5173 (proxies /api to :3001)
-pnpm db:seed                       # optional demo data (dev accounts)
+pnpm dev:setup    # checks tools, installs, writes .env, starts Postgres + Redis
+pnpm dev          # website :5173, API :3001, worker and runner
 ```
+
+Add an AI key to `.env` (`GROQ_API_KEY`, or Gemini, Mistral, OpenAI…) so Kojy
+can write code. The first account you make is the server's owner. Each app
+can also be started on its own, e.g. `pnpm --filter @kojyai/api dev`.
 
 Checks (the same ones CI runs):
 

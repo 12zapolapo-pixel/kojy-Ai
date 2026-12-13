@@ -11,8 +11,8 @@
  * "show me the logs" opens the Console.
  */
 
-import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Suspense, lazy, useEffect, useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import clsx from "clsx";
 import { trpc, trpcClient, type RouterOutputs } from "../../lib/trpc";
 import { ChatTab } from "../projects/ChatTab";
@@ -20,13 +20,22 @@ import { Header, CodeTab, ConsoleTab, SecretsTab, SettingsTab } from "../project
 import { DataTab } from "../projects/DataTab";
 import { ShellTab } from "../projects/ShellTab";
 import { GitTab } from "../projects/GitTab";
+import { ChecksTab } from "../projects/ChecksTab";
+import { AboutTab } from "../projects/AboutTab";
+import { RoomTab, isLauncherBot } from "../projects/RoomTab";
+import { DiscordTab, useIsDiscord } from "../projects/DiscordTab";
+// Step 42: the charts load only when the Stats panel opens.
+const BotStats = lazy(() => import("../analytics/AnalyticsPage").then((m) => ({ default: m.BotStats })));
+import { HistorySection } from "../projects/HistorySection";
+import { TestRoomTab } from "../projects/TestRoomTab";
 import { StatusBadge } from "../projects/StatusBadge";
 import { NewBot } from "./NewBot";
+import { FirstTour } from "./FirstTour";
 
 type BotItem = RouterOutputs["studio"]["bots"][number];
-type Panel = "console" | "code" | "shell" | "git" | "data" | "secrets" | "settings";
+type Panel = "console" | "discord" | "room" | "stats" | "about" | "checks" | "test" | "code" | "shell" | "git" | "data" | "secrets" | "settings";
 const PANELS: { id: Panel; label: string }[] = [
-  { id: "console", label: "Console" }, { id: "code", label: "Code" }, { id: "shell", label: "Shell" }, { id: "git", label: "Git" },
+  { id: "console", label: "Console" }, { id: "discord", label: "Discord" }, { id: "room", label: "Room" }, { id: "stats", label: "Stats" }, { id: "about", label: "About" }, { id: "checks", label: "Checks" }, { id: "test", label: "Test room" }, { id: "code", label: "Code" }, { id: "shell", label: "Shell" }, { id: "git", label: "Git" },
   { id: "data", label: "Data" }, { id: "secrets", label: "Secrets" }, { id: "settings", label: "Settings" },
 ];
 
@@ -39,7 +48,7 @@ export default function StudioPage() {
       {/* The bot list lives in the app sidebar (layouts/AppShell). */}
       <div className="flex-1 min-w-0 flex flex-col min-h-0">
         {kind === "new" ? <NewBot />
-          : kind === "p" && id ? <PythonBot id={id} />
+          : kind === "p" && id ? <><PythonBot id={id} /><FirstTour /></>
           : kind === "j" && id ? <JsBot id={id} />
           : <StudioHome bots={bots.data ?? []} />}
       </div>
@@ -81,13 +90,17 @@ function Split({ chat, panel, panelTabs, active, chatFocus }: {
 function PythonBot({ id }: { id: string }) {
   const navigate = useNavigate();
   const project = trpc.projects.get.useQuery({ id }, { refetchInterval: 4000 });
-  const [panel, setPanel] = useState<Panel>("console");
+  // Step 39: Ctrl+K results open a panel (and a file) with ?panel=code&file=…
+  const [params] = useSearchParams();
+  const [panel, setPanel] = useState<Panel>(() => (PANELS.some((x) => x.id === params.get("panel")) ? params.get("panel") as Panel : "console"));
+  useEffect(() => { const want = params.get("panel"); if (want && PANELS.some((x) => x.id === want)) setPanel(want as Panel); }, [params]);
   // The shell stays open (hidden) while other panels are shown, once opened.
   const [shellOpened, setShellOpened] = useState(false);
   useEffect(() => { if (panel === "shell") setShellOpened(true); }, [panel]);
   useEffect(() => { setShellOpened(false); }, [id]);
   const [kojyPanel, setKojyPanel] = useState<string | undefined>();
   const [chatFocus, setChatFocus] = useState<number | undefined>();
+  const isDiscord = useIsDiscord(id);
 
   if (project.isLoading) return <p className="p-6 text-sm text-ink-3">Loading…</p>;
   if (project.isError || !project.data) {
@@ -116,7 +129,7 @@ function PythonBot({ id }: { id: string }) {
         chat={<ChatTab key={p.id} project={p} onPanel={showPanel} />}
         panelTabs={
           <div className="flex gap-5 px-5 border-b border-line overflow-x-auto">
-            {PANELS.map((t) => (
+            {PANELS.filter((t) => (t.id === "discord" ? isDiscord : t.id !== "room" || isLauncherBot(p.entrypoint))).map((t) => (
               <button key={t.id} onClick={() => setPanel(t.id)} aria-pressed={panel === t.id}
                 className={clsx("h-12 text-[14.5px] font-semibold border-b-2 -mb-px whitespace-nowrap transition-colors", panel === t.id ? "border-co text-ink" : "border-transparent text-ink-2 hover:text-ink")}>
                 {t.label}
@@ -132,7 +145,13 @@ function PythonBot({ id }: { id: string }) {
               </div>
             )}
             {panel === "console" ? <ConsoleTab key={`c-${p.id}`} project={p} onAskKojy={askKojy} />
-            : panel === "code" ? <CodeTab key={`k-${p.id}`} project={p} />
+            : panel === "test" ? <TestRoomTab key={`x-${p.id}`} projectId={p.id} />
+            : panel === "discord" ? <DiscordTab key={`dc-${p.id}`} projectId={p.id} running={p.status === "running"} />
+            : panel === "room" ? <RoomTab key={`rm-${p.id}`} projectId={p.id} running={p.status === "running"} />
+            : panel === "stats" ? <div key={`st-${p.id}`} className="h-full overflow-y-auto p-5"><HistorySection projectId={p.id} />{isLauncherBot(p.entrypoint) && <Suspense fallback={null}><BotStats projectId={p.id} /></Suspense>}</div>
+            : panel === "about" ? <AboutTab key={`a-${p.id}`} projectId={p.id} />
+            : panel === "checks" ? <ChecksTab key={`r-${p.id}`} projectId={p.id} />
+            : panel === "code" ? <CodeTab key={`k-${p.id}`} project={p} initialFile={params.get("file")} />
             : panel === "git" ? <GitTab key={`g-${p.id}`} projectId={p.id} />
             : panel === "data" ? <DataTab key={`d-${p.id}`} projectId={p.id} />
             : panel === "secrets" ? <SecretsTab key={`s-${p.id}`} project={p} />

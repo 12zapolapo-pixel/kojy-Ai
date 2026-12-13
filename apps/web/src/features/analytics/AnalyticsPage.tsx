@@ -84,6 +84,31 @@ export default function AnalyticsPage() {
   );
 }
 
+/** Step 30: one bot's room stats on its own page (the same dashboard, just this bot). */
+export function BotStats({ projectId }: { projectId: string }) {
+  const [days, setDays] = useState(7);
+  const input = { days, tzOffsetMin: new Date().getTimezoneOffset(), bot: { kind: "python" as const, id: projectId } };
+  const { data, isLoading, error } = trpc.analytics.activity.useQuery(input, { refetchInterval: 60_000 });
+  const t = data?.totals ?? {};
+  const chats = (t.chat ?? 0) + (t.whisper ?? 0);
+  const empty = !data || (chats === 0 && !t.join && !t.reply && !t.tip);
+  return (
+    <div className="h-full overflow-y-auto p-4 space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {RANGES.map((r) => (
+          <button key={r.days} onClick={() => setDays(r.days)}
+            className={clsx("px-3 py-1 rounded-lg border text-xs", days === r.days ? "bg-co/15 border-co/30 text-co-ink" : "border-line text-ink-3 hover:text-ink-2")}>{r.label}</button>
+        ))}
+        {data && !empty && <button onClick={() => downloadCsv(data)} className="px-3 py-1 rounded-lg border border-line text-xs text-ink-3 hover:text-ink">⬇ CSV</button>}
+      </div>
+      {isLoading ? <p className="text-sm text-ink-3">Loading…</p>
+        : error ? <p className="text-sm text-red-700">{error.message}</p>
+        : empty ? <p className="text-sm text-ink-3">No room activity in this period yet. Numbers appear as soon as the running bot sees people chat, join or tip.</p>
+        : <Dashboard data={data} chats={chats} days={days} oneBot />}
+    </div>
+  );
+}
+
 /** "+25%" / "−10%" against the previous period, or "new" when it was 0. Null: nothing to compare with. */
 export function change(now: number, before: number | null | undefined): { text: string; up: boolean } | null {
   if (before === null || before === undefined) return null;

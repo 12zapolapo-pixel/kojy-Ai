@@ -31,6 +31,7 @@ import type { Server as HttpServer } from "http";
 
 import { appRouter } from "./router.js";
 import { createContext } from "./trpc.js";
+import { runInRequestScope } from "./events/requestScope.js";
 import { initWebSocketGateway } from "./websocket/gateway.js";
 import { initTerminalGateway } from "./websocket/terminal.js";
 import { routeUpgrades } from "./websocket/upgrade.js";
@@ -41,9 +42,12 @@ import { resolveClientIp, getTrustedProxies } from "./utils/clientIp.js";
 // NOTE: initJobQueues lives in apps/worker — the API process only enqueues jobs,
 // it never initialises queue workers. Removing the dead import prevents a boot crash.
 import { connectDB } from "./db/client.js";
-import { connectRedis } from "./utils/redis.js";
+import { connectRedis, getRedis } from "./utils/redis.js";
+import { FOLDER_KEY, PROJECTS_DIR, folderId, type FolderAnnouncement } from "@kojyai/shared/projects";
 import { handleStripeWebhook } from "./modules/billing/webhook.js";
 import { radioRoutes } from "./modules/radio/routes.js";
+import { botWebRoutes } from "./modules/projects/web.js";
+import { allowedOrigins } from "./utils/origins.js";
 
 
 const log = createLogger("boot");
@@ -70,9 +74,15 @@ for (const key of REQUIRED_ENV) {
 // three works; this matches resolveAIProvider()'s own auto-selection order
 // in packages/engine/src/runtime/AIProvider.ts, so don't hardcode Groq here.
 const AI_PROVIDER_KEYS = ["GROQ_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY"];
+// Kojy (the coder) also runs on Gemini keys and on gateways (LiteLLM, Cerebras…):
+// those alone are enough to start; only the bots' built-in AI replies need one of the three.
+const KOJY_ONLY_KEYS = ["AGENT_API_KEY", "AGENT_API_KEYS", "LITELLM_API_KEY", "CEREBRAS_API_KEY", "SAMBANOVA_API_KEY", "GITHUB_MODELS_API_KEY", "OPENROUTER_API_KEY", "GONKAROUTER_API_KEY"];
 if (!AI_PROVIDER_KEYS.some((key) => process.env[key])) {
-  log.fatal(`Missing required env: at least one of ${AI_PROVIDER_KEYS.join(", ")} must be set. Check .env.example.`);
-  process.exit(1);
+  if (!KOJY_ONLY_KEYS.some((key) => process.env[key])) {
+    log.fatal(`Missing required env: at least one AI key must be set (${[...AI_PROVIDER_KEYS, ...KOJY_ONLY_KEYS].join(", ")}). Check .env.example.`);
+    process.exit(1);
+  }
+  log.warn(`Only Kojy's AI keys are set: bots' built-in AI replies need one of ${AI_PROVIDER_KEYS.join(", ")}.`);
 }
 
 // SECURITY FIX (L-29): Stripe credentials were never checked at startup. A missing
@@ -192,11 +202,14 @@ app.use(
   }),
 );
 
-// CORS — locked to FRONTEND_URL in production
+// CORS: an explicit allow-list (FRONTEND_URL + CORS_ORIGINS; never "*").
+// Auth is a Bearer token, never a cookie, so other sites can't make signed-in
+// requests at all (no CSRF); CORS only decides who may read responses.
+const ORIGINS = allowedOrigins();
 app.use(
   "*",
   cors({
-    origin: process.env.FRONTEND_URL ?? "http://localhost:5173",
+    origin: (origin) => (ORIGINS.includes(origin) ? origin : null),
     credentials: true,
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["Content-Type", "Authorization", "x-trpc-source"],
@@ -232,7 +245,10 @@ app.post("/stripe/webhook", async (c) => {
   return c.json(body, status as any);
 });
 
-// tRPC — all API procedures live here
+// tRPC — all API procedures live here. Each request runs in a scope that
+// knows its address and browser, so every audit row records where it came from.
+app.use("/trpc/*", (c, next) =>
+  runInRequestScope({ ip: getClientIp(c), userAgent: c.req.header("user-agent") ?? null }, () => next()));
 app.use(
   "/trpc/*",
   trpcServer({
@@ -267,6 +283,7 @@ app.get("/client-config", (c) => c.json({ sentryDsn: (process.env.SENTRY_DSN_WEB
 // KojyAI Radio: a bot's own radio station for its Highrise room (public
 // playlist and stream; requests need the bot's radio key).
 app.route("/radio", radioRoutes);
+app.route("/b", botWebRoutes); // step 34: bots' web addresses
 
 // Health check — used by load balancer and k8s readiness probe
 app.get("/health", async (c) => {
@@ -289,6 +306,17 @@ async function main() {
     log.info("Redis connected");
   } catch (err) {
     log.warn({ err }, "Redis unavailable — WS fan-out disabled, rate limiting degraded");
+  }
+
+  // Announce the bot folder, so a runner pointed at another folder refuses
+  // to start instead of running old or missing code (see folders.ts).
+  try {
+    const id = folderId(PROJECTS_DIR, true);
+    const announcement: FolderAnnouncement = { id: id!, path: PROJECTS_DIR, at: Date.now() };
+    await getRedis()?.set(FOLDER_KEY, JSON.stringify(announcement));
+    log.info({ projectsDir: PROJECTS_DIR }, "Bot files folder");
+  } catch (err) {
+    log.warn({ err, projectsDir: PROJECTS_DIR }, "Could not announce the bot files folder");
   }
 
   // HTTP + WS Server

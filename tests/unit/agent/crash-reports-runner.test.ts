@@ -51,7 +51,7 @@ describe("crash reports", () => {
 
   it("decide the incident: phase from the report, a survived error isn't fatal, the cause is kept for Kojy", () => {
     const c = classifyExit({ tail: [], how: "code 1", ranForMs: 1000, report: keyError });
-    expect(c).toMatchObject({ category: "code", phase: "in_room", fatal: true, summary: "KeyError: '…' in lookup (highrise_bot/bot.py)" });
+    expect(c).toMatchObject({ category: "code", phase: "in_room", fatal: true, summary: "KeyError: 'amy' in lookup (highrise_bot/bot.py)" });
     const survived = classifyExit({ tail: [], how: "kept running", ranForMs: 0, report: { ...keyError, k: "error", fatal: false } });
     expect(survived).toMatchObject({ category: "code", fatal: false, signature: c.signature });
     const withCause = reportToTail({ ...keyError, cause: { line: "ValueError: invalid literal for int() with base 10: 'x'", frame: { file: "shop.py", line: 4, func: "price" } } });

@@ -53,14 +53,23 @@ export const AUTOMATIC_RUN_LOCKED: Record<string, string> = {
  * tools, smaller requests, more AI keys that can take them.
  */
 export const AUTOMATIC_RUN_TOOLS = new Set([
-  "list_files", "read_file", "search_code", "edit_file", "multi_edit", "write_file", "append_file", "check_code", "test_in_room", "test_discord", "run_saved_tests",
+  "list_files", "read_file", "search_code", "edit_file", "multi_edit", "write_file", "append_file", "check_code", "test_in_room", "test_discord", "test_telegram", "run_saved_tests",
   "get_logs", "bot_control", "find_env_vars", "find_emotes", "discord_check", "work_log", "search_chat",
   "find_symbol", "inspect_package",
 ]);
 
-/** The tool specs an automatic run gets. */
-export function automaticTools<T extends { function: { name: string } }>(specs: T[]): T[] {
-  return specs.filter((t) => AUTOMATIC_RUN_TOOLS.has(t.function.name));
+/** Each fake world's test tool, and the bots it's for. */
+const PLATFORM_TESTS: Record<string, string> = { test_in_room: "highrise", test_discord: "discord", test_telegram: "telegram" };
+
+/** The tool specs an automatic run gets: with the bot's platform known, only its own test tool. */
+export function automaticTools<T extends { function: { name: string } }>(specs: T[], platform?: string): T[] {
+  return specs.filter((t) => {
+    const name = t.function.name;
+    if (!AUTOMATIC_RUN_TOOLS.has(name)) return false;
+    const testFor = PLATFORM_TESTS[name];
+    if (!testFor) return true;
+    return platform && platform !== "other" ? testFor === platform : name !== "test_telegram";
+  });
 }
 
 /** Kinds of code an automatic fix may not add (counted before and after the change). */
@@ -148,6 +157,15 @@ export function normalizeError(line: string): string {
     .replace(/\b\d+(\.\d+)?\b/g, "N")
     .replace(/\s+/g, " ")
     .slice(0, 200);
+}
+
+/**
+ * An error line as the owner should read it: the real numbers, addresses and
+ * names kept ("Cannot connect to host highrise.game:443"). normalizeError's
+ * N and '…' are only for grouping repeats under one key, never for showing.
+ */
+export function readableError(line: string): string {
+  return undecorate(line).trim().replace(/\s+/g, " ").slice(0, 200);
 }
 
 /** Where in the bot's own code an error happened ("bot.py:302 in on_user_join"), from its traceback lines. */

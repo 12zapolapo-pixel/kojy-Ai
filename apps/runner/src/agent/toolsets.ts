@@ -19,7 +19,7 @@ import type { ToolSpec } from "./groq.js";
  */
 export const CORE_TOOLS = new Set([
   "list_files", "read_file", "search_code", "edit_file", "multi_edit", "write_file", "append_file",
-  "check_code", "test_in_room", "test_discord", "run_saved_tests", "get_logs", "bot_control",
+  "check_code", "test_in_room", "test_discord", "test_telegram", "run_saved_tests", "get_logs", "bot_control",
   "run_command", "run_python", "fetch_url", "propose_plan", "update_todo", "remember", "open_panel",
   "work_log", "search_chat", "load_tools",
 ]);
@@ -36,9 +36,9 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; words
     words: /\b(errors?|crash\w*|bugs?|bugg\w*|broke\w*|fail\w*|traceback|exceptions?|disconnect\w*|offline|fix\w*|wrong|issues?|problems?|freez\w*|frozen|stuck|stopp?ed)\b|doesn.?t work|not work|isn.?t work|not respond|isn.?t answer|won.?t (start|connect|work|run)/,
   },
   testing: {
-    about: "testing: call_function, run_unit_tests, save_test, test_in_room, test_discord",
-    tools: ["call_function", "run_unit_tests", "save_test", "test_in_room", "test_discord"],
-    words: /\b(tests?|testing|verify)\b|try it|check (that )?it works/,
+    about: "testing: list_commands, test_commands, safe_refactor, report_card, call_function, run_unit_tests, save_test, test_in_room, test_discord, test_telegram",
+    tools: ["list_commands", "test_commands", "safe_refactor", "report_card", "call_function", "run_unit_tests", "save_test", "test_in_room", "test_discord", "test_telegram"],
+    words: /\b(tests?|testing|verify|refactor\w*|restructur\w*|reorgani[sz]\w*)\b|split (?:this|the|it|my|bot|code|file)|into (?:cogs|modules|files)|try it|report card|health ?check|is it ready|check (that )?it works|\b(what|which|list( all)?|all( the)?|every|my|its) (slash )?commands\b/,
   },
   quality: {
     about: "code quality and speed: lint_code, code_metrics, type_check, profile_code, benchmark, bot_resources, format_code, optimize_query",
@@ -60,10 +60,15 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; words
     tools: ["find_emotes"],
     words: /\b(emotes?|danc\w*|wave|waving|animations?|poses?|kiss\w*|hugs?|clap\w*)\b/,
   },
+  radio: {
+    about: "KojyAI's radio (music for the room): connect_radio",
+    tools: ["connect_radio"],
+    words: /\b(radio|music|songs?|dj|playlist|stream|spotify|jamendo|np|now playing)\b|!play\b/,
+  },
   web: {
-    about: "the web: web_search, http_request, add_package",
-    tools: ["web_search", "http_request", "add_package"],
-    words: /\b(api|apis|https?|web|websites?|search|docs|documentation|urls?|online|internet|google|weather|openai|groq)\b|look ?up/,
+    about: "the web and packages: web_search, http_request, add_package, update_packages",
+    tools: ["web_search", "http_request", "add_package", "update_packages"],
+    words: /\b(api|apis|https?|web|websites?|search|docs|documentation|urls?|online|internet|google|weather|openai|groq)\b|look ?up|packages?|librar(y|ies)|dependenc\w+|requirements|upgrade|outdated|vulnerab\w+|security/,
   },
 };
 

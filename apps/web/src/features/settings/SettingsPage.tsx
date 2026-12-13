@@ -5,7 +5,9 @@
  * Only shows what the API can actually do today:
  *   Account   — your details from auth.me (read-only; there is no update endpoint yet)
  *   Plan      — billing, only when it's switched on (system.features.billing)
- *   Security  — change password (signs out every device, by design) and sign out here
+ *   Team      — members, roles, invites and who changed what (step 40)
+ *   Security  — password, two-step sign-in, signed-in devices, account activity (step 41)
+ *   AI        — admins: each AI model, today's use, and a Test button (keys are never shown)
  *   Your data — download everything (gdpr.exportMyData) or delete the account
  *               (gdpr.eraseMyData, which requires a typed confirmation phrase)
  *
@@ -19,24 +21,34 @@ import { getQueryKey } from "@trpc/react-query";
 import { trpc, trpcClient } from "../../lib/trpc";
 import { useAuthStore } from "../../state/authStore";
 import clsx from "clsx";
+import { AiSettings } from "./AiSettings";
+import { TeamSettings } from "./TeamSettings";
+import { ActivityCard, DevicesCard, TwoStepCard } from "./SecurityExtras";
+import { getTheme, setTheme, type Theme } from "../../lib/theme";
 
-type Tab = "account" | "billing" | "security" | "data";
+type Tab = "account" | "team" | "billing" | "security" | "ai" | "data";
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "account",  label: "Account",        icon: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5" },
+  { id: "team",     label: "Team",           icon: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5M16 4.5a3.5 3.5 0 0 1 0 6.5M18 15c1.8.6 3 2.4 3.5 5" },
   { id: "billing",  label: "Plan & billing", icon: "M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18M7 15h4" },
   { id: "security", label: "Security",       icon: "M5 11h14v9H5zM8 11V8a4 4 0 0 1 8 0v3" },
+  { id: "ai",       label: "AI",             icon: "M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM10 10h4v4h-4z" },
   { id: "data",     label: "Your data",      icon: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" },
 ];
 
 const CONFIRM_PHRASE = "DELETE MY ACCOUNT";
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<Tab>("account");
+  const [tab, setTab] = useState<Tab>(() => {
+    const asked = new URLSearchParams(window.location.search).get("tab");
+    return TABS.some((t) => t.id === asked) ? asked as Tab : "account";
+  });
   const user = useAuthStore((s) => s.user);
   // Billing is optional (Stripe off by default): hide the section unless it's on.
   const features = trpc.system.features.useQuery(undefined, { staleTime: 5 * 60_000 });
-  const tabs = TABS.filter((t) => t.id !== "billing" || features.data?.billing);
+  const isAdmin = user?.role === "admin" || user?.role === "superadmin";
+  const tabs = TABS.filter((t) => (t.id !== "billing" || features.data?.billing) && (t.id !== "ai" || isAdmin));
 
   return (
     <div className="h-full overflow-y-auto">
@@ -56,8 +68,10 @@ export default function SettingsPage() {
 
           <div className="flex-[999_1_480px] min-w-0 space-y-5" key={tab}>
             {tab === "account"  && <AccountSettings user={user} />}
+            {tab === "team"     && <TeamSettings />}
             {tab === "billing"  && features.data?.billing && <BillingSettings user={user} />}
             {tab === "security" && <SecuritySettings />}
+            {tab === "ai"       && isAdmin && <AiSettings />}
             {tab === "data"     && <DataSettings />}
           </div>
         </div>
@@ -69,20 +83,69 @@ export default function SettingsPage() {
 // ─── Account ──────────────────────────────────────────────────────────────────
 
 function AccountSettings({ user }: { user: any }) {
+  // Step 39: the details can be changed here, and the theme chosen.
+  const setUser = useAuthStore((st) => st.setUser);
+  const [username, setUsername] = useState<string>(user?.username ?? "");
+  const [displayName, setDisplayName] = useState<string>(user?.displayName ?? "");
+  const [timezone, setTimezone] = useState<string>(user?.timezone ?? "UTC");
+  const [email, setEmail] = useState<string>(user?.email ?? "");
+  const [password, setPassword] = useState("");
+  const [theme, setThemeState] = useState<Theme>(getTheme());
+  const zones = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.("timeZone") ?? ["UTC"];
+  const refresh = async () => { const me = await trpcClient.auth.me.query(); setUser({ ...user, ...me }); };
+  const profile = useMutation({
+    mutationFn: () => trpcClient.auth.updateProfile.mutate({ username: username.trim(), displayName: displayName.trim() || null, timezone }),
+    onSuccess: () => void refresh(),
+  });
+  const changeEmail = useMutation({
+    mutationFn: () => trpcClient.auth.changeEmail.mutate({ email: email.trim(), password }),
+    onSuccess: () => { setPassword(""); void refresh(); },
+  });
+  const tzId = useId();
+
   return (
-    <Card title="Account" sub="Your details in KojyAI.">
-      <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-        <Detail label="Email" value={user?.email} />
-        <Detail label="Username" value={user?.username} />
-        <Detail label="Display name" value={user?.displayName || "Not set"} muted={!user?.displayName} />
-        <Detail label="Plan" value={user?.tier ? String(user.tier).replace(/^\w/, (c: string) => c.toUpperCase()) : undefined} />
-        <Detail label="Language" value={user?.locale} />
-        <Detail label="Timezone" value={user?.timezone} />
-      </dl>
-      <p className="mt-5 pt-4 border-t border-line text-[13.5px] text-ink-2">
-        Changing these here isn’t available yet. Your password lives under Security.
-      </p>
-    </Card>
+    <>
+      <Card title="Account" sub="Your details in KojyAI.">
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); profile.mutate(); }}>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Username" value={username} onChange={setUsername} autoComplete="username" />
+            <Field label="Display name" value={displayName} onChange={setDisplayName} help="Shown instead of your username, if set." />
+          </div>
+          <div>
+            <label htmlFor={tzId} className="block mb-1.5 text-sm font-semibold text-ink">Timezone</label>
+            <select id={tzId} value={timezone} onChange={(e) => setTimezone(e.target.value)} className={inputCls}>
+              {(zones.includes(timezone) ? zones : [timezone, ...zones]).map((z) => <option key={z} value={z}>{z}</option>)}
+            </select>
+          </div>
+          {profile.isError && <p className={errorBox} role="alert">{(profile.error).message}</p>}
+          {profile.isSuccess && <p className={noteBox} role="status">Saved.</p>}
+          <button type="submit" className={primaryBtn} disabled={profile.isPending || username.trim().length < 3}>{profile.isPending ? "Saving…" : "Save"}</button>
+        </form>
+        <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2 pt-4 border-t border-line">
+          <Detail label="Plan" value={user?.tier ? String(user.tier).replace(/^\w/, (c: string) => c.toUpperCase()) : undefined} />
+          <Detail label="Language" value={user?.locale} />
+        </dl>
+      </Card>
+
+      <Card title="Email" sub="Where KojyAI sends sign-in codes and alerts.">
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); changeEmail.mutate(); }}>
+          <Field label="Email" type="email" value={email} onChange={setEmail} autoComplete="email" />
+          <Field label="Your password" type="password" value={password} onChange={setPassword} autoComplete="current-password" help="To confirm it's you." />
+          {changeEmail.isError && <p className={errorBox} role="alert">{(changeEmail.error).message}</p>}
+          {changeEmail.isSuccess && <p className={noteBox} role="status">Email changed.</p>}
+          <button type="submit" className={lineBtn} disabled={changeEmail.isPending || !password || email.trim() === user?.email}>{changeEmail.isPending ? "Changing…" : "Change email"}</button>
+        </form>
+      </Card>
+
+      <Card title="Appearance" sub="Kept in this browser.">
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Theme">
+          {([["light", "Light"], ["dark", "Dark"], ["system", "Same as my device"]] as const).map(([t, label]) => (
+            <button key={t} type="button" role="radio" aria-checked={theme === t} onClick={() => { setTheme(t); setThemeState(t); }}
+              className={clsx("h-10 px-4 rounded-[10px] border text-[14.5px] font-semibold", theme === t ? "bg-co text-white border-co" : "border-line-strong text-ink")}>{label}</button>
+          ))}
+        </div>
+      </Card>
+    </>
   );
 }
 
@@ -183,21 +246,24 @@ function SecuritySettings() {
   return (
     <>
       <Card title="Password" sub="Changing it signs you out on every device, this one too.">
-        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (currentPw && newPw.length >= 8) mutation.mutate(); }}>
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (currentPw && newPw.length >= 12) mutation.mutate(); }}>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Current password" type="password" value={currentPw} onChange={setCurrentPw} autoComplete="current-password" />
-            <Field label="New password" type="password" value={newPw} onChange={setNewPw} autoComplete="new-password" help="At least 8 characters." />
+            <Field label="New password" type="password" value={newPw} onChange={setNewPw} autoComplete="new-password" help="At least 12 characters, not a common password." />
           </div>
           {mutation.isError && <p className={errorBox} role="alert">{(mutation.error as any)?.message ?? "The password didn’t change. Try again."}</p>}
           {mutation.isSuccess && <p className={noteBox} role="status">Password changed. Signing you out…</p>}
-          <button type="submit" disabled={mutation.isPending || !currentPw || newPw.length < 8} className={primaryBtn}>
+          <button type="submit" disabled={mutation.isPending || !currentPw || newPw.length < 12} className={primaryBtn}>
             {mutation.isPending ? "Updating…" : "Update password"}
           </button>
         </form>
       </Card>
+      <TwoStepCard />
+      <DevicesCard />
       <Card title="This device" sub="Sign out here. Your bots keep running." action={
         <button onClick={() => void logout()} className={lineBtn}>Sign out</button>
       } />
+      <ActivityCard />
     </>
   );
 }

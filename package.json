@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "turbo run dev",
+    "dev:setup": "bash scripts/dev-setup.sh",
     "start": "turbo run start",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
@@ -15,10 +16,13 @@
     "test:coverage": "vitest run --coverage",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:e2e": "pnpm --filter @kojyai/web test:e2e",
+    "test:e2e:stack": "vitest run --config vitest.e2e.config.ts",
+    "fake-ai": "node scripts/fake-llm.mjs",
     "db:migrate": "pnpm --filter @kojyai/db db:migrate",
     "db:studio": "pnpm --filter @kojyai/db db:studio",
     "db:seed": "pnpm --filter @kojyai/api db:seed",
-    "db:generate": "pnpm --filter @kojyai/db db:generate"
+    "db:generate": "pnpm --filter @kojyai/db db:generate",
+    "check:bundle": "node scripts/check-bundle.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.5.0",

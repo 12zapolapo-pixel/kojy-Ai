@@ -17,30 +17,37 @@
  * Kojy's fixes, but the process lives on the host.
  */
 
-import type { ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { openForBot } from "./egress.js";
+import { spawnSync, type ChildProcess } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync, renameSync, appendFileSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import type { Database } from "@kojyai/db";
-import { botProjects, projectSecrets } from "@kojyai/db/schema";
+import { auditLogs, botJobs, botProjects, projectSecrets } from "@kojyai/db/schema";
+import { scanForAbuse } from "./abuse.js";
 import { decryptApiKey, radioToken } from "@kojyai/shared/crypto";
 import { ActivityRecorder, notifyUser, sendAlert } from "@kojyai/db";
 import { createLogger } from "./logger.js";
-import { grantDir, grantDirOnce, sandboxUid, spawnAs, type Sandboxed } from "./sandbox.js";
+import { captureAs, grantDir, grantDirOnce, sandboxUid, spawnAs, type Sandboxed } from "./sandbox.js";
+import { LOCK_AFTER_MS, hasLock, lockLines, usableLock, writeLock } from "./lockfile.js";
+import { checkPackageSite, explainPipFailure, type PackageSiteStatus } from "./pipErrors.js";
+import { HIGHRISE_SDK, baseRequirementsFor, describeInstallCheck, parseBrokenImports, parsePipCheck, venvHasHighriseSdk, type InstallCheck } from "./baseRequirements.js";
 import { CONNECTED_PREFIX, NOT_MODERATOR_MARK, PLATFORM_RESTART_LINE, ROOM_RIGHTS_PREFIX } from "./agent/botHealth.js";
 import { DISCORD_CONNECTED } from "./agent/discord.js";
 import { HostRunner, type HostRef, type HostRunnerOptions, type RunProject } from "./hostRunner.js";
 import { IncidentLedger, ROOM_TROUBLE, classifyExit, parseReport, reportToTail, type CrashReport, type Incident, type IncidentCategory } from "./incidents.js";
 import { askHighrise, highriseMessage, ownersRefusal, refusalAdvice, refusalKind, type HighriseAnswer } from "./roomDoctor.js";
+import { ResourceWatch } from "./limits.js";
 import { PresenceTracker, SILENT_MS, parsePresence, type PresenceEvent } from "./presence.js";
 import { lastException } from "./agent/autoFix.js";
-import { isStartCommand, restoreKnownGood, saveKnownGood, startCommand } from "@kojyai/shared/projects";
+import { botWebPath, botWebPort, isStartCommand, pythonFor, restoreKnownGood, saveKnownGood, startCommand, PROJECTS_DIR, VENVS_DIR } from "@kojyai/shared/projects";
 
 const log = createLogger("supervisor");
 
-export const PROJECTS_DIR = process.env.PROJECTS_DIR ?? "/app/projects";
-export const VENVS_DIR = process.env.VENVS_DIR ?? "/app/venvs";
+// One default with the API and the worker (see @kojyai/shared/projects folders.ts).
+export { PROJECTS_DIR, VENVS_DIR };
 const PYTHON_BIN  = process.env.PYTHON_BIN ?? "python3";
 export const LAUNCHER = path.join(path.dirname(new URL(import.meta.url).pathname), "launcher.py");
 /** check_code's loader check (see botcheck.py). */
@@ -48,6 +55,10 @@ export const BOTCHECK = path.join(path.dirname(new URL(import.meta.url).pathname
 /** check_code's missing-package finder (codecheck.py). */
 export const CODECHECK = path.join(path.dirname(new URL(import.meta.url).pathname), "codecheck.py");
 /** test_discord's fake Discord (discordtest.py). */
+/** Step 32: the Discord hook (kojy_hooks/sitecustomize.py) Python loads at start for start-command bots. */
+export const KOJY_HOOKS = path.join(path.dirname(new URL(import.meta.url).pathname), "kojy_hooks");
+/** test_telegram's fake Telegram (telegramtest.py, step 33). */
+export const TELEGRAMTEST = path.join(path.dirname(new URL(import.meta.url).pathname), "telegramtest.py");
 export const DISCORDTEST = path.join(path.dirname(new URL(import.meta.url).pathname), "discordtest.py");
 /** profile_code and benchmark (perftools.py). */
 export const PERFTOOLS = path.join(path.dirname(new URL(import.meta.url).pathname), "perftools.py");
@@ -60,6 +71,8 @@ export const HOSTSTART = path.join(path.dirname(new URL(import.meta.url).pathnam
 const LOG_DIR     = path.join(PROJECTS_DIR, ".logs");
 const LOG_MAX_BYTES = 2 * 1024 * 1024;
 const RESTART_DELAYS_S = [5, 15, 30, 60];
+/** Step 37: the gap between bots starting again after KojyAI restarts. */
+const RESTORE_GAP_MS = Number(process.env.KOJY_RESTORE_GAP_MS ?? 1500);
 /** A start that failed before the bot ran (pip, network, database): try again, slower. */
 const START_RETRY_DELAYS_S = [30, 120, 600, 1800];
 const HEALTHY_RUN_MS = 120_000;
@@ -106,18 +119,24 @@ const STUCK_AFTER_MS = 10 * 60_000;
 /** How often bots waiting for a free server on their bot host try again. */
 const PENDING_HOST_EVERY_MS = 30 * 60_000;
 
-/** Always installed next to the project's own requirements.txt. */
-const BASE_REQUIREMENTS = ["highrise-bot-sdk==25.1.0", "setuptools<82"];
+/**
+ * What a bot host installs next to a bot's requirements.txt. Hosts run
+ * Highrise bots only (start commands run here), so they always get the SDK;
+ * here each bot gets what its kind needs (baseRequirements.ts).
+ */
+const HOST_BASE_REQUIREMENTS = [HIGHRISE_SDK, "setuptools<82"];
+/** Where the post-install check's findings are kept (in the venv: they belong to that install). */
+export const INSTALL_CHECK_FILE = ".kojy-install-check.json";
 
 type ProjectRow = typeof botProjects.$inferSelect;
 type Status = ProjectRow["status"];
 
 /**
- * Host settings passed through to bots and pip (proxies, CA bundles). Nothing
+ * Host settings passed through to bots, pip and npm (proxies, CA bundles). Nothing
  * else from the runner's own environment is: it holds DATABASE_URL and
  * ENCRYPTION_KEY, and pip runs third-party install scripts.
  */
-const PASSTHROUGH = /^(HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|PIP_\w+|TZ)$/;
+const PASSTHROUGH = /^(HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|PIP_\w+|NODE_EXTRA_CA_CERTS|npm_config_(?:https?_proxy|proxy|noproxy|cafile|registry|strict_ssl)|TZ)$/;
 
 function baseEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" };
@@ -140,12 +159,70 @@ interface Running {
   startedAt: number;
   stopping: boolean;
   project: RunProject;
+  /** Step 35: its memory limit, and why it was stopped when it went over it. */
+  limitMb: number;
+  oom?: string;
 }
 
-const ACTIVITY_KINDS = new Set(["chat", "whisper", "reply", "join", "leave", "tip", "emote"]);
+/** Step 28: the room panel's live chat. */
+export interface RoomLine { at: number; kind: "said" | "join" | "leave" | "tip"; who: string | null; text: string | null }
+export interface RoomReply { ok: boolean; msg?: string; users?: { id: string; n: string; p: { x: number; y: number; z: number; facing: string } | null }[]; spots?: Record<string, unknown>; room?: string }
+interface RoomFeedEvent { k: string; n?: string | null; t?: string; a?: number }
+const ROOM_FEED_SIZE = 80;
+export function roomLine(e: RoomFeedEvent, now = Date.now()): RoomLine | null {
+  const who = typeof e.n === "string" ? e.n.slice(0, 64) : null;
+  switch (e.k) {
+    case "said": return typeof e.t === "string" ? { at: now, kind: "said", who, text: e.t.slice(0, 300) } : null;
+    case "join": case "leave": return { at: now, kind: e.k, who, text: null };
+    case "tip": return { at: now, kind: "tip", who, text: typeof e.a === "number" ? `${e.a}g` : null };
+    default: return null;
+  }
+}
+
+const ACTIVITY_KINDS = new Set(["chat", "whisper", "reply", "join", "leave", "tip", "emote", "command"]);
+
+/** What a running Discord bot last told the hook (step 32). */
+export interface DiscordLive { servers: number | null; members: number | null; seenAt: number | null; syncs: { scope: string; commands: number; at: number }[] }
+
+/** A failed npm install in plain words (null: show npm's own output). */
+export function explainNpmFailure(output: string): { message: string } | null {
+  const notFound = /404 Not Found - GET \S+?\/((?:@|%40)[\w.-]+(?:\/|%2f)[\w.-]+|[\w.-]+) - Not found/i.exec(output) ?? /npm (?:ERR!|error) 404\s+'((?:@[\w.-]+\/)?[\w.-]+)@[^']*' is not in this registry/i.exec(output);
+  if (notFound) return { message: `The npm package ${decodeURIComponent(notFound[1]!)} doesn't exist: check its name in package.json.` };
+  const target = /No matching version found for ([^\s.]+(?:\.[^\s.]+)*)/i.exec(output);
+  if (target) return { message: `No version of ${target[1]} matches package.json: change the version there.` };
+  if (/npm (?:ERR!|error) code EUSAGE[\s\S]*package-lock\.json/i.test(output) || /npm ci[\s\S]*in sync/i.test(output)) return { message: "package-lock.json doesn't match package.json: delete package-lock.json (Kojy can) and start again." };
+  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN/.test(output)) return { message: "Couldn't reach the npm registry from the server. Try again in a minute." };
+  if (/node-gyp|gyp ERR!/.test(output)) return { message: "A package needs to be compiled (node-gyp) and that failed: prefer a package with prebuilt binaries." };
+  return null;
+}
 
 export class Supervisor {
   private procs = new Map<string, Running>();
+  private discordLive = new Map<string, DiscordLive>();
+  /** Step 35: memory and CPU of each running bot, its memory limit, fair CPU. */
+  readonly resources = new ResourceWatch({
+    running: () => [...this.procs.entries()].filter(([, r]) => r.child.pid && !r.stopping).map(([uuid, r]) => ({ uuid, pid: r.child.pid!, limitMb: r.limitMb, dir: path.join(PROJECTS_DIR, uuid) })),
+    // S0: a folder past the disk limit stops the bot (it would fill the server's disk).
+    diskFull: (uuid, mb, limit) => {
+      const msg = `Stopped: its folder uses ${mb} MB, over the ${limit} MB limit. Delete files it doesn't need (old logs, downloads), then run it again.`;
+      this.console(uuid, "system", `✖ ${msg}`);
+      void this.db.update(botProjects).set({ desiredState: "stopped", statusMessage: msg }).where(eq(botProjects.uuid, uuid))
+        .then(() => this.handle(uuid, "stop")).catch(() => undefined);
+    },
+    // S4: a bot using the CPU flat out for 10 minutes (often a crypto miner): the admins hear about it.
+    hotCpu: (uuid, cpu) => {
+      const run = this.procs.get(uuid);
+      void sendAlert(`⚠️ ${run?.project.name ?? uuid} has used ${cpu}% CPU on average for 10 minutes. If it isn't doing real work, check it isn't a miner (Admin → Users → the owner → Take down).`);
+    },
+    warn: (uuid, mb, limit) => this.console(uuid, "system", `⚠ Using ${mb} MB of its ${limit} MB memory limit. Over the limit, the bot is stopped and started again (raise the limit in Settings, or ask Kojy why it uses so much).`),
+    stop: (uuid, mb, limit) => {
+      const run = this.procs.get(uuid);
+      if (!run || run.stopping) return;
+      run.oom = `out of memory: used ${mb} MB, over its ${limit} MB limit`;
+      this.console(uuid, "system", `✖ Stopped: it used ${mb} MB of memory, over its ${limit} MB limit.`);
+      run.signal("SIGKILL");
+    },
+  });
   private restartTimers = new Map<string, NodeJS.Timeout>();
   private crashStreak = new Map<string, number>();
   /** Starts in a row that failed before the bot ran. */
@@ -236,19 +313,27 @@ export class Supervisor {
       report: (uuid, project, raw) => this.onReport(uuid, project, raw),
       ownerProblem: (uuid, project, summary, note) => void this.ownerProblem(uuid, project, summary, note).catch((err: unknown) => log.warn({ err, uuid }, "Could not keep the problem")),
     }, {
-      launcherPath: LAUNCHER, starterPath: HOSTSTART, baseRequirements: BASE_REQUIREMENTS,
+      launcherPath: LAUNCHER, starterPath: HOSTSTART, baseRequirements: HOST_BASE_REQUIREMENTS,
       secrets: (row) => this.secrets(row), ...hostTesting,
     });
   }
 
-  /** On boot: start everything the owner left running. */
+  /** On boot: start everything the owner left running (one at a time). */
   async restoreAll(): Promise<void> {
     const rows = await this.db.select({ uuid: botProjects.uuid }).from(botProjects)
       .where(eq(botProjects.desiredState, "running"));
     log.info({ count: rows.length }, "Restoring running projects");
     // Bots on a bot host kept running: start() only reattaches to them. A bot
     // held for Kojy's fix (its crash would only happen again) starts with the fix.
-    for (const { uuid } of rows) if (!this.holds.has(uuid)) void this.start(uuid, "back after a KojyAI restart");
+    // Step 37: one at a time, a moment apart, so an update doesn't start every bot (and its packages) at once.
+    void (async () => {
+      for (const { uuid } of rows) {
+        if (this.holds.has(uuid)) continue;
+        this.console(uuid, "system", "↻ KojyAI restarted (an update or a server restart): starting the bot again");
+        void this.start(uuid, "back after a KojyAI restart");
+        await new Promise((r) => setTimeout(r, RESTORE_GAP_MS));
+      }
+    })();
     if (!this.pendingTimer) {
       this.pendingTimer = setInterval(() => void this.sweepPendingHosts(), PENDING_HOST_EVERY_MS);
       this.pendingTimer.unref();
@@ -301,6 +386,20 @@ export class Supervisor {
     try {
       const [project] = await this.db.select().from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
       if (!project) return;
+      // Security S4: an admin took the bot down, or its code is a crypto miner.
+      if (project.takenDownAt) {
+        await this.db.update(botProjects).set({ desiredState: "stopped" }).where(eq(botProjects.id, project.id));
+        return this.setStatus(uuid, "error", `This bot was taken down by an administrator${project.takenDownReason ? `: ${project.takenDownReason}` : ""}. Contact support if you think this is a mistake.`);
+      }
+      const abuse = existsSync(path.join(PROJECTS_DIR, uuid)) ? scanForAbuse(path.join(PROJECTS_DIR, uuid)) : [];
+      if (abuse.length) {
+        const where = abuse.map((f) => `${f.file} (${f.what})`).join(", ");
+        await this.db.update(botProjects).set({ desiredState: "stopped" }).where(eq(botProjects.id, project.id));
+        await this.db.insert(auditLogs).values({ orgId: project.orgId, actorId: project.ownerId, actorType: "bot", action: "abuse.miner_blocked", resourceType: "project", resourceId: uuid, afterState: { files: abuse } })
+          .catch((err: unknown) => log.warn({ err }, "Couldn't write the audit entry"));
+        void sendAlert(`⛏️ "${project.name}" (#${project.id}) wasn't started: its files look like a crypto miner — ${where}. Take it down in Admin if it's abuse.`);
+        return this.setStatus(uuid, "error", `This bot can't run on KojyAI: ${where}. Crypto mining isn't allowed.`);
+      }
       if (project.hostId && project.hostServer) {
         if (isStartCommand(project.entrypoint)) return this.setStatus(uuid, "error", "Start commands (run: …) only run on KojyAI's own server. Move the bot back in Settings → Where it runs.");
         // A fresh run's output only: an old traceback left here would be taken
@@ -322,10 +421,16 @@ export class Supervisor {
         this.console(uuid, "system", "Fresh start: installing its packages again from scratch");
       }
       await this.setStatus(uuid, "installing", "Installing Python packages…");
-      const python = await this.ensureVenv(uuid, dir, project.id);
+      const python = await this.ensureVenv(uuid, dir, project.id, project.entrypoint);
+      if (isStartCommand(project.entrypoint) && existsSync(path.join(dir, "package.json"))) {
+        await this.setStatus(uuid, "installing", "Installing Node.js packages…");
+        await this.ensureNodeModules(uuid, dir, project.id);
+      }
 
       const env = await this.botEnv(project, python, dir);
       const uid = sandboxUid(project.id); // ensureVenv already granted it the folders
+      // S0: its refusals are counted, and a program bot may reach its own web port on this machine.
+      openForBot(uid, isStartCommand(project.entrypoint) ? [botWebPort(project.id)] : []);
 
       await this.setStatus(uuid, "starting", "Starting…");
       this.console(uuid, "system", `▶ Starting ${project.entrypoint}${reason ? ` (${reason})` : ""}`);
@@ -333,14 +438,24 @@ export class Supervisor {
       // A start command (not a Highrise bot) runs with bash -c; for a single
       // command bash replaces itself with it, so stop/restart signal the program.
       const { child, kill: signal } = isStartCommand(project.entrypoint)
-        ? spawnAs(uid, "/bin/bash", ["-c", startCommand(project.entrypoint)], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe", "pipe"] })
-        : spawnAs(uid, python, [LAUNCHER], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe", "pipe"] });
-      const run: Running = { child, signal, startedAt: Date.now(), stopping: false, project: { id: project.id, orgId: project.orgId, ownerId: project.ownerId, name: project.name } };
+        // fd 4 and the Discord hook (step 32): the Discord panel's sync command, and its reports on fd 3.
+        ? spawnAs(uid, "/bin/bash", ["-c", startCommand(project.entrypoint)], {
+          cwd: dir, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
+          env: { ...env, KOJY_ROOM_FD: "4", KOJY_DISCORD_HOOK: "1", PYTHONPATH: [KOJY_HOOKS, env.PYTHONPATH].filter(Boolean).join(":") },
+        })
+        // fd 4 (launcher only): the website's room panel sends the bot commands there (step 28).
+        : spawnAs(uid, python, [LAUNCHER], { cwd: dir, env: { ...env, KOJY_ROOM_FD: "4" }, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
+      const run: Running = { child, signal, startedAt: Date.now(), stopping: false, project: { id: project.id, orgId: project.orgId, ownerId: project.ownerId, name: project.name }, limitMb: project.memoryLimitMb };
+      this.resources.reset(uuid);
       this.reports.delete(uuid);
+      this.roomFeeds.delete(uuid);
+      this.discordLive.delete(uuid);
       this.readActivity(uuid, run);
       this.tails.set(uuid, []);
       this.procs.set(uuid, run);
       this.pipe(uuid, child);
+      // Step 25: still running after 10 minutes, the same start: save the versions that work.
+      setTimeout(() => { if (this.procs.get(uuid) === run) void this.saveLock(uuid, dir, project.id, python); }, LOCK_AFTER_MS).unref();
       child.stdin?.on("error", () => undefined); // EPIPE when the bot has exited
       child.once("error", (err) => {
         // Couldn't start at all (e.g. python missing); "exit" may never come.
@@ -392,6 +507,7 @@ export class Supervisor {
       retry = p?.desiredState === "running";
     } catch { /* database unreachable: keep trying */ }
     const note = retry ? ` — trying again in ${delay}s` : "";
+    if (note) message = message.replace(/\.$/, "");
     this.console(uuid, "system", `✖ ${message}${note}`);
     await this.setStatus(uuid, "error", `${message.slice(0, 450)}${note}`).catch(() => undefined);
     if (retry) this.startLater(uuid, delay);
@@ -416,6 +532,10 @@ export class Supervisor {
       // Highrise was seen listing this bot in its room: the launcher may count it missing from that list.
       KOJY_EXPECT_LISTED: project.roomListsBot ? "1" : "0",
       ...(process.env.HR_BOTAPI_URL ? { HR_BOTAPI_URL: process.env.HR_BOTAPI_URL } : {}),
+      // Step 34: the port its web page listens on (its web address forwards there), and that address.
+      ...(isStartCommand(project.entrypoint) ? { PORT: String(botWebPort(project.id)), ...(project.webEnabled && process.env.FRONTEND_URL ? { KOJY_WEB_URL: `${process.env.FRONTEND_URL.replace(/\/$/, "")}${botWebPath(project.uuid)}` } : {}) } : {}),
+      // Step 32: the optional music server (docker compose --profile music); music bots find it here.
+      ...(process.env.LAVALINK_URL ? { LAVALINK_URL: process.env.LAVALINK_URL, LAVALINK_PASSWORD: process.env.LAVALINK_PASSWORD ?? "" } : {}),
     };
     return Object.assign(env, await this.secrets(project));
   }
@@ -440,8 +560,44 @@ export class Supervisor {
   private record(project: Pick<RunProject, "id" | "orgId">, kind: string, actorId?: string | null, actorName?: string | null, extra?: { amount?: number | null; detail?: string | null }): void {
     this.activity.record({
       orgId: project.orgId, source: "project", sourceId: project.id, kind, actorId: actorId ?? null, actorName: actorName ?? null,
-      amount: kind === "tip" && typeof extra?.amount === "number" ? extra.amount : null,
-      detail: (kind === "chat" || kind === "whisper") && typeof extra?.detail === "string" && /^[!/][a-z][a-z0-9_-]{0,30}$/.test(extra.detail) ? extra.detail : null,
+      // A Discord command (step 32): how long it took (ms) and "ok" or the error's class name.
+      amount: (kind === "tip" || kind === "command") && typeof extra?.amount === "number" ? Math.max(0, Math.min(Math.round(extra.amount), 2_000_000_000)) : null,
+      detail: (kind === "chat" || kind === "whisper") && typeof extra?.detail === "string" && /^[!/][a-z][a-z0-9_-]{0,30}$/.test(extra.detail) ? extra.detail
+        : kind === "command" && typeof extra?.detail === "string" && /^[A-Za-z_]\w{0,39}$/.test(extra.detail) ? extra.detail : null,
+    });
+  }
+
+  // ── the room panel (step 28) ───────────────────────────────────────────────
+
+  private roomFeeds = new Map<string, RoomLine[]>();
+  private roomReplies = new Map<string, (r: RoomReply) => void>();
+
+  private feed(uuid: string, e: RoomFeedEvent): void {
+    const line = roomLine(e);
+    if (!line) return;
+    const list = this.roomFeeds.get(uuid) ?? [];
+    list.push(line);
+    if (list.length > ROOM_FEED_SIZE) list.splice(0, list.length - ROOM_FEED_SIZE);
+    this.roomFeeds.set(uuid, list);
+  }
+
+  /** The room's live chat since the bot started (newest last). */
+  roomFeed(uuid: string): RoomLine[] {
+    return this.roomFeeds.get(uuid) ?? [];
+  }
+
+  /** Sends a room panel command to the running bot's launcher and waits for its answer. */
+  roomCommand(uuid: string, cmd: Record<string, unknown>, timeoutMs = 12_000): Promise<RoomReply> {
+    const run = this.procs.get(uuid);
+    const pipe = run?.child.stdio[4] as NodeJS.WritableStream | null | undefined;
+    if (!run || run.stopping) return Promise.resolve({ ok: false, msg: "The bot isn't running." });
+    if (!pipe) return Promise.resolve({ ok: false, msg: "This works for bots that run on KojyAI's server, not on a bot host." });
+    const req = randomUUID();
+    return new Promise((resolve) => {
+      const done = (r: RoomReply) => { clearTimeout(timer); this.roomReplies.delete(req); resolve(r); };
+      const timer = setTimeout(() => done({ ok: false, msg: "The bot didn't answer (an older launcher, or it's busy). Restart it and try again." }), timeoutMs);
+      this.roomReplies.set(req, done);
+      pipe.write(`${JSON.stringify({ ...cmd, req })}\n`, (err) => { if (err) done({ ok: false, msg: "Couldn't reach the bot." }); });
     });
   }
 
@@ -457,11 +613,26 @@ export class Supervisor {
         try {
           const e = JSON.parse(line) as { k?: string; id?: string | null; n?: string | null; a?: number; d?: string };
           if (e.k && ACTIVITY_KINDS.has(e.k)) this.record(run.project, e.k, e.id, e.n, { amount: e.a ?? null, detail: e.d ?? null });
-          else if (e.k === "crash" || e.k === "error" || e.k === "presence") this.onReport(uuid, run.project, e);
+          if (e.k === "dc_guilds" || e.k === "dc_sync") this.onDiscord(uuid, e.k, e.a ?? 0, e.d ?? "");
+          if (e.k === "said" || e.k === "join" || e.k === "leave" || e.k === "tip") this.feed(uuid, e as RoomFeedEvent);
+          else if (e.k === "room_reply") this.roomReplies.get(String((e as { req?: unknown }).req))?.(e as unknown as RoomReply);
+          if (e.k === "crash" || e.k === "error" || e.k === "presence") this.onReport(uuid, run.project, e);
         } catch { /* not ours */ }
       }
     });
     stream.on("error", () => undefined);
+  }
+
+  private onDiscord(uuid: string, kind: "dc_guilds" | "dc_sync", n: number, d: string): void {
+    const live = this.discordLive.get(uuid) ?? { servers: null, members: null, seenAt: null, syncs: [] };
+    if (kind === "dc_guilds") Object.assign(live, { servers: n, members: Number(d) || 0, seenAt: Date.now() });
+    else live.syncs = [{ scope: d.slice(0, 40), commands: n, at: Date.now() }, ...live.syncs].slice(0, 10);
+    this.discordLive.set(uuid, live);
+  }
+
+  /** The running Discord bot's servers, members and command syncs (null when it never reported). */
+  discordState(uuid: string): DiscordLive | null {
+    return this.discordLive.get(uuid) ?? null;
   }
 
   /** The last ~80 console lines of the bot's current/last run. */
@@ -476,6 +647,11 @@ export class Supervisor {
   /** The process id of a bot running on this server (undefined when it isn't, or runs on an outside host). */
   pidOf(uuid: string): number | undefined {
     return this.procs.get(uuid)?.child.pid;
+  }
+
+  /** When the bot's current run on this server started (undefined when it isn't running here). */
+  startedAtOf(uuid: string): number | undefined {
+    return this.procs.get(uuid)?.startedAt;
   }
 
   isRunning(uuid: string): boolean {
@@ -617,7 +793,7 @@ export class Supervisor {
     if (this.procs.get(uuid) === run) this.procs.delete(uuid);
     await this.db.update(botProjects).set({ lastExitCode: code }).where(eq(botProjects.uuid, uuid));
     if (run.stopping) { this.record(run.project, "stop"); return; }
-    const delay = await this.crashed(uuid, run.project, Date.now() - run.startedAt, signal ?? `code ${code}`);
+    const delay = await this.crashed(uuid, run.project, Date.now() - run.startedAt, run.oom ?? signal ?? `code ${code}`);
     if (delay !== null) this.startLater(uuid, delay);
   }
 
@@ -1029,46 +1205,276 @@ export class Supervisor {
 
   // ── python environment ─────────────────────────────────────────────────────
 
+  /** Each bot's requirements hash, from its last ensureVenv (what a lock is saved for). */
+  private requirementsHash = new Map<string, string>();
+
+  private async freeze(uuid: string, uid: number, python: string, dir: string): Promise<string> {
+    const r = await captureAs(uid, python, ["-m", "pip", "freeze", "--disable-pip-version-check"], dir, { ...baseEnv(), HOME: path.join(VENVS_DIR, uuid) }, 60_000);
+    if (r.code !== 0) throw new Error("pip freeze failed");
+    return r.out;
+  }
+
+  /**
+   * Step 25's Update packages: the newest versions requirements.txt allows (the
+   * lock is ignored). Returns the exact versions before and after, and the
+   * install check. If pip fails, the old versions are put back first.
+   */
+  async upgradePackages(uuid: string, dir: string, projectId: number, entrypoint: string | null): Promise<{ before: string; after: string; check: InstallCheck }> {
+    const python = await this.ensureVenv(uuid, dir, projectId, entrypoint);
+    const uid = sandboxUid(projectId);
+    const before = await this.freeze(uuid, uid, python, dir);
+    const reqFile = path.join(dir, "requirements.txt");
+    const args = ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--upgrade", ...baseRequirementsFor(dir, entrypoint)];
+    if (existsSync(reqFile)) args.push("-r", reqFile);
+    this.console(uuid, "system", "Trying the newest versions of its packages…");
+    try {
+      await this.exec(uuid, uid, python, args, dir, explainPipFailure);
+    } catch (err) {
+      await this.restorePackages(uuid, dir, projectId, before).catch(() => undefined);
+      throw err;
+    }
+    const after = await this.freeze(uuid, uid, python, dir);
+    return { before, after, check: await this.checkInstall(uuid, uid, python, dir) };
+  }
+
+  /** Puts back exact versions (a `pip freeze` from before an update). */
+  async restorePackages(uuid: string, dir: string, projectId: number, freeze: string): Promise<void> {
+    const python = path.join(VENVS_DIR, uuid, "bin", "python");
+    const uid = sandboxUid(projectId);
+    const file = path.join(VENVS_DIR, uuid, ".kojy-restore.txt");
+    writeFileSync(file, `${lockLines(freeze).join("\n")}\n`);
+    this.console(uuid, "system", "Putting the versions that worked back…");
+    await this.exec(uuid, uid, python, ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", "-r", file], dir, explainPipFailure);
+    await this.checkInstall(uuid, uid, python, dir).catch(() => undefined);
+  }
+
+  /** Saves the environment's versions as the lock now (after a tested update). */
+  async relock(uuid: string, dir: string, projectId: number): Promise<number> {
+    const hash = this.requirementsHash.get(uuid);
+    if (!hash) return 0;
+    const python = path.join(VENVS_DIR, uuid, "bin", "python");
+    return writeLock(dir, hash, await this.freeze(uuid, sandboxUid(projectId), python, dir));
+  }
+
+  /** Saves requirements.lock with the environment's exact versions (Step 25). Never fails the bot. */
+  async saveLock(uuid: string, dir: string, projectId: number, python: string): Promise<void> {
+    const hash = this.requirementsHash.get(uuid);
+    if (!hash || hasLock(dir, hash)) return;
+    try {
+      const env = { ...baseEnv(), HOME: path.join(VENVS_DIR, uuid) };
+      const r = await captureAs(sandboxUid(projectId), python, ["-m", "pip", "freeze", "--disable-pip-version-check"], dir, env, 60_000);
+      if (r.code !== 0) return;
+      const n = writeLock(dir, hash, r.out);
+      if (n) this.console(uuid, "system", `🔒 Saved the exact versions of its ${n} packages (requirements.lock): restarts keep using them, so a new library release can't break it.`);
+    } catch (err) { log.warn({ err, uuid }, "Could not save requirements.lock"); }
+  }
+
+
   /**
    * One venv per project. Packages are reinstalled only when requirements.txt
-   * changes (its hash is stored in the venv).
+   * (or the base packages for the bot's kind) change: the hash is stored in
+   * the venv. `entrypoint` decides the kind; looked up when not given.
    */
-  async ensureVenv(uuid: string, dir: string, projectId: number): Promise<string> {
+  async ensureVenv(uuid: string, dir: string, projectId: number, entrypoint?: string | null): Promise<string> {
     const venv = path.join(VENVS_DIR, uuid);
     const python = path.join(venv, "bin", "python");
+    const ep = entrypoint !== undefined ? entrypoint : await this.entrypointOf(uuid);
+    const base = baseRequirementsFor(dir, ep);
+    // A venv made when every bot got the Highrise SDK: its pins (old
+    // typing_extensions) stay behind after an uninstall, so it starts clean.
+    // Never under a running bot, which still imports from it.
+    if (!base.includes(HIGHRISE_SDK) && !this.procs.has(uuid) && venvHasHighriseSdk(venv)) {
+      this.console(uuid, "system", "Rebuilding the Python environment without the Highrise package (this bot doesn't use it, and its old pinned libraries break newer ones)…");
+      rmSync(venv, { recursive: true, force: true });
+    }
     // The project's own user creates the venv and runs pip (setup.py scripts
     // run there), so it needs its folder; requirements.txt lives in `dir`.
+    // Step 34: the Python the owner picked; a venv made with another one is made again.
+    const version = await this.pythonVersionOf(uuid);
+    const want = version ?? "default";
+    const pyMarker = path.join(venv, ".kojy-python");
+    const had = existsSync(pyMarker) ? readFileSync(pyMarker, "utf8") : "default";
+    if (existsSync(python) && had !== want && !this.procs.has(uuid)) {
+      this.console(uuid, "system", `Rebuilding the Python environment for ${version ? `Python ${version}` : "the server's Python"}…`);
+      rmSync(venv, { recursive: true, force: true });
+    }
     const uid = sandboxUid(projectId);
     mkdirSync(venv, { recursive: true });
     grantDirOnce(venv, uid);
     grantDir(dir, uid);
     if (!existsSync(python)) {
-      this.console(uuid, "system", "Creating Python environment…");
-      await this.exec(uuid, uid, PYTHON_BIN, ["-m", "venv", venv], dir);
+      const bin = pythonFor(version, PYTHON_BIN);
+      if (version && spawnSync(bin, ["--version"], { stdio: "ignore" }).status !== 0) {
+        throw new Error(`Python ${version} isn't installed on this server: pick another version in Settings.`);
+      }
+      this.console(uuid, "system", `Creating Python environment${version ? ` (Python ${version})` : ""}…`);
+      await this.exec(uuid, uid, bin, ["-m", "venv", venv], dir);
+      writeFileSync(pyMarker, want);
     }
     const reqFile = path.join(dir, "requirements.txt");
     const reqText = existsSync(reqFile) ? readFileSync(reqFile, "utf8") : "";
-    const hash = createHash("sha256").update(BASE_REQUIREMENTS.join("\n") + "\n" + reqText).digest("hex");
+    const hash = createHash("sha256").update(base.join("\n") + "\n" + reqText).digest("hex");
     const marker = path.join(venv, ".kojy-requirements");
+    this.requirementsHash.set(uuid, hash);
     if (existsSync(marker) && readFileSync(marker, "utf8") === hash) return python;
 
-    this.console(uuid, "system", "Installing packages (first run or requirements.txt changed)…");
-    const args = ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", ...BASE_REQUIREMENTS];
+    // Step 25: the versions that last worked, while the requirements are the same.
+    const lock = usableLock(dir, hash);
+    this.console(uuid, "system", lock ? "Installing packages (the locked versions that worked: requirements.lock)…" : "Installing packages (first run or requirements.txt changed)…");
+    const args = ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", ...base];
     if (reqText.trim()) args.push("-r", reqFile);
-    await this.exec(uuid, uid, python, args, dir);
+    if (lock) args.push("-c", lock);
+    await this.exec(uuid, uid, python, args, dir, explainPipFailure);
     writeFileSync(marker, hash);
+    this.requirementsHash.set(uuid, hash);
+    await this.checkInstall(uuid, uid, python, dir).catch((err: unknown) => log.warn({ err, uuid }, "Could not check the installed packages"));
     return python;
   }
 
-  private exec(uuid: string, uid: number, cmd: string, args: string[], cwd: string): Promise<void> {
+  /**
+   * Step 34: a Node.js bot's packages (package.json), installed by the bot's
+   * own user into its folder's node_modules: npm ci with a lockfile, npm
+   * install without. Again only when package.json or the lockfile changed.
+   */
+  async ensureNodeModules(uuid: string, dir: string, projectId: number): Promise<void> {
+    const uid = sandboxUid(projectId);
+    const read = (f: string) => { try { return readFileSync(path.join(dir, f), "utf8"); } catch { return ""; } };
+    const lock = read("package-lock.json");
+    const hash = createHash("sha256").update(read("package.json") + "\n" + lock).digest("hex");
+    const marker = path.join(dir, "node_modules", ".kojy-packages");
+    if (existsSync(marker) && readFileSync(marker, "utf8") === hash) return;
+    const venv = path.join(VENVS_DIR, uuid);
+    mkdirSync(venv, { recursive: true });
+    grantDirOnce(venv, uid);
+    grantDir(dir, uid);
+    this.console(uuid, "system", lock ? "Installing Node.js packages (npm ci, from package-lock.json)…" : "Installing Node.js packages (npm install)…");
+    await this.exec(uuid, uid, "npm", lock ? ["ci", "--omit=dev"] : ["install", "--omit=dev", "--no-package-lock"], dir, explainNpmFailure);
+    writeFileSync(marker, hash);
+  }
+
+  /**
+   * Whether this server reaches the package index the way bots' pip will
+   * (same proxy and certificate settings). For the Status page.
+   */
+  checkPackageSite(): Promise<PackageSiteStatus> {
+    return checkPackageSite(PYTHON_BIN, { ...baseEnv(), HOME: os.tmpdir() });
+  }
+
+  // ── scheduled jobs (step 34) ───────────────────────────────────────────────
+
+  private jobsRunning = new Set<number>();
+
+  /**
+   * Runs one of a bot's scheduled jobs: its command, in the bot's folder, as
+   * the bot's own user with its packages and secrets, for at most 15
+   * minutes. Its output goes to the bot's console; a failure is told to the
+   * owner. Returns the exit code (null: it couldn't start, or still runs).
+   */
+  async runJob(job: { id: number; projectId: number; command: string }): Promise<number | null> {
+    if (this.jobsRunning.has(job.id)) return null;
+    const [project] = await this.db.select().from(botProjects).where(eq(botProjects.id, job.projectId)).limit(1);
+    if (!project) return null;
+    this.jobsRunning.add(job.id);
+    const uuid = project.uuid;
+    const dir = path.join(PROJECTS_DIR, uuid);
+    const label = `[job: ${job.command.slice(0, 60)}]`;
+    let out = "";
+    let code: number | null = null;
+    try {
+      this.console(uuid, "system", `${label} starting`);
+      const python = await this.ensureVenv(uuid, dir, project.id, project.entrypoint);
+      if (existsSync(path.join(dir, "package.json"))) await this.ensureNodeModules(uuid, dir, project.id);
+      const env = await this.botEnv(project, python, dir);
+      delete env.KOJY_ENTRY;
+      const { child, kill } = spawnAs(sandboxUid(project.id), "/bin/bash", ["-c", job.command], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+      const take = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
+        const text = chunk.toString("utf8");
+        out = (out + text).slice(-4000);
+        for (const l of text.split("\n")) if (l.trim()) this.console(uuid, stream, `${label} ${l}`);
+      };
+      child.stdout?.on("data", take("stdout"));
+      child.stderr?.on("data", take("stderr"));
+      const timer = setTimeout(() => { this.console(uuid, "system", `${label} still running after 15 minutes: stopped`); kill("SIGKILL"); }, 15 * 60_000);
+      code = await new Promise<number>((resolve) => {
+        child.once("exit", (c, sig) => resolve(c ?? (sig ? 137 : 1)));
+        child.once("error", () => resolve(127));
+      });
+      clearTimeout(timer);
+      this.console(uuid, "system", `${label} finished (exit code ${code})`);
+    } catch (err) {
+      code = 1;
+      out = (out + `\n${(err as Error).message}`).slice(-4000);
+      this.console(uuid, "system", `${label} couldn't run: ${(err as Error).message}`);
+    } finally {
+      this.jobsRunning.delete(job.id);
+    }
+    await this.db.update(botJobs).set({ lastExit: code, lastOutput: out.slice(-2000) }).where(eq(botJobs.id, job.id));
+    if (code !== 0) {
+      const last = out.trim().split("\n").slice(-6).join("\n");
+      void notifyUser(this.db, project.ownerId, "bot_error", `${project.name}: the job "${job.command.slice(0, 60)}" failed`, `Exit code ${code}.${last ? `\n${last}` : ""}`.slice(0, 900), `/studio/p/${uuid}`);
+    }
+    return code;
+  }
+
+  /** The Python version the owner picked (null: the server's default). */
+  private async pythonVersionOf(uuid: string): Promise<string | null> {
+    try {
+      const [row] = await this.db.select({ v: botProjects.pythonVersion }).from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
+      return row?.v ?? null;
+    } catch { return null; }
+  }
+
+  /** The bot's entrypoint, from the database (null when it has none or isn't found). */
+  private async entrypointOf(uuid: string): Promise<string | null> {
+    try {
+      const [row] = await this.db.select({ entrypoint: botProjects.entrypoint }).from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
+      return row?.entrypoint ?? null;
+    } catch { return null; }
+  }
+
+  /**
+   * After an install: `pip check` (requirements that aren't met) and a real
+   * import of every package the code imports. Each problem is one plain
+   * console line, and the findings are kept in the venv for the report card.
+   * Never fails the start: the bot may still run, and its own error says more.
+   */
+  private async checkInstall(uuid: string, uid: number, python: string, dir: string): Promise<InstallCheck> {
+    const env = { ...baseEnv(), HOME: path.join(VENVS_DIR, uuid), PYTHONDONTWRITEBYTECODE: "1" };
+    const pip = await captureAs(uid, python, ["-m", "pip", "check", "--disable-pip-version-check"], dir, env, 60_000);
+    const load = await captureAs(uid, python, [CODECHECK, "--load"], dir, env, 120_000);
+    const check: InstallCheck = { checkedAt: Date.now(), conflicts: parsePipCheck(pip.code, pip.out), broken: parseBrokenImports(load.out) };
+    for (const line of describeInstallCheck(check)) this.console(uuid, "system", line);
+    try { writeFileSync(path.join(VENVS_DIR, uuid, INSTALL_CHECK_FILE), JSON.stringify(check)); } catch { /* the venv went away */ }
+    return check;
+  }
+
+  /**
+   * Runs a setup command (venv, pip) with its output in the console. With
+   * `explain`, a failure's error is the plain reason found in the output
+   * ("Can't reach PyPI: proxy problem …") instead of "failed (exit 1)".
+   */
+  private exec(uuid: string, uid: number, cmd: string, args: string[], cwd: string, explain?: (output: string, env: NodeJS.ProcessEnv) => { message: string } | null): Promise<void> {
     return new Promise((resolve, reject) => {
       // Per-project pip cache: a shared one would let one project's install
       // plant files another project's install picks up.
       const venv = path.join(VENVS_DIR, uuid);
-      const { child } = spawnAs(uid, cmd, args, { cwd, env: { ...baseEnv(), HOME: cwd, PIP_CACHE_DIR: path.join(venv, ".pip-cache") }, stdio: ["ignore", "pipe", "pipe"] });
+      // npm too (Node.js bots, step 34): its own cache, no update nagging.
+      const env = { ...baseEnv(), HOME: venv, PIP_CACHE_DIR: path.join(venv, ".pip-cache"), npm_config_cache: path.join(venv, ".npm"), npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false" };
+      const { child } = spawnAs(uid, cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
       this.pipe(uuid, child);
+      // The last of the output, for explaining a failure.
+      let tail = "";
+      if (explain) {
+        const keep = (c: Buffer | string) => { tail = (tail + c.toString()).slice(-20_000); };
+        child.stdout?.on("data", keep);
+        child.stderr?.on("data", keep);
+      }
       child.once("error", reject);
-      child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${path.basename(cmd)} ${args.slice(0, 3).join(" ")} failed (exit ${code})`))));
+      child.once("exit", (code) => {
+        if (code === 0) return resolve();
+        const why = explain?.(tail, env)?.message;
+        reject(new Error(why ?? `${path.basename(cmd)} ${args.slice(0, 3).join(" ")} failed (exit ${code})`));
+      });
     });
   }
 

@@ -7,6 +7,7 @@
  */
 
 .or {
+  color-scheme: light; /* the home and sign-in pages stay light (step 39) */
   --bg: #F5F6F8;
   --surface: #FFFFFF;
   --ink: #0F1222;

@@ -68,16 +68,60 @@ Both run on the runner **as the project's sandbox user**, like the bot:
   `git` tool uses the Git panel's code above, with the same limits.
 - **Start commands** (`run: <command>`): a bot can be any program, started
   with `bash -c` as the bot's sandbox user, exactly like a Highrise bot.
-  Network egress isn't filtered (see below), so such a program can reach any
-  host, as a Highrise bot already could.
+  It goes through the same egress firewall as every bot (see below).
+
+## Network firewall (security plan S0)
+
+Every bot user's outgoing traffic goes through iptables chains the runner sets
+up at start (`apps/runner/src/egress.ts`), matched by user id:
+
+- **Always blocked:** loopback, `10/8`, `172.16/12`, `192.168/16`,
+  `100.64/10`, link-local `169.254/16` (cloud metadata), multicast and
+  reserved ranges, IPv6 loopback/private/link-local, and mail port 25. That
+  covers Postgres, Redis, the API and other containers. DNS to the container's
+  resolvers is allowed.
+- **A bot's own web port** (and the test room's fake Discord while a test runs)
+  is opened for that bot only. So are the services the server is set up with
+  on purpose: `LAVALINK_URL`, the outgoing proxy (`HTTPS_PROXY`/`HTTP_PROXY`)
+  and a private package mirror (`PIP_INDEX_URL`, npm registry).
+- **`RUNNER_EGRESS=allowlist`** also blocks the whole internet except
+  `RUNNER_EGRESS_HOSTS` (plus PyPI, Discord, Telegram and Highrise), re-resolved
+  every 5 minutes.
+- Refused connections are counted per bot. A bot that hits the firewall gets an
+  `egress.blocked` audit entry, and the admins get an alert.
+
+The runner needs `CAP_NET_ADMIN` for this (`cap_add: [NET_ADMIN, NET_RAW]` in
+`docker-compose.yml`). The image ships `/usr/local/libexec/kojy-net/iptables`, a
+copy only the `node` group can run, with just those capabilities. Without them
+the Status page says the firewall is off and why. Railway doesn't grant
+`NET_ADMIN`, so there the firewall is off: use a host that does for untrusted
+users.
+
+## Resource caps
+
+Each bot process starts under `prlimit` and `nice`: processes/threads
+(`RUNNER_BOT_MAX_PROCS`, 256; this stops fork bombs), open files
+(`RUNNER_BOT_MAX_FILES`, 4096), largest file (`RUNNER_BOT_MAX_FILE_MB`, 1024),
+no core dumps, and lower CPU priority (`RUNNER_BOT_NICE`, 10). The supervisor
+also watches memory (each bot's limit), the bot folder's size
+(`RUNNER_BOT_MAX_DISK_MB`, 4096; the bot is stopped when it's over) and CPU (an
+alert when the 10-minute average is over `RUNNER_HOT_CPU_PERCENT`, 90).
+
+## Standing isolation test
+
+`tests/security/sandbox-isolation.test.ts` runs bot code as a real sandbox user
+under the real firewall and checks that it **can't** read another bot's files,
+list the bot folders, open a socket to a local service (Redis, Postgres, the
+API), reach `169.254.169.254` or private networks, or exceed the process cap.
+It changes the host firewall, so it runs only as root with
+`KOJY_SANDBOX_TEST=1`; CI runs it on every push.
 
 ## Not covered yet
 
 These need host or orchestration changes:
 
-- **Network:** bots can still reach the internal network (Postgres, Redis, the
-  API). They no longer have the passwords, but an egress firewall that allows
-  only Highrise would be stronger.
-- **CPU and memory:** there are no per-bot limits (cgroups).
+- **Hard CPU and memory limits (cgroups):** CPU is only deprioritised
+  (`nice`) and watched, and memory is enforced by the supervisor stopping the
+  bot, not by the kernel.
 - **Docker user namespaces:** with `userns-remap`, ids above 65535 may not map,
   so keep `base + highest project id` inside your mapped range.

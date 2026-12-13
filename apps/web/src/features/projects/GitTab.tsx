@@ -248,6 +248,8 @@ function Repo({ projectId, status, canPush, onDone, onError, refreshing, onRefre
         </div>
       </div>
 
+      <WatchBranch projectId={projectId} branch={status.branch} onError={onError} />
+
       <div className={card}>
         <p className="text-sm text-ink font-medium">Changes <span className="text-ink-3 font-normal">({changes})</span></p>
         {changes === 0 ? <p className="text-xs text-ink-3">Nothing changed since the last commit.</p> : (
@@ -289,5 +291,26 @@ function Repo({ projectId, status, canPush, onDone, onError, refreshing, onRefre
         <p className="text-[11px] text-ink-3">Branches, diffs, rebases and everything else: use the Shell panel (git is installed there).</p>
       </div>
     </>
+  );
+}
+
+/** Step 27: pull GitHub's new commits by itself — kept only if the report card doesn't get worse. */
+function WatchBranch({ projectId, branch, onError }: { projectId: string; branch: string | null; onError: (e: { message: string }) => void }) {
+  const state = trpc.git.watchState.useQuery({ id: projectId }, { refetchInterval: 30_000 });
+  const utils = trpc.useUtils();
+  const watch = trpc.git.watch.useMutation({ onSuccess: () => void utils.git.watchState.invalidate({ id: projectId }), onError });
+  const on = !!state.data;
+  return (
+    <div className={card}>
+      <label className="flex items-start gap-2 text-sm text-ink">
+        <input type="checkbox" className="mt-1" checked={on} disabled={watch.isPending || state.isLoading}
+          onChange={(e) => watch.mutate({ id: projectId, on: e.target.checked })} />
+        <span>
+          <span className="font-medium">Watch this branch{branch ? ` (${state.data?.branch ?? branch})` : ""}</span>
+          <span className="block text-xs text-ink-3">When it changes on GitHub, KojyAI pulls it, checks it, and restarts the bot. If the report card gets worse, it keeps the old code.</span>
+          {state.data?.last && <span className="block text-xs text-ink-2 mt-1">{state.data.last}</span>}
+        </span>
+      </label>
+    </div>
   );
 }

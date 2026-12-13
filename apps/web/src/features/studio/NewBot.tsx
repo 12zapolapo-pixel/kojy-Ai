@@ -6,9 +6,10 @@
  */
 
 import { useState } from "react";
+import { clearIdea, pendingIdea } from "../../lib/idea";
 import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
-import { trpc } from "../../lib/trpc";
+import { trpc, trpcClient } from "../../lib/trpc";
 
 /** Line icons for the nine ready-made bots (by template id); the emoji is the fallback. */
 const TEMPLATE_ICONS: Record<string, string> = {
@@ -28,7 +29,8 @@ export function NewBot() {
   const utils = trpc.useUtils();
   const templates = trpc.projects.templates.useQuery();
   const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
+  // Step 38: the idea typed on the home page, if any.
+  const [description, setDescription] = useState(pendingIdea);
   const [templateId, setTemplateId] = useState<string | null>(null);
   const [fromGit, setFromGit] = useState(false);
   const [gitUrl, setGitUrl] = useState("");
@@ -36,14 +38,45 @@ export function NewBot() {
   const create = trpc.projects.create.useMutation({
     onSuccess: (p) => {
       void utils.studio.bots.invalidate();
+      clearIdea();
       if (p.importError) { setImportError({ id: p.id, message: p.importError }); return; }
       navigate(`/studio/p/${p.id}`);
     },
   });
+  // Step 38: a .zip dropped (or picked) here becomes the new bot's code.
+  const [zip, setZip] = useState<File | null>(null);
+  const [platformFilter, setPlatformFilter] = useState<"all" | "highrise" | "discord" | "telegram">("all");
+  const [zipBusy, setZipBusy] = useState(false);
+  const [zipError, setZipError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const takeZip = (f: File | undefined) => {
+    if (!f) return;
+    if (!/\.zip$/i.test(f.name)) { setZipError("That isn't a .zip file."); return; }
+    if (f.size > 30 * 1024 * 1024) { setZipError("The .zip is over 30 MB."); return; }
+    setZipError(null); setZip(f); setTemplateId(null); setFromGit(false);
+  };
+  const createFromZip = async (botName: string) => {
+    if (!zip) return;
+    setZipBusy(true); setZipError(null);
+    try {
+      const p = await trpcClient.projects.create.mutate({ name: botName, ...(description.trim() ? { description: description.trim() } : {}) });
+      const bytes = new Uint8Array(await zip.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      try { await trpcClient.projects.uploadZip.mutate({ id: p.id, zipBase64: btoa(bin) }); }
+      catch (e) { setZipError(`The bot was created, but the upload didn't work: ${(e as Error).message}. Upload it again from its Settings.`); return; }
+      clearIdea();
+      void utils.studio.bots.invalidate();
+      navigate(`/studio/p/${p.id}`);
+    } catch (e) {
+      setZipError((e as Error).message);
+    } finally { setZipBusy(false); }
+  };
   const picked = templates.data?.find((t) => t.id === templateId);
   const repoName = /github\.com\/[^/]+\/([^/.]+)/.exec(gitUrl)?.[1] ?? /^[^/\s]+\/([^/\s]+)$/.exec(gitUrl.trim())?.[1] ?? "";
-  const finalName = name.trim() || picked?.name || (fromGit ? repoName : "") || "";
-  const canCreate = !!finalName && (fromGit ? gitUrl.trim().length > 3 : !!templateId || description.trim().length > 0);
+  const zipName = zip ? zip.name.replace(/\.zip$/i, "").replace(/[^\w .-]+/g, "").slice(0, 150) : "";
+  const finalName = name.trim() || picked?.name || (fromGit ? repoName : "") || zipName || "";
+  const canCreate = !!finalName && (zip ? true : fromGit ? gitUrl.trim().length > 3 : !!templateId || description.trim().length > 0);
 
   const mode = fromGit ? "git" : picked ? "template" : "describe";
   const steps: ReadonlyArray<readonly [string, string]> = mode === "git" ? [
@@ -69,8 +102,9 @@ export function NewBot() {
       <div className="max-w-[1120px] mx-auto flex flex-wrap items-start gap-x-12 gap-y-8">
         <form className="flex-[1.8_1_520px] min-w-0 space-y-7" onSubmit={(e) => {
           e.preventDefault();
-          if (!canCreate || create.isPending) return;
+          if (!canCreate || create.isPending || zipBusy) return;
           setImportError(null);
+          if (zip) { void createFromZip(finalName); return; }
           create.mutate({ name: finalName, ...(fromGit ? { gitUrl: gitUrl.trim() } : templateId ? { templateId } : {}), ...(description.trim() ? { description: description.trim() } : {}) });
         }}>
           <div>
@@ -122,8 +156,22 @@ export function NewBot() {
                 {picked && <button type="button" onClick={() => setTemplateId(null)} className="py-1.5 text-sm font-semibold text-co-ink hover:underline">Clear choice</button>}
               </div>
               {templates.isLoading && <p className="text-sm text-ink-2">Loading the ready-made bots…</p>}
+              <div className="flex flex-wrap gap-1.5 mb-3" role="group" aria-label="Show starters for">
+                {(["all", "highrise", "discord", "telegram"] as const).map((p) => (
+                  <button key={p} type="button" aria-pressed={platformFilter === p} onClick={() => setPlatformFilter(p)}
+                    className={clsx("px-3 py-1 rounded-full text-[13px] font-semibold border", platformFilter === p ? "bg-co text-white border-co" : "border-line-strong text-ink-2 hover:border-co")}>
+                    {p === "all" ? "All" : p === "highrise" ? "Highrise" : p === "discord" ? "Discord" : "Telegram"}
+                  </button>
+                ))}
+              </div>
+              {(["highrise", "discord", "telegram"] as const).filter((p) => platformFilter === "all" || platformFilter === p).map((platform) => {
+                const list = templates.data?.filter((t) => (t.platform ?? "highrise") === platform) ?? [];
+                if (!list.length) return null;
+                return (
+              <div key={platform} className="mb-4">
+              <h3 className="mb-2 text-[13px] font-semibold uppercase tracking-wide text-ink-2">{platform === "discord" ? "Discord bots" : platform === "telegram" ? "Telegram bots" : "Highrise bots"}</h3>
               <div className="grid gap-2.5 grid-cols-[repeat(auto-fill,minmax(min(100%,200px),1fr))]">
-                {templates.data?.map((t) => {
+                {list.map((t) => {
                   const on = templateId === t.id;
                   return (
                     <button type="button" key={t.id} aria-pressed={on} onClick={() => setTemplateId(on ? null : t.id)}
@@ -136,6 +184,12 @@ export function NewBot() {
                       </span>
                       <span className="font-display text-[17px] font-bold tracking-[-0.01em] text-ink">{t.name}</span>
                       <span className="text-[13.5px] leading-snug text-ink-2">{t.description}</span>
+                      {!!t.commands?.length && (
+                        <span className="flex flex-wrap gap-1 mt-auto" aria-label="Commands">
+                          {t.commands.slice(0, 6).map((c) => <span key={c} className="px-1.5 py-0.5 rounded bg-ink/[0.05] font-mono text-[11.5px] text-ink-2">{c}</span>)}
+                          {t.commands.length > 6 && <span className="text-[11.5px] text-ink-3">+{t.commands.length - 6}</span>}
+                        </span>
+                      )}
                       {on && (
                         <span className="absolute top-3 right-3 inline-flex items-center justify-center w-6 h-6 rounded-full bg-co text-white" aria-hidden="true">
                           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5 10 17 19 7" /></svg>
@@ -145,7 +199,21 @@ export function NewBot() {
                   );
                 })}
               </div>
-              <p className="mt-3.5 text-[13.5px] text-ink-2">Have a .zip from Replit? Create the bot, then upload the code in its Settings panel.</p>
+              </div>
+                );
+              })}
+              <label data-testid="zip-drop"
+                onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)}
+                onDrop={(e) => { e.preventDefault(); setDragging(false); takeZip(e.dataTransfer.files[0]); }}
+                className={clsx("mt-3.5 flex flex-col items-center justify-center gap-1 p-5 border-2 border-dashed rounded-[14px] text-center cursor-pointer transition-colors",
+                  dragging ? "border-co bg-co-tint" : zip ? "border-co" : "border-line-strong hover:border-[#B9C5FF]")}>
+                <input type="file" accept=".zip,application/zip" className="sr-only" onChange={(e) => takeZip(e.target.files?.[0])} aria-label="Upload a .zip of your bot" />
+                {zip
+                  ? <><span className="font-semibold text-ink">{zip.name}</span><span className="text-[13px] text-ink-2">{(zip.size / 1048576).toFixed(1)} MB · Kojy reads it and tests it after you create the bot</span>
+                      <button type="button" className="text-sm font-semibold text-co-ink hover:underline" onClick={(e) => { e.preventDefault(); setZip(null); }}>Remove</button></>
+                  : <><span className="font-semibold text-ink">Already have the code?</span><span className="text-[13.5px] text-ink-2">Drop a .zip here (from Replit or your computer), or click to choose one. Up to 30 MB.</span></>}
+              </label>
+              {zipError && <p className="mt-2 text-sm text-[#B42323]" role="alert">{zipError}</p>}
             </div>
           )}
 
@@ -158,9 +226,9 @@ export function NewBot() {
           )}
 
           <div className="flex flex-wrap items-center gap-x-5 gap-y-3 pt-6 border-t border-line">
-            <button type="submit" disabled={!canCreate || create.isPending}
+            <button type="submit" disabled={!canCreate || create.isPending || zipBusy}
               className="inline-flex items-center gap-2 h-[52px] px-6 bg-co text-white text-base font-semibold rounded-[10px] shadow-glow-primary hover:bg-co-press disabled:opacity-45 disabled:shadow-none transition-colors">
-              {create.isPending ? (fromGit ? "Importing…" : "Creating…") : fromGit ? "Import bot" : templateId ? "Create bot" : "Build it with Kojy"}
+              {create.isPending || zipBusy ? (fromGit || zip ? "Uploading…" : "Creating…") : zip ? "Create bot from the .zip" : fromGit ? "Import bot" : templateId ? "Create bot" : "Build it with Kojy"}
             </button>
             <span className="text-sm text-ink-2">
               {fromGit ? "Kojy reads the code, tests it, then asks for its secrets." : templateId ? "It works right away. Kojy will ask for its secrets." : "Kojy writes it, tests it in a fake room, then asks for its secrets."}

@@ -1,39 +1,33 @@
 /**
- * Command Palette — Global ⌘K
+ * Command Palette — Ctrl+K / ⌘K
  * OWNERSHIP: apps/web/src/components
  *
- * FEATURES:
- * - Full-text search across bots, rooms, simulations, nav items
- * - Recent items shown when search is empty
- * - Keyboard: ArrowUp/Down to navigate, Enter to confirm, Escape to close
- * - Results grouped by category with section headers
- * - Fuzzy matching via simple substring scoring
+ * Step 39: searches everything — bots, file names, what's in the code
+ * (commands too: "!daily" finds the bot that answers it) and chats with Kojy
+ * — plus pages and actions. Keyboard: ↑/↓, Enter, Esc.
  */
 
 import { useState, useEffect, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
-import { useBotStore } from "../state/botStore";
 import clsx from "clsx";
+import { trpc } from "../lib/trpc";
 
 interface CommandItem {
   id:       string;
-  type:     "bot" | "nav" | "action" | "simulation" | "setting";
+  type:     "bot" | "nav" | "action" | "file" | "code" | "chat";
   label:    string;
-  subtitle?: string;
+  subtitle?: string | undefined;
   icon:     string;
   action:   () => void;
   keywords: string[];
 }
 
-const NAV_ITEMS: CommandItem[] = [
-  { id: "nav-studio", type: "nav", icon: "✦", label: "Bot Studio",        keywords: ["studio","home","kojy","chat","python","bots","code"], subtitle: "Every bot + Kojy", action: () => {} },
-  { id: "nav-bots", type: "nav", icon: "◉", label: "Bots",               keywords: ["bots","agents","bot","list"],            subtitle: "Manage", action: () => {} },
-  { id: "nav-intel",type: "nav", icon: "◈", label: "Intelligence",        keywords: ["intelligence","memory","personality"],   subtitle: "AI systems", action: () => {} },
-  { id: "nav-analytics", type: "nav", icon: "▦", label: "Analytics",     keywords: ["analytics","metrics","stats","data"],    subtitle: "Data & insights", action: () => {} },
-  { id: "nav-mkt",  type: "nav", icon: "◎", label: "Marketplace",        keywords: ["marketplace","store","plugins","buy"],   subtitle: "Browse & sell", action: () => {} },
-  { id: "nav-infra",type: "nav", icon: "⟁", label: "Server status",      keywords: ["infra","server","status","workers","backups"], subtitle: "Health & backups", action: () => {} },
-  { id: "nav-sec",  type: "nav", icon: "⛨", label: "Security",           keywords: ["security","threats","audit","logs"],     subtitle: "Safety & audit", action: () => {} },
-  { id: "nav-set",  type: "nav", icon: "⚙", label: "Settings",           keywords: ["settings","profile","billing","org"],    subtitle: "Preferences", action: () => {} },
+const PAGES: { id: string; icon: string; label: string; to: string; keywords: string[] }[] = [
+  { id: "studio",  icon: "✦", label: "Bot Studio",    to: "/studio",          keywords: ["studio", "home", "kojy", "chat", "bots"] },
+  { id: "new",     icon: "+", label: "New bot",       to: "/studio/new",      keywords: ["new", "create", "bot", "add", "starter", "template", "zip"] },
+  { id: "stats",   icon: "▦", label: "Analytics",     to: "/analytics",       keywords: ["analytics", "stats", "data"] },
+  { id: "infra",   icon: "⟁", label: "Server status", to: "/infrastructure",  keywords: ["server", "status", "disk", "backups", "health"] },
+  { id: "set",     icon: "⚙", label: "Settings",      to: "/settings",        keywords: ["settings", "account", "profile", "theme", "dark", "password"] },
 ];
 
 interface Props {
@@ -46,48 +40,38 @@ export function CommandPalette({ onClose }: Props) {
   const inputRef  = useRef<HTMLInputElement>(null);
   const listRef   = useRef<HTMLDivElement>(null);
   const navigate  = useNavigate();
-  const bots      = useBotStore((s) => s.bots);
+  const bots      = trpc.studio.bots.useQuery(undefined, { staleTime: 10_000 });
+  const [debounced, setDebounced] = useState("");
+  useEffect(() => { const t = setTimeout(() => setDebounced(query.trim()), 250); return () => clearTimeout(t); }, [query]);
+  const found = trpc.studio.search.useQuery({ q: debounced }, { enabled: debounced.length >= 2, staleTime: 5_000 });
 
   // Focus input on mount
   useEffect(() => { inputRef.current?.focus(); }, []);
 
-  // Build all items dynamically
-  const allItems = useMemo<CommandItem[]>(() => {
-    const navItems = NAV_ITEMS.map((n) => ({
-      ...n,
-      action: () => { navigate(n.id.replace("nav-", "/").replace("mc", "mission-control").replace("mkt","marketplace").replace("intel","intelligence").replace("infra","infrastructure").replace("sim","simulation").replace("set","settings").replace("sec","security")); onClose(); },
-    }));
+  const go = (to: string) => () => { navigate(to); onClose(); };
 
-    const botItems: CommandItem[] = bots.slice(0, 20).map((b) => ({
-      id:       `bot-${b.id}`,
-      type:     "bot",
-      icon:     "◉",
-      label:    b.name,
-      subtitle: `${b.status} · ${b.runtimeMode}`,
-      keywords: [b.name, b.status, ...(b.tags ?? [])],
-      action:   () => { navigate(`/bots/${b.id}`); onClose(); },
-    }));
+  const allItems = useMemo<CommandItem[]>(() => [
+    ...PAGES.map((n): CommandItem => ({ id: `nav-${n.id}`, type: n.id === "new" ? "action" : "nav", icon: n.icon, label: n.label, keywords: n.keywords, action: go(n.to) })),
+    ...(bots.data ?? []).map((b): CommandItem => ({
+      id: `bot-${b.id}`, type: "bot", icon: "◉", label: b.name, subtitle: b.live ? "running" : b.status, keywords: [b.name],
+      action: go(b.kind === "python" ? `/studio/p/${b.id}` : `/studio/j/${b.id}`),
+    })),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [bots.data]);
 
-    const actionItems: CommandItem[] = [
-      { id: "act-newbot",  type: "action", icon: "+", label: "Create New Bot",        keywords: ["create","new","bot","add"],       subtitle: "Quick action", action: () => { navigate("/bots?new=true"); onClose(); } },
-      { id: "act-newsim",  type: "action", icon: "⚡", label: "New Simulation",        keywords: ["new","simulation","create","run"], subtitle: "Quick action", action: () => { navigate("/simulation"); onClose(); } },
-      { id: "act-stopall", type: "action", icon: "⬛", label: "Stop All Bots",         keywords: ["stop","all","bots","halt"],        subtitle: "Danger zone",  action: () => { onClose(); } },
-    ];
-
-    return [...navItems, ...botItems, ...actionItems];
-  }, [bots, navigate, onClose]);
-
-  // Filter by query
   const filtered = useMemo(() => {
-    if (!query.trim()) return allItems.slice(0, 12);
-    const q = query.toLowerCase();
-    return allItems
-      .filter((item) =>
-        item.label.toLowerCase().includes(q) ||
-        item.keywords.some((k) => k.toLowerCase().includes(q)),
-      )
-      .slice(0, 10);
-  }, [query, allItems]);
+    const q = query.trim().toLowerCase();
+    if (!q) return allItems.slice(0, 12);
+    const local = allItems.filter((i) => i.label.toLowerCase().includes(q) || i.keywords.some((k) => k.toLowerCase().includes(q))).slice(0, 8);
+    const seen = new Set(local.map((i) => i.id));
+    const remote: CommandItem[] = (debounced.toLowerCase() === q ? found.data ?? [] : []).filter((h) => !(h.kind === "bot" && seen.has(`bot-${h.bot}`))).map((h, i): CommandItem => ({
+      id: `s-${i}-${h.kind}-${h.bot}-${h.label}`, type: h.kind, icon: h.kind === "chat" ? "✉" : h.kind === "code" ? "⌗" : h.kind === "file" ? "▤" : "◉",
+      label: h.label, subtitle: h.kind === "bot" ? undefined : `${h.botName} · ${h.detail}`, keywords: [],
+      action: go(h.path ? `/studio/p/${h.bot}?panel=code&file=${encodeURIComponent(h.path)}` : `/studio/p/${h.bot}`),
+    }));
+    return [...local, ...remote].slice(0, 30);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, debounced, allItems, found.data]);
 
   // Keep selected in bounds
   useEffect(() => {
@@ -116,8 +100,9 @@ export function CommandPalette({ onClose }: Props) {
     nav:        "text-co-ink",
     bot:        "text-ok",
     action:     "text-amber-700",
-    simulation: "text-violet-700",
-    setting:    "text-ink-3",
+    file:       "text-ink-2",
+    code:       "text-violet-700",
+    chat:       "text-ink-3",
   };
 
   return (
@@ -141,7 +126,7 @@ export function CommandPalette({ onClose }: Props) {
             ref={inputRef}
             value={query}
             onChange={(e) => { setQuery(e.target.value); setSelected(0); }}
-            placeholder="Search bots, pages, actions…"
+            placeholder="Search bots, files, code, commands, chats…" aria-label="Search everything"
             className="flex-1 bg-transparent text-sm text-ink placeholder:text-ink-3 outline-none"
           />
           {query && (
@@ -153,7 +138,7 @@ export function CommandPalette({ onClose }: Props) {
         {/* Results */}
         <div ref={listRef} className="max-h-[360px] overflow-y-auto scrollbar-thin py-2">
           {filtered.length === 0 ? (
-            <div className="text-center py-10 text-ink-3 text-sm">No results for "{query}"</div>
+            <div className="text-center py-10 text-ink-3 text-sm">{found.isFetching ? "Searching…" : `No results for "${query}"`}</div>
           ) : (
             filtered.map((item, idx) => (
               <button

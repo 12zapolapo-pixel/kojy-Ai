@@ -19,7 +19,6 @@ This is the living documentation vault for **KojyAI**, the Highrise AI bot orche
 ### Roadmap
 - [[ROADMAP|Product Roadmap]]
 - [[DEPLOY_ORACLE|Deploy on Oracle Cloud]]
-- [[roadmap/Delegation Feature|Delegation Feature Spec]]
 
 ---
 
@@ -27,13 +26,13 @@ This is the living documentation vault for **KojyAI**, the Highrise AI bot orche
 
 | Layer | Technology | Purpose |
 |---|---|---|
-| Frontend | React + Vite + Three.js | Dashboard, bot management, Delegation chat |
-| API | Hono + tRPC + Drizzle | All business logic, REST/WS server |
-| Worker | BullMQ | Background jobs, bot lifecycle, emote sync |
-| MySQL 8 | Drizzle ORM | Core relational data (users, bots, orgs) |
-| PostgreSQL 16 + pgvector | Drizzle ORM | Delegation semantic memory |
+| Frontend | React + Vite + Tailwind | Bot Studio, settings, public bot pages |
+| API | Hono + tRPC + Drizzle | Business logic, REST and WebSocket server |
+| Runner | Node + Python 3.11 | Runs each bot as its own process; Kojy (the coding AI) |
+| Worker | BullMQ | Background jobs: email, backups, analytics |
+| PostgreSQL 16 + pgvector | Drizzle ORM | All data: users, teams, bots, chats, alerts, memory |
 | SQLite (node:sqlite) | Raw SQL | Highrise emote catalog cache |
-| Redis 7 | ioredis | Job queues, pub/sub, rate limiting |
+| Redis 7 | ioredis | Job queues, pub/sub, rate limits, live status |
 
 ---
 

@@ -438,6 +438,8 @@ export interface GdprExportData {
   interactions:  unknown[];
   auditLogs:     unknown[];
   relationships: unknown[];
+  /** Python bots (Bot Studio): settings, files, secret names, chat with Kojy. */
+  pythonBots?:   unknown[];
 }
 
 /**

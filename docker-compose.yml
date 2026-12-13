@@ -62,9 +62,12 @@ services:
     environment:
       <<: *node-env
       PROJECTS_DIR: /app/projects
+      BACKUP_DIR: /app/backups # lists and restores each bot's nightly copies
+      RUNNER_BOT_HOST: runner # bots' web addresses (step 34) are forwarded to the runner
     volumes:
       - appdata:/app/data
       - projects:/app/projects
+      - backups:/app/backups
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -78,9 +81,11 @@ services:
     environment:
       <<: *node-env
       BACKUP_DIR: /app/backups
+      PROJECTS_DIR: /app/projects # the nightly backup copies every bot's folder
     volumes:
       - appdata:/app/data
       - backups:/app/backups
+      - projects:/app/projects
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -101,6 +106,20 @@ services:
       redis: { condition: service_healthy }
       api: { condition: service_healthy }
     stop_grace_period: 15s # bots get SIGTERM, then 10s to exit
+    # S0: the runner firewalls each bot's outgoing traffic (no Postgres, Redis,
+    # API, cloud metadata or private ranges) with iptables, which needs this.
+    cap_add: [NET_ADMIN, NET_RAW]
+    networks: [internal]
+
+  # Optional music server for Discord music bots (step 32): docker compose --profile music up -d,
+  # then set LAVALINK_URL=http://lavalink:2333 and LAVALINK_PASSWORD in .env. Bots get both.
+  lavalink:
+    image: ghcr.io/lavalink-devs/lavalink:4
+    profiles: [music]
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "2333"
+      LAVALINK_SERVER_PASSWORD: ${LAVALINK_PASSWORD:-change-me}
     networks: [internal]
 
   web:

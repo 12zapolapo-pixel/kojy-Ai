@@ -21,19 +21,31 @@
 import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-import { randomUUID } from "node:crypto";
 import { router, permittedProc } from "../../trpc.js";
 import { schema } from "../../db/client.js";
 import { resolveOrgId } from "../../utils/resolveOrgId.js";
-import { getRedis, getRedisPublisher, listenChannel } from "../../utils/redis.js";
+import { getRedis } from "../../utils/redis.js";
+import { askRunner, reportAfterUpload } from "./runner.js";
 import { checkRateLimit, RATE_LIMITS } from "@kojyai/security";
 import { emitAuditLog } from "../../events/audit.js";
-import { decryptApiKey, encryptApiKey, signBotControlMessage } from "@kojyai/shared/crypto";
+import { decryptApiKey, encryptApiKey } from "@kojyai/shared/crypto";
 import {
-  RUNNER_REPLY_PREFIX, ProjectFileError, detectEntrypoint, isSafeBranch, normalizeGitHubUrl, snapshotUnlessRecent,
+  GIT_WATCH_KEY, ProjectFileError, applyImportFixes, codeFileMap, findTokens, detectEntrypoint, type GitWatch, isSafeBranch, normalizeGitHubUrl, snapshotUnlessRecent,
   type GitReply, type GitRequest,
 } from "@kojyai/shared/projects";
 import { noteOwnerEdit } from "./chat.js";
+
+/** Step 41: a push would publish tokens written in the code, so it waits until they're moved to Secrets. */
+function noTokensInCode(uuid: string): void {
+  let found: ReturnType<typeof findTokens> = [];
+  try { found = Object.entries(codeFileMap(uuid)).flatMap(([rel, text]) => findTokens(rel, text)); } catch { return; }
+  if (!found.length) return;
+  const t = found[0]!;
+  throw new TRPCError({
+    code: "PRECONDITION_FAILED",
+    message: `Not pushed: ${t.file}:${t.line} has ${t.label} written in it${found.length > 1 ? ` (and ${found.length - 1} more)` : ""}, and pushing would publish it. Move it to Secrets first (Secrets tab → Move to Secrets).`,
+  });
+}
 
 const { botProjects, gitConnections } = schema;
 
@@ -51,25 +63,8 @@ const branch = z.string().trim().max(100).refine((b) => b === "" || isSafeBranch
 // ── runner request/reply ──────────────────────────────────────────────────────
 
 /** Sends a git command to the runner and waits for its answer. */
-export async function runGit(uuid: string, req: Omit<GitRequest, "requestId">, timeoutMs = RUNNER_TIMEOUT_MS): Promise<GitReply> {
-  const pub = getRedisPublisher();
-  if (!pub) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "The bot runner can't be reached right now (Redis is down)." });
-  const requestId = randomUUID();
-  let stop: (() => void) | null = null;
-  try {
-    return await new Promise<GitReply>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new TRPCError({ code: "TIMEOUT", message: "The bot runner didn't answer. Is it running?" })), timeoutMs);
-      listenChannel(`${RUNNER_REPLY_PREFIX}${requestId}`, (raw) => {
-        clearTimeout(timer);
-        try { resolve(JSON.parse(raw) as GitReply); } catch { reject(new Error("Bad reply from the runner")); }
-      }).then((s) => {
-        stop = s;
-        return pub.publish(`project_control:${uuid}`, signBotControlMessage(uuid, "git", { ...req, requestId }));
-      }).catch((err: unknown) => { clearTimeout(timer); reject(err instanceof Error ? err : new Error(String(err))); });
-    });
-  } finally {
-    (stop as (() => void) | null)?.();
-  }
+export function runGit(uuid: string, req: Omit<GitRequest, "requestId">, timeoutMs = RUNNER_TIMEOUT_MS): Promise<GitReply> {
+  return askRunner<GitReply>(uuid, "git", { ...req }, timeoutMs);
 }
 
 /** A failed reply as a 400 with the runner's message (already written for the owner). */
@@ -104,6 +99,7 @@ export async function afterFilesChanged(db: any, project: ProjectRow, what: stri
   }
   await db.update(botProjects).set({ updatedAt: new Date() }).where(eq(botProjects.id, project.id));
   await noteOwnerEdit(db, project.id, `${what} Files you read before may have changed: read them again.`);
+  reportAfterUpload(project.uuid);
   return entrypoint;
 }
 
@@ -111,7 +107,15 @@ export async function afterFilesChanged(db: any, project: ProjectRow, what: stri
 export async function importRepo(db: any, project: ProjectRow, url: string, branchName?: string): Promise<{ ok: boolean; message: string; entrypoint: string | null }> {
   const reply = await runGit(project.uuid, { op: "import", url, ...(branchName ? { branch: branchName } : {}) });
   if (!reply.ok) return { ok: false, message: reply.message, entrypoint: null };
-  const entrypoint = await afterFilesChanged(db, project, `The owner imported this bot from GitHub (${url.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "")}).`);
+  // Step 27: Replit leftovers (keep_alive, Replit's database, its run line).
+  let fixed: { entrypoint: string | null; notes: string[] } = { entrypoint: null, notes: [] };
+  // Never fails the import: the code still came over, Kojy can make these changes too.
+  try { fixed = applyImportFixes(project.uuid); } catch { /* files the API can't write (sandbox user's) */ }
+  if (fixed.entrypoint && !project.entrypoint) {
+    await db.update(botProjects).set({ entrypoint: fixed.entrypoint }).where(eq(botProjects.id, project.id));
+    project.entrypoint = fixed.entrypoint;
+  }
+  const entrypoint = await afterFilesChanged(db, project, `The owner imported this bot from GitHub (${url.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "")}).${fixed.notes.length ? ` KojyAI changed on import: ${fixed.notes.join(" ")}` : ""}`);
   return { ok: true, message: reply.message, entrypoint };
 }
 
@@ -239,6 +243,27 @@ export const gitRouter = router({
     return { ...reply, entrypoint };
   }),
 
+  /** Step 27: Watch this branch — what's set and what happened last. */
+  watchState: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const raw = await getRedis()?.hget(GIT_WATCH_KEY, project.uuid);
+    return raw ? JSON.parse(raw) as GitWatch : null;
+  }),
+
+  /** Step 27: pull new commits by itself, kept only when the report card doesn't get worse. */
+  watch: permittedProc("bots:update").input(projectId.extend({ on: z.boolean(), branch })).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const redis = getRedis();
+    if (!redis) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Watching needs KojyAI's Redis, which isn't connected." });
+    if (!input.on) { await redis.hdel(GIT_WATCH_KEY, project.uuid); return { on: false }; }
+    const status = unwrap(await runGit(project.uuid, { op: "status" }, 30_000)).status;
+    if (!status?.remote) throw new TRPCError({ code: "BAD_REQUEST", message: "Link a GitHub repository first." });
+    const w: GitWatch = { branch: input.branch || status.branch || null, since: Date.now(), last: "Watching: checks every few minutes." };
+    await redis.hset(GIT_WATCH_KEY, project.uuid, JSON.stringify(w));
+    await emitAuditLog(ctx.db, { orgId: project.orgId, actorId: ctx.user.id, actorType: "user", action: "project.git_watch", resourceType: "project", resourceId: project.uuid, afterState: { branch: w.branch } });
+    return { on: true };
+  }),
+
   commit: permittedProc("bots:update").input(projectId.extend({ message: z.string().trim().min(1).max(2000) })).mutation(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
     return unwrap(await runGit(project.uuid, { op: "commit", message: input.message }));
@@ -246,6 +271,7 @@ export const gitRouter = router({
 
   push: permittedProc("bots:update").input(projectId).mutation(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
+    noTokensInCode(project.uuid);
     await remoteThrottle(ctx.user.id);
     const reply = unwrap(await runGit(project.uuid, { op: "push" }));
     await emitAuditLog(ctx.db, { orgId: project.orgId, actorId: ctx.user.id, actorType: "user", action: "project.git_push", resourceType: "project", resourceId: project.uuid });
@@ -255,6 +281,7 @@ export const gitRouter = router({
   /** The usual button: commit everything (if anything changed), then push. */
   commitAndPush: permittedProc("bots:update").input(projectId.extend({ message: z.string().trim().max(2000) })).mutation(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
+    noTokensInCode(project.uuid);
     await remoteThrottle(ctx.user.id);
     let committed: string | null = null;
     if (input.message) {

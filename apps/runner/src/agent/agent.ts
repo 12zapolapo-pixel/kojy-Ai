@@ -29,13 +29,12 @@ import type { Redis } from "ioredis";
 import { notifyUser, sendAlert, type Database } from "@kojyai/db";
 import { agentMemories, botHosts, botProjects, bots, projectMessages, projectSecrets } from "@kojyai/db/schema";
 import { botHostProvider } from "@kojyai/shared/bothost";
-import { codeFingerprint, compareSnapshot, deleteSnapshot, fingerprintChanges, isStartCommand, listFiles, normalizeNote, projectDir, readLogs, resolveInside, restoreSnapshot, snapshotProject } from "@kojyai/shared/projects";
+import { codeFingerprint, compareSnapshot, deleteSnapshot, describeReport, fingerprintChanges, isStartCommand, listFiles, normalizeNote, projectDir, readLogs, resolveInside, restoreSnapshot, snapshotProject } from "@kojyai/shared/projects";
 import type { Supervisor } from "../supervisor.js";
 import { createLogger } from "../logger.js";
-import { aiReadyAt, chat, configuredLanes, historyBudget, estimateTokens, AiUnavailableError, RequestTooLargeError, type ChatMessage, type ChatResult, type ToolCall, type ToolSpec } from "./groq.js";
+import { aiReadyAt, chat, configuredLanes, messageTokens, providerCount, historyBudget, AiUnavailableError, RequestTooLargeError, type ChatMessage, type ChatResult, type ToolCall, type ToolSpec } from "./groq.js";
 import type { GitService } from "../git.js";
-import { changesSince } from "./codeTools.js";
-import { LOAD_TOOLS_SPEC, groupsFor, loadToolsResult, selectTools } from "./toolsets.js";
+import { LOAD_TOOLS_SPEC, loadToolsResult } from "./toolsets.js";
 import { TOOL_SPECS, runTool, loadMemories, loadSecrets, projectCodeFiles, discordSecrets, type ToolContext, type ToolResult } from "./tools.js";
 import { diagnoseDiscord, isDiscordSetupError, type DiscordDiagnosis } from "./discord.js";
 import { systemPrompt, fixPrompt, studioPrompt, jsBotPrompt, untrusted, projectKind } from "./prompt.js";
@@ -44,13 +43,17 @@ import { MEMORY_TOOL_NAMES, MEMORY_TOOL_SPECS, recentWork, recentWorkPrompt, rec
 import { STUDIO_TOOL_SPECS, runStudioTool, studioSnapshot, type StudioContext } from "./studioTools.js";
 import { JS_TOOL_SPECS, runJsTool, type JsContext } from "./jsTools.js";
 import { runCheckups } from "./checkup.js";
+import { codeStamp, gateNote, latestReport, platformOf, runReport } from "./report.js";
+import { secondReview, secondReviewNote, shouldReview } from "./secondReview.js";
+import { checklistText } from "./checklists.js";
 import { FIXABLE, IncidentLedger, type Incident, type IncidentCategory, type IncidentPatch } from "../incidents.js";
 import { addRequirement, hasRequirement, isLocalModule, packageFor } from "../packages.js";
 import { checkFix, saveRegressionTest, type FixCheck, type FixEvent } from "./verifyFix.js";
 import { projectMap } from "./projectMap.js";
 import { CONNECTED_PREFIX } from "./botHealth.js";
 import { changesSinceGood, codeAround } from "./crashContext.js";
-import { AUTOMATED_KINDS, automaticRefusal, automaticTools, crashExcerpt, crashLocation, crashSignature, isNetworkFailure, lastException, normalizeError, type AutomatedKind } from "./autoFix.js";
+import { AUTOMATIC_LIMIT_NOTE, AUTOMATIC_REFUSAL_SUMMARY, type Attachment, BIG_ARG_TOOLS, RETRY_SPACING_WINDOW_MS, REVIEW_NOTE, badArguments, describeCall, historyRows, missingArguments, normalizeTurns, pairToolCalls, parseToolArguments, retrySpacingMs, reviewText, shrinkArgs, toolsForStep } from "./turns.js";
+import { AUTOMATED_KINDS, automaticRefusal, automaticTools, crashExcerpt, crashLocation, crashSignature, isNetworkFailure, lastException, readableError, type AutomatedKind } from "./autoFix.js";
 
 const log = createLogger("agent");
 
@@ -72,9 +75,11 @@ const RESUME_DELAY_MS = 20_000;
 const RESUME_WITHIN_MS = 30 * 60_000;
 
 /** Tools that only look at something: an older result is outdated once the same look is repeated. */
-const LOOK_TOOLS = new Set(["read_file", "list_files", "search_code", "outline_file", "find_symbol", "inspect_package", "show_changes", "trace_error", "lint_code", "code_metrics", "type_check", "bot_resources", "get_logs", "find_emotes", "find_env_vars", "check_code", "work_log", "search_chat", "query_data", "room_activity"]);
+const LOOK_TOOLS = new Set(["read_file", "list_files", "search_code", "list_commands", "outline_file", "find_symbol", "inspect_package", "show_changes", "trace_error", "lint_code", "code_metrics", "type_check", "bot_resources", "get_logs", "find_emotes", "find_env_vars", "check_code", "report_card", "work_log", "search_chat", "query_data", "room_activity"]);
 /** …and these, whatever their arguments: the newest always says more. */
-const NEWEST_WINS = new Set(["get_logs", "check_code", "show_changes", "trace_error"]);
+/** Report cards Kojy is shown in one request at most (each runs every check). */
+const MAX_REPORT_GATES = 2;
+const NEWEST_WINS = new Set(["get_logs", "check_code", "report_card", "show_changes", "trace_error"]);
 
 function canonicalArgs(args: string): string {
   try {
@@ -175,6 +180,14 @@ interface Scope {
   capabilityNudge?: string;
   /** Before the owner's request is called done: what Kojy changed in it, to review once (null: nothing to review, or already reviewed). */
   review?(): string | null;
+  /**
+   * Before the owner's request is called done: the report card for the code as it is now, when this
+   * request changed it and no card was made for it yet (shown in the chat). The note for Kojy when it
+   * has red lines Kojy can fix; null when green, unchanged, or already asked twice in this request.
+   */
+  reportGate?(): Promise<string | null>;
+  /** Step 20: after a bigger change, another provider's AI reviews it (once). The note for Kojy when it has notes. */
+  secondReview?(answeredBy: string, signal?: AbortSignal): Promise<string | null>;
   /** The bot's entrypoint now (bot chats only): what kind of bot it is decides some core tools. */
   entrypoint?(): string;
 }
@@ -193,7 +206,7 @@ export class Agent {
   private watching = new Map<string, { snapshotId: string; signature: string; tail: string[]; files: Record<string, string>; incidentId: number | null; survived?: CrashFix["survived"]; timer: NodeJS.Timeout }>();
   private again = new Set<string>();
   /** Per running request: whether its undo snapshot was taken (shared by all its parts). */
-  private runShared = new Map<string, { snapshotted: boolean; snapshotId?: string | undefined; reviewed?: boolean }>();
+  private runShared = new Map<string, { snapshotted: boolean; snapshotId?: string | undefined; reviewed?: boolean; secondReviewed?: boolean; gates?: number }>();
   /** Crashes that came in while Kojy was busy with the bot, by signature; fixed as soon as it's free. */
   private queuedCrash = new Map<string, Map<string, { streak: number; tail: string[]; context: CrashContext }>>();
   /** Every problem the bots had (shared with the supervisor). */
@@ -230,7 +243,7 @@ export class Agent {
     supervisor.onCodeRestored = (uuid, note) => void this.codeRestored(uuid, note).catch((err) => log.warn({ err, uuid }, "Could not note the restored code"));
     // Daily check-ups: look every hour for bots that are due.
     const tick = () => {
-      void runCheckups(this.db, (uuid) => void this.run(uuid), this.incidents).catch((err) => log.warn({ err }, "Check-ups failed"));
+      void runCheckups(this.db, (uuid) => void this.run(uuid), this.incidents, (p) => runReport(this.gateContext(p), "checkup", runTool)).catch((err) => log.warn({ err }, "Check-ups failed"));
       void this.incidents.prune();
     };
     setTimeout(tick, 60_000).unref();
@@ -305,6 +318,39 @@ export class Agent {
     this.redis.publish(`org:${orgId}`, JSON.stringify({ type: "chat_update", thread: key, ts: Date.now() })).catch(() => undefined);
   }
 
+  /**
+   * Kojy's answer as it's written: the text so far on the org channel (chat_stream), at most every
+   * 150 ms, the newest always sent last. Returns the function chat() calls, and one that ends it ("").
+   */
+  private streamer(orgId: number, key: string): { onText: (soFar: string) => void; end: () => void } {
+    let pending: string | null = null;
+    let timer: NodeJS.Timeout | null = null;
+    let last = "";
+    const send = (text: string) => {
+      last = text;
+      if (!this.redis || !orgId) return;
+      this.redis.publish(`org:${orgId}`, JSON.stringify({ type: "chat_stream", thread: key, text: text.slice(0, 20_000), ts: Date.now() })).catch(() => undefined);
+    };
+    const flush = () => { timer = null; if (pending !== null && pending !== last) send(pending); pending = null; };
+    return {
+      onText: (soFar) => {
+        pending = soFar;
+        if (soFar === "") { if (timer) clearTimeout(timer); flush(); return; }
+        timer ??= setTimeout(flush, 150);
+      },
+      end: () => { if (timer) clearTimeout(timer); timer = null; pending = null; if (last) send(""); },
+    };
+  }
+
+  /** The provider to leave out when the newest request is a "Try again with another AI" (only when there's another). */
+  private async retryAvoid(thread: string): Promise<string | undefined> {
+    const [last] = await this.db.select({ data: projectMessages.data }).from(projectMessages)
+      .where(and(eq(projectMessages.thread, thread), eq(projectMessages.role, "user"), eq(projectMessages.kind, "text")))
+      .orderBy(desc(projectMessages.id)).limit(1);
+    const avoid = (last?.data as { retry?: { avoid?: unknown } } | null)?.retry?.avoid;
+    return typeof avoid === "string" && providerCount() >= 2 ? avoid : undefined;
+  }
+
   private async add(scope: Pick<Scope, "thread" | "projectId"> & Partial<Pick<Scope, "key" | "orgId">>, role: string, content: string, kind = "text", data?: Record<string, unknown>): Promise<Row> {
     const [row] = await this.db.insert(projectMessages).values({ thread: scope.thread, projectId: scope.projectId, role, kind, content, data: data ?? null }).returning();
     if (scope.key && scope.orgId) this.nudge(scope.orgId, scope.key);
@@ -355,6 +401,13 @@ export class Agent {
       set snapshotted(v: boolean) { shared.snapshotted = v; },
       get snapshotId() { return shared.snapshotId; },
       set snapshotId(v: string | undefined) { shared.snapshotId = v; },
+      // Security S4: what the owner last typed in this bot's chat (in the last 30 minutes).
+      ownerRequest: async () => {
+        const [m] = await this.db.select({ content: projectMessages.content, at: projectMessages.createdAt }).from(projectMessages)
+          .where(and(eq(projectMessages.thread, `project:${project.id}`), eq(projectMessages.role, "user"), eq(projectMessages.kind, "text")))
+          .orderBy(desc(projectMessages.id)).limit(1);
+        return m && Date.now() - new Date(m.at).getTime() < 30 * 60_000 ? m.content : null;
+      },
     };
     // What both the chat's and an automatic fix's instructions say about the project.
     const promptInput = async (): Promise<Parameters<typeof systemPrompt>[0]> => {
@@ -382,7 +435,50 @@ export class Agent {
       review: () => {
         if (!shared.snapshotId || shared.reviewed) return null;
         shared.reviewed = true;
-        return reviewText(project.uuid, shared.snapshotId);
+        const changes = reviewText(project.uuid, shared.snapshotId);
+        // Step 24: with the checklist for this kind of bot.
+        if (!changes) return changes;
+        const platform = platformOf(ctx.project.entrypoint, projectCodeFiles(project.uuid));
+        return `${changes}\n\nAlso check the change against this list for ${platform === "other" ? "a" : `a ${platform}`} bot (only what the change touches):\n${checklistText(platform)}`;
+      },
+      secondReview: async (answeredBy, signal) => {
+        if (!shared.snapshotId || shared.secondReviewed) return null;
+        const diff = reviewText(project.uuid, shared.snapshotId);
+        if (!shouldReview(diff)) return null;
+        shared.secondReviewed = true;
+        const [req] = await this.db.select({ content: projectMessages.content }).from(projectMessages)
+          .where(and(eq(projectMessages.thread, `project:${project.id}`), eq(projectMessages.role, "user"), eq(projectMessages.kind, "text")))
+          .orderBy(desc(projectMessages.id)).limit(1);
+        await this.progress(project.uuid, "A second AI is checking the work…", project.orgId);
+        try {
+          const r = await secondReview({
+            request: req?.content ?? "", diff, answeredBy, ...(signal ? { signal } : {}),
+            platform: platformOf(ctx.project.entrypoint, projectCodeFiles(project.uuid)),
+          });
+          const n = r.notes.length;
+          await this.add({ thread: `project:${project.id}`, projectId: project.id, key, orgId: project.orgId }, "assistant",
+            `🔎 Reviewed by ${r.label}: ${n ? `${n} note${n === 1 ? "" : "s"}` : "no problems found"}${n ? `\n${r.notes.map((x) => `- ${x}`).join("\n")}` : ""}`, "event", { secondReview: r });
+          return n ? secondReviewNote(r) : null;
+        } catch (err) {
+          log.info({ err: (err as Error).message, uuid: project.uuid }, "The second review was skipped");
+          return null;
+        }
+      },
+      reportGate: async () => {
+        if (!shared.snapshotId || (shared.gates ?? 0) >= MAX_REPORT_GATES || process.env.KOJY_REPORT_GATE === "off") return null;
+        if (!reviewText(project.uuid, shared.snapshotId)) return null; // the request's changes were undone
+        const latest = await latestReport(ctx, project.id);
+        if (latest?.report.code === codeStamp(project.uuid)) return null; // a card for this code exists (Kojy ran it)
+        shared.gates = (shared.gates ?? 0) + 1;
+        await this.progress(project.uuid, "Checking everything (report card)…", project.orgId);
+        try {
+          const { id, report } = await runReport(ctx, "build", runTool);
+          await this.add({ thread: `project:${project.id}`, projectId: project.id, key, orgId: project.orgId }, "assistant", describeReport(report, { maxLines: 0 }).split("\n")[0]!, "report", { card: { reportId: id, report } });
+          return gateNote(report);
+        } catch (err) {
+          log.warn({ err, uuid: project.uuid }, "The report card after a change failed");
+          return null;
+        }
       },
     };
   }
@@ -434,7 +530,7 @@ export class Agent {
     let aiUnavailable = false;
     // Every chat can look back at its own work log and earlier messages. An
     // automatic fix gets only the tools fixing code takes (smaller requests).
-    const allTools = automated ? automaticTools([...scope.tools, ...MEMORY_TOOL_SPECS]) : [...scope.tools, ...MEMORY_TOOL_SPECS];
+    const allTools = automated ? automaticTools([...scope.tools, ...MEMORY_TOOL_SPECS], platformOf(scope.entrypoint?.() ?? null, projectCodeFiles(uuid))) : [...scope.tools, ...MEMORY_TOOL_SPECS];
     // A bot's chat sends only the tools this request needs (toolsets.ts); AGENT_ALL_TOOLS=1 sends all of them.
     const smartTools = !automated && scope.tools === TOOL_SPECS && process.env.AGENT_ALL_TOOLS !== "1";
     const loaded = new Set<string>();
@@ -448,6 +544,10 @@ export class Agent {
     // A reply that wrongly said Kojy can't do it (held back, never shown or kept), and how many in a row.
     let denial: string | null = null;
     let denials = 0;
+    /** A hand-off between AIs not yet shown to the owner (said with the next words they see). */
+    let handoff: string | undefined;
+    /** Step 22: the owner asked to try again with another AI — the provider to leave out. */
+    const avoid = automated ? undefined : await this.retryAvoid(scope.thread);
     // Kojy's final answer, held back once while it reviews what it changed in this request.
     let review: { draft: string; note: string } | null = null;
     try {
@@ -458,6 +558,7 @@ export class Agent {
         let answer: ChatResult | undefined;
         // Too big for the plan → try again with less history (twice).
         const start = historyBudget(HISTORY_TOKENS, HISTORY_TOKENS_LARGE);
+        const stream = this.streamer(scope.orgId, scope.key);
         for (let budget = start; !answer; budget = Math.floor(budget / 2)) {
           try {
             const history = await this.buildMessages(scope, budget, automated);
@@ -469,33 +570,50 @@ export class Agent {
                 ...(review ? [{ role: "assistant" as const, content: review.draft }, { role: "user" as const, content: review.note }] : []),
                 ...(nudges ? [{ role: "user" as const, content: NUDGE }] : []),
               ], tools, signal,
+              // Planning the request and reviewing the result go to the strongest AI; the steps between to the fastest.
+              job: step === 0 || review || denial !== null ? "think" : "work",
+              // "Try again with another AI": not the provider that answered last time (when there's another).
+              ...(avoid ? { preferNot: [avoid] } : {}),
               // Tools not sent this step, added on demand if the model calls one anyway.
               ...(smartTools ? { moreTools: [...allTools, LOAD_TOOLS_SPEC].filter((t) => !tools.includes(t)) } : {}),
               onWait: (sec, why) => void this.progress(uuid, `Waiting ${sec}s (${why})…`, scope.orgId),
+              // An automatic fix has no one watching it write.
+              ...(automated ? {} : { onText: stream.onText }),
             });
           } catch (err) {
             if (!(err instanceof RequestTooLargeError) || budget < Math.min(start, HISTORY_TOKENS) / 4) throw err;
           }
         }
         const { message, truncated, outputLimit } = answer;
+        if (answer.handoff) handoff = answer.handoff;
         const calls = message.tool_calls ?? [];
         if (!calls.length && !automated && scope.capabilityNudge && denials < MAX_DENIALS && deniesCapability(message.content ?? "")) {
           // "I don't have the tools to do that" — never true here. Not shown to the owner or kept in the chat
           // (it would teach every later step the same): Kojy is told what it has and asked again.
           denials++;
           denial = message.content ?? "";
+          stream.end();
           log.info({ uuid, denials }, "Kojy said it couldn't do something its tools do — asking again");
           continue;
         }
         denial = null;
         const draft = message.content ?? "";
-        if (!calls.length && !automated && !review && draft.trim() && !draft.trim().endsWith("?")) {
+        if (!calls.length && !automated && draft.trim() && !draft.trim().endsWith("?")) {
           // Done with code changes: one look over them before telling the owner (bugs a test didn't catch).
-          const changes = scope.review?.();
-          if (changes) { review = { draft, note: REVIEW_NOTE + changes }; continue; }
+          const changes: string | null | undefined = review ? null : scope.review?.();
+          if (changes) { review = { draft, note: REVIEW_NOTE + changes }; stream.end(); continue; }
+          // Then a second AI, from another provider, after bigger changes.
+          const second = answer.provider ? await scope.secondReview?.(answer.provider, signal) : null;
+          if (second) { review = { draft, note: second }; stream.end(); continue; }
+          // Then the report card: done only when it's green, or each red line is explained.
+          const gate = await scope.reportGate?.();
+          if (gate) { review = { draft, note: gate }; stream.end(); continue; }
         }
         review = null;
-        await this.add(scope, "assistant", message.content ?? "", "text", calls.length ? { toolCalls: calls } : undefined);
+        // Which AI wrote it (shown under the answer), and a hand-off since the last words the owner saw.
+        const ai = { ...(answer.label ? { label: answer.label, provider: answer.provider } : {}), ...(handoff && message.content?.trim() ? { handoff } : {}) };
+        if (ai.handoff) handoff = undefined;
+        await this.add(scope, "assistant", message.content ?? "", "text", calls.length || ai.label ? { ...(calls.length ? { toolCalls: calls } : {}), ...(ai.label ? { ai } : {}) } : undefined);
         if (!calls.length) {
           if (nudges < MAX_NUDGES && announcesNextStep(message.content ?? "")) { nudges++; continue; }
           outcome = "done";
@@ -596,7 +714,15 @@ export class Agent {
     const worked = new Set(rows.filter((r) => r.role === "tool" && (r.data as { ok?: boolean } | null)?.ok !== false)
       .map((r) => (r.data as { toolCallId?: string } | null)?.toolCallId ?? ""));
 
+    /** Screenshots are sent with the owner's newest message only (in older ones they become a mention, not resent each request). */
+    const newestOwner = [...rows].reverse().find((r) => r.role === "user" && r.kind === "text");
+    const newestImages = (newestOwner?.data as { attachments?: Attachment[] } | null)?.attachments?.some((f) => f.kind === "image") ? newestOwner!.id : undefined;
     const toMsg = (r: Row, full: boolean): ChatMessage | null => {
+      // Report cards are for the owner (Kojy gets them as a tool result or a note); one posted by an upload
+      // can also land between a step's call and its result, which no AI accepts.
+      if (r.kind === "report" && r.role !== "tool") return null;
+      // A checklist made from an approved plan: Kojy gets it in its instructions (todoPrompt) instead.
+      if (r.kind === "todo" && r.role === "assistant") return null;
       if (r.role === "tool") {
         const d = (r.data ?? {}) as { toolCallId?: string; summary?: string };
         // An automatic fix's refusal, seen later in the owner's chat, is not a limit on what Kojy can do now.
@@ -612,6 +738,15 @@ export class Agent {
         if (calls) calls = calls.map((c) => (!full || (BIG_ARG_TOOLS.has(c.function.name) && worked.has(c.id)) ? { ...c, function: { ...c.function, arguments: shrinkArgs(c.function.arguments) } } : c));
         return { role: "assistant", content: r.content || null, ...(calls?.length ? { tool_calls: calls } : {}) };
       }
+      const files = r.role === "user" ? (r.data as { attachments?: Attachment[] } | null)?.attachments : undefined;
+      if (files?.length) {
+        // Step 21: text files as text; screenshots as images, only with the newest message that has them.
+        const texts = files.filter((f) => f.kind === "text").map((f) => `\n\n📎 ${f.name}:\n\`\`\`\n${f.data}\n\`\`\``).join("");
+        const images = files.filter((f) => f.kind === "image");
+        const seen = r.id === newestImages ? images.map((f) => `data:${f.mime ?? "image/png"};base64,${f.data}`) : [];
+        const older = images.length && !seen.length ? `\n\n(${images.map((f) => `📷 ${f.name}`).join(", ")} was attached here earlier.)` : "";
+        return { role: "user", content: `${r.content}${texts}${older}`, ...(seen.length ? { images: seen } : {}) };
+      }
       return { role: "user", content: APP_NOTE_KINDS.has(r.kind) ? `[app] ${r.content}` : r.content };
     };
 
@@ -623,11 +758,11 @@ export class Agent {
       const full = i >= lastUser || rows[i]!.role === "user";
       let m = toMsg(rows[i]!, full);
       if (!m) continue;
-      let cost = estimateTokens(JSON.stringify(m));
+      let cost = messageTokens([m]);
       if (cost > budget && rows[i]!.role === "tool" && i >= lastUser) {
         // Even the current task's results are too big: keep their summary.
         m = toMsg(rows[i]!, false)!;
-        cost = estimateTokens(JSON.stringify(m));
+        cost = messageTokens([m]);
       }
       if (cost > budget && i < lastUser) { cut = i + 1; break; }
       budget -= cost;
@@ -930,6 +1065,50 @@ export class Agent {
     } catch (err) {
       log.warn({ err, uuid: project.uuid }, "Could not save a lesson");
     }
+  }
+
+  /**
+   * The report card, asked for by the website: "owner" (Checks tab → Test all) only fills the tab;
+   * "upload" (new code uploaded or pulled) also shows the card in the bot's chat.
+   */
+  startReport(uuid: string, trigger: "owner" | "upload"): void {
+    void (async () => {
+      const [project] = await this.db.select().from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
+      if (!project) return;
+      const { id, report } = await runReport(this.gateContext(project), trigger, runTool);
+      if (trigger === "upload") {
+        const head = describeReport(report, { maxLines: 0 }).split("\n")[0]!;
+        await this.add({ thread: `project:${project.id}`, projectId: project.id, key: uuid, orgId: project.orgId }, "assistant", `Checked the new code. ${head}`, "report", { card: { reportId: id, report } });
+      }
+    })().catch((err: unknown) => log.warn({ err, uuid }, "Report card failed"));
+  }
+
+  /**
+   * Step 27 (Watch this branch): checks code just pulled from GitHub. Worse
+   * than before (more reds on the report card) → false, and the caller goes
+   * back. Better or the same → the card goes in the chat and a running bot
+   * restarts on the new code.
+   */
+  async checkPulled(uuid: string, branch: string, message: string): Promise<{ ok: boolean; reds: number; before: number }> {
+    const [project] = await this.db.select().from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
+    if (!project) return { ok: false, reds: 0, before: 0 };
+    const before = (await latestReport({ db: this.db }, project.id))?.report.reds ?? 0;
+    const { id, report } = await runReport(this.gateContext(project), "upload", runTool);
+    const where = { thread: `project:${project.id}`, projectId: project.id, key: uuid, orgId: project.orgId };
+    if (report.reds > before) {
+      await this.add(where, "assistant", `🔭 GitHub's ${branch} changed, but the new code made the report card worse (${report.reds} to fix, was ${before}), so the bot stays on the code it had. Pull it from the Git tab to take it anyway.`, "report", { card: { reportId: id, report } });
+      return { ok: false, reds: report.reds, before };
+    }
+    const running = this.supervisor.isRunning(uuid);
+    if (running) await this.supervisor.handle(uuid, "restart");
+    await this.add(where, "assistant", `🔭 ${message} The report card is ${report.reds ? `no worse (${report.reds} to fix)` : "green"}${running ? ", so the bot restarted on the new code" : ""}.`, "report", { card: { reportId: id, report } });
+    return { ok: true, reds: report.reds, before };
+  }
+
+  /** A tool context for a bot, for KojyAI's own checks outside a chat (the test room). */
+  async toolContext(uuid: string): Promise<ToolContext | null> {
+    const [project] = await this.db.select().from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
+    return project ? this.gateContext(project) : null;
   }
 
   /** A tool context for KojyAI's own checks (no undo snapshots: the fix took its own). */
@@ -1349,7 +1528,7 @@ export class Agent {
     // different error is described with names and numbers taken out (V-03).
     const location = crashLocation(tail);
     const earlier = same ? "the same error came back after it"
-      : `right after it the bot crashed with a different error (${normalizeError(lastException(tail))}${location ? ` at ${location}` : ""})`;
+      : `right after it the bot crashed with a different error (${readableError(lastException(tail))}${location ? ` at ${location}` : ""})`;
     void this.onCrash(uuid, streak, w.tail, { incident: w.incidentId ? { id: w.incidentId, category: "code" } : null, earlier, ...(w.survived ? { survived: w.survived } : {}) })
       .catch((err) => log.warn({ err, uuid }, "New automatic fix failed"));
     return true;
@@ -1363,230 +1542,6 @@ export const FIX_WATCH_MS = Number(process.env.AGENT_FIX_WATCH_MS ?? 15 * 60_000
 /** How long the bot has, with the fix, to get back into its room. */
 const LIVE_CHECK_MS = Number(process.env.AGENT_LIVE_CHECK_MS ?? 90_000);
 const LIVE_CHECK_POLL_MS = 2000;
-/** Attempts on the same bug are spaced out only while the last one was this recent. */
-const RETRY_SPACING_WINDOW_MS = 2 * 3600_000;
 
-/**
- * How long the next automatic fix of the same bug waits after `attempts`
- * that didn't fix it: 2, 5, 15, 30 minutes, then hourly. It never stops trying.
- */
-export function retrySpacingMs(attempts: number): number {
-  return ([2, 5, 15, 30][attempts - 1] ?? 60) * 60_000;
-}
-
-/**
- * The chat rows sent as history: the newest 80 — or, for an automatic fix,
- * only its own request and steps (earlier work is in the work log and the
- * task notes): a crash fix needs the crash, not the owner's last chat, and a
- * small request fits every AI, the free ones too. `requestAt` = the index of
- * the current request in `stored` (oldest first).
- */
-export function historyRows<T extends { kind: string }>(stored: T[], requestAt: number): T[] {
-  const request = stored[requestAt];
-  if (request && AUTOMATED_KINDS.has(request.kind)) return stored.slice(requestAt).slice(-80);
-  return stored.slice(-80);
-}
-
-/**
- * Turn order every AI accepts. The history starts with a user turn: Gemini
- * refuses a chat that opens with a tool call ("function call turn comes
- * immediately after a user turn or after a function response turn"), which
- * the history window can start on. Two assistant turns in a row (an app note,
- * then a step) become one.
- */
-export function normalizeTurns(msgs: ChatMessage[]): ChatMessage[] {
-  const out: ChatMessage[] = [];
-  for (const m of msgs) {
-    if (!out.length && m.role !== "user") {
-      if (m.role === "tool") continue; // a result whose call is out of view
-      out.push({ role: "user", content: "[app] (Earlier messages of this chat are left out here; the notes above say what was asked and done.)" });
-    }
-    const last = out[out.length - 1];
-    if (last && last.role === "assistant" && !last.tool_calls?.length && m.role === "assistant") {
-      out[out.length - 1] = { ...m, content: [last.content, m.content].filter((c) => c?.trim()).join("\n\n") || null };
-      continue;
-    }
-    out.push(m);
-  }
-  return out;
-}
-
-/**
- * The tools for one step of a bot's chat: the core set, the groups the
- * owner's last two messages are about (so "continue" or "yes do it" keeps
- * them), groups loaded with load_tools, and every tool already called in the
- * history this step sees.
- */
-export function toolsForStep(all: ToolSpec[], history: ChatMessage[], loaded: Set<string>, kind: "new" | "highrise" | "program" = "new"): ToolSpec[] {
-  const asked = history.filter((m) => m.role === "user" && typeof m.content === "string" && !m.content.startsWith("[app]")).slice(-2).map((m) => m.content as string).join("\n");
-  const used = history.flatMap((m) => (m.role === "assistant" ? (m.tool_calls ?? []).map((c) => c.function.name) : []));
-  // A Highrise bot never needs the fake Discord, nor a Discord bot the fake Highrise room (unless asked for).
-  const skip = kind === "highrise" ? ["test_discord"] : kind === "program" ? ["test_in_room"] : [];
-  return selectTools(all, groupsFor(asked), used, skip, loaded);
-}
-
-/**
- * Every tool call must be answered right after it, so: results move up next
- * to their call, a message the owner sent mid-step moves after the results,
- * and a call left unanswered (runner restarted mid-step) is dropped.
- */
-export function pairToolCalls(msgs: ChatMessage[]): ChatMessage[] {
-  const results = new Map<string, ChatMessage>();
-  for (const m of msgs) if (m.role === "tool" && m.tool_call_id) results.set(m.tool_call_id, m);
-  const out: ChatMessage[] = [];
-  for (const m of msgs) {
-    if (m.role === "tool") continue;
-    if (m.role === "assistant" && m.tool_calls?.length) {
-      const answered = m.tool_calls.filter((c) => results.has(c.id));
-      if (!answered.length) { if (m.content) out.push({ role: "assistant", content: m.content }); continue; }
-      out.push({ ...m, tool_calls: answered });
-      for (const c of answered) out.push(results.get(c.id)!);
-      continue;
-    }
-    out.push(m);
-  }
-  return out;
-}
-
-function shrinkArgs(json: string): string {
-  try {
-    const args = JSON.parse(json) as Record<string, unknown>;
-    for (const [k, v] of Object.entries(args)) if (typeof v === "string" && v.length > 200) args[k] = `${v.slice(0, 120)}… (${v.length} chars)`;
-    return JSON.stringify(args);
-  } catch { return "{}"; }
-}
-
-function describeCall(name: string, args: Record<string, unknown>): string {
-  const p = typeof args.path === "string" ? ` ${args.path}` : "";
-  switch (name) {
-    case "read_file": return `Reading${p}…`;
-    case "edit_file": case "write_file": case "multi_edit": case "append_file": return `Editing${p}…`;
-    case "move_file": return "Moving a file…";
-    case "undo_changes": return "Undoing my changes…";
-    case "run_python": return "Running a Python script…";
-    case "fetch_url": return `Reading ${typeof args.url === "string" ? args.url.replace(/^https?:\/\//, "").slice(0, 40) : "a web page"}…`;
-    case "update_todo": return "Updating the checklist…";
-    case "work_on_bot": return `Handing it to ${String(args.bot ?? "the bot")}'s chat…`;
-    case "search_code": return "Searching the code…";
-    case "outline_file": return `Outlining${p}…`;
-    case "find_symbol": return `Finding ${typeof args.name === "string" ? args.name.slice(0, 40) : "a name"} in the code…`;
-    case "inspect_package": return `Looking up ${typeof args.target === "string" ? args.target.slice(0, 40) : "a library"}…`;
-    case "show_changes": return "Looking at what changed…";
-    case "replace_in_files": return "Replacing across files…";
-    case "edit_lines": return `Editing${p}…`;
-    case "rename_symbol": return `Renaming ${typeof args.old_name === "string" ? args.old_name.slice(0, 30) : "a name"}…`;
-    case "trace_error": return "Reading the newest error…";
-    case "run_unit_tests": return "Running the unit tests…";
-    case "add_package": return `Adding ${typeof args.name === "string" ? args.name.slice(0, 30) : "a package"}…`;
-    case "restore_file": return `Restoring${p}…`;
-    case "format_code": return "Tidying the code…";
-    case "modify_data": return args.restore === true ? "Restoring the bot's data…" : "Changing the bot's data…";
-    case "wait_for_logs": return "Waiting for the bot…";
-    case "http_request": return `Calling ${typeof args.url === "string" ? args.url.replace(/^https?:\/\//, "").slice(0, 40) : "an API"}…`;
-    case "lint_code": return "Reviewing the code…";
-    case "call_function": return `Calling ${typeof args.function === "string" ? args.function.slice(0, 40) : "a function"}…`;
-    case "profile_code": return "Profiling…";
-    case "benchmark": return "Timing it…";
-    case "code_metrics": return "Measuring the code…";
-    case "type_check": return "Checking types…";
-    case "optimize_query": return args.create_index === true ? "Adding database indexes…" : "Checking the database queries…";
-    case "bot_resources": return "Measuring the bot's CPU and memory…";
-    case "load_tools": return "Loading more tools…";
-    case "web_search": return `Searching the web for ${typeof args.query === "string" ? `“${args.query.slice(0, 40)}”` : "it"}…`;
-    case "run_command": return `Running ${typeof args.command === "string" ? `\`${args.command.slice(0, 50)}\`` : "a command"}…`;
-    case "git": return typeof args.action === "string" && args.action.includes("push") ? "Pushing to GitHub…" : "Working with git…";
-    case "check_code": return "Checking the code (may install packages)…";
-    case "test_in_room": return "Testing in a fake room…";
-    case "run_saved_tests": return "Running the saved tests…";
-    case "save_test": return "Saving the test…";
-    case "test_secrets": return "Testing secrets…";
-    case "discord_check": return "Checking the bot with Discord…";
-    case "bot_control": return `${String(args.action ?? "")} the bot…`;
-    case "list_bots": return "Looking at your bots…";
-    case "analytics": case "room_activity": return "Checking the numbers…";
-    case "query_data": return "Looking at the bot's data…";
-    case "server_status": return "Checking the server…";
-    case "test_script": return "Testing the script…";
-    case "write_script": return `Writing ${String(args.name ?? "a script")}…`;
-    case "convert_to_python": return "Starting the Python version…";
-    case "create_bot": return `Creating ${String(args.name ?? "a bot")}…`;
-    case "propose_plan": return "Writing a plan…";
-    case "control_bot": return `${String(args.action ?? "")} ${String(args.bot ?? "")}…`;
-    default: return "Working…";
-  }
-}
-
-
-/** The summary of a tool call an automatic fix refused. */
-export const AUTOMATIC_REFUSAL_SUMMARY = "Not allowed in an automatic fix";
-/** What such a refusal says in the history of a later owner request. */
-const AUTOMATIC_LIMIT_NOTE = "(Refused by the limits of an automatic crash fix. Those limits don't apply now: the owner is asking, and every tool works.)";
-/** Tools whose arguments carry file contents. */
-const BIG_ARG_TOOLS = new Set(["write_file", "append_file", "edit_file", "multi_edit", "run_python", "run_command", "replace_in_files", "edit_lines", "http_request", "call_function", "benchmark", "profile_code"]);
-/** Tools that write files: a cut-off call to one is written in parts instead. */
-const WRITE_TOOLS = new Set(["write_file", "append_file", "edit_file", "multi_edit", "edit_lines"]);
-
-/** A tool call's arguments as an object (a ```json fence around them is fine), or null when they aren't one. */
-export function parseToolArguments(raw: string): Record<string, unknown> | null {
-  const text = (raw || "").trim() || "{}";
-  for (const candidate of [text, text.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, "$1")]) {
-    try {
-      const v = JSON.parse(candidate) as unknown;
-      if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
-    } catch { /* next */ }
-  }
-  return null;
-}
-
-/**
- * Why a call's arguments can't be used: cut off (the answer hit its output
- * limit) or not JSON. Nothing is run; the model is told how to do it instead.
- */
-export function badArguments(name: string, raw: string, truncated: boolean, outputLimit: number): ToolResult {
-  if (truncated) {
-    const part = Math.max(2000, Math.floor(outputLimit * 2.5));
-    return {
-      ok: false,
-      summary: `${name} was cut off (too long for one answer) — nothing was run`,
-      output: `Your ${name} call was cut off after ${raw.length} characters: one answer can only be about ${outputLimit} tokens long, so its arguments never finished. Nothing was run and no file was changed.\n` +
-        (WRITE_TOOLS.has(name)
-          ? `Write it in parts instead: write_file with the first part (under ~${part} characters), then append_file with each next part (each under ~${part} characters). To change an existing file, edit only the lines that change (edit_file or multi_edit).`
-          : "Split the work into several shorter calls."),
-    };
-  }
-  return {
-    ok: false,
-    summary: `${name}: the arguments weren't valid JSON — nothing was run`,
-    output: `The arguments of your ${name} call weren't a valid JSON object (${raw.length} characters${raw ? `, ending with ${JSON.stringify(raw.slice(-60))}` : ""}). Nothing was run. Call it again with valid JSON arguments.`,
-  };
-}
-
-/** Text arguments that may be empty (an empty file, deleting text). */
-const MAY_BE_EMPTY = new Set(["content", "new_text", "message", "query", "folder", "first_line", "replace"]);
-
-/** A call missing required arguments (it would only fail with a confusing error), or null when it has them all. */
-export function missingArguments(spec: ToolSpec | undefined, args: Record<string, unknown>): ToolResult | null {
-  if (!spec) return null;
-  const params = spec.function.parameters as { required?: string[]; properties?: Record<string, { type?: string }> };
-  const missing = (params.required ?? []).filter((k) => {
-    const v = args[k];
-    if (v === undefined || v === null) return true;
-    return params.properties?.[k]?.type === "string" && (typeof v !== "string" || (!v.trim() && !MAY_BE_EMPTY.has(k)));
-  });
-  if (!missing.length) return null;
-  const name = spec.function.name;
-  return {
-    ok: false,
-    summary: `${name}: missing ${missing.join(", ")} — nothing was run`,
-    output: `${name} needs ${(params.required ?? []).join(", ")}; this call had no usable ${missing.join(", ")}. Nothing was run. Call it again with every required argument.`,
-  };
-}
-
-/** Said before the owner's request is called done (the changes follow). */
-const REVIEW_NOTE = "[app] Before you finish, review what you changed in this request (below) like a careful reviewer: a bug, a case you missed (None, empty, a wrong type, a user who isn't there), something left half-done, a name that doesn't exist, a change you didn't test. " +
-  "If you find a problem, fix it now with the tools and test again. If it's all good, reply with your final short summary for the owner — don't mention this review.\n";
-
-/** What changed since the request's undo point, as diffs from then to now, for the review (null when nothing). */
-export function reviewText(uuid: string, snapshotId: string): string | null {
-  return changesSince(uuid, snapshotId);
-}
+// Step 42: the conversation helpers live in turns.ts; importing them from here still works.
+export * from "./turns.js";

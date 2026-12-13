@@ -16,8 +16,9 @@ import path from "node:path";
 import { unzip, unzipSync, zip, zipSync, strFromU8, type Unzipped } from "fflate";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { lineDiff, type FileDiff } from "./diff.js";
+import { PROJECTS_DIR } from "./folders.js";
 
-export const PROJECTS_DIR = path.resolve(process.env.PROJECTS_DIR ?? "./data/projects");
+export { PROJECTS_DIR };
 export const LOG_DIR = path.join(PROJECTS_DIR, ".logs");
 const SNAPSHOT_DIR = path.join(PROJECTS_DIR, ".snapshots");
 /** The code each bot last ran fine with (see saveKnownGood) — apart from Undo's snapshots. */
@@ -26,6 +27,8 @@ const MAX_SNAPSHOTS = 30;
 
 /** Never shown, uploaded or zipped. */
 const SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "venv", "__MACOSX", ".pythonlibs", ".cache", ".upm"]);
+/** KojyAI's own notes inside a backup / snapshot zip: never unpacked into a bot. */
+const KOJY_NOTES = /^\.kojy-(backup|snapshot|known-good)\.json$|^\.kojy-sandbox-uid$/;
 /** The bot's own saved state — an upload never overwrites these. */
 export const isPersistentData = (rel: string) => rel === "data" || rel.startsWith("data/") || /\.(db|sqlite3?)(-wal|-shm|-journal)?$/i.test(rel);
 
@@ -154,7 +157,7 @@ export async function extractZip(uuid: string, data: Uint8Array): Promise<Upload
     let rel: string;
     try { rel = cleanRelPath(name.replace(/\\/g, "/").slice(strip.length)); }
     catch { result.skipped++; continue; }
-    if (rel.split("/").some((part) => SKIP_DIRS.has(part)) || rel.endsWith(".pyc") || rel === ".DS_Store") { result.skipped++; continue; }
+    if (rel.split("/").some((part) => SKIP_DIRS.has(part)) || rel.endsWith(".pyc") || rel === ".DS_Store" || KOJY_NOTES.test(rel)) { result.skipped++; continue; }
     const file = resolveInside(uuid, rel);
     if (existsSync(file)) {
       if (isPersistentData(rel)) { result.keptData.push(rel); continue; }
@@ -196,7 +199,40 @@ export function detectEntrypoint(uuid: string): string | null {
     }
   }
   candidates.sort((a, b) => a.score - b.score);
-  return candidates[0]?.entry ?? null;
+  return candidates[0]?.entry ?? startCommandFor(uuid);
+}
+
+/** A chat-platform library the file uses (Discord, Telegram and the like). */
+const BOT_LIBRARY = /^\s*(?:import|from)\s+(?:discord|nextcord|disnake|hikari|interactions|telegram|aiogram|telebot|pyrogram|telethon|slack_bolt|twitchio)\b/m;
+/** A line that starts such a bot and keeps it running. */
+const STARTS_BOT = new RegExp([
+  String.raw`\b\w+\.run\s*\(\s*(?:[A-Za-z_]*TOKEN\b|token\b|os\.(?:getenv|environ)|config\b|settings\b|cfg\b)`, // discord.py bot.run(TOKEN)
+  String.raw`\bawait\s+\w+\.start\s*\(`, // async with bot: await bot.start(TOKEN)
+  String.raw`\.run_polling\s*\(`, String.raw`\.run_webhook\s*\(`, // python-telegram-bot
+  String.raw`\.start_polling\s*\(`, String.raw`\.infinity_polling\s*\(`, String.raw`\.polling\s*\(`, // aiogram, telebot
+  String.raw`^\s*\w+\.run\s*\(\s*\)`, // pyrogram app.run()
+].join("|"), "m");
+
+/**
+ * For a bot that isn't a Highrise class (Discord, Telegram, …): "run: python
+ * main.py" when a file starts the bot. Top-level files first, then main.py,
+ * bot.py, run.py, app.py.
+ */
+function startCommandFor(uuid: string): string | null {
+  const root = projectDir(uuid);
+  const found: { file: string; score: number }[] = [];
+  for (const f of listFiles(uuid)) {
+    if (f.isDir || !f.path.endsWith(".py") || f.size > MAX_EDIT_BYTES || f.path.split("/").length > 2) continue;
+    if (/^(tests?|tools|scripts|examples?|venv|\.venv|data)\//.test(f.path) || /(^|\/)(test_\w+|\w+_test|setup|conftest)\.py$/.test(f.path)) continue;
+    let src: string;
+    try { src = readFileSync(path.join(root, f.path), "utf8"); } catch { continue; }
+    if (!BOT_LIBRARY.test(src) || !STARTS_BOT.test(src)) continue;
+    const name = path.posix.basename(f.path);
+    const rank = ["main.py", "bot.py", "run.py", "app.py", "__main__.py"].indexOf(name);
+    found.push({ file: f.path, score: f.path.split("/").length * 10 + (rank === -1 ? 5 : rank) });
+  }
+  found.sort((a, b) => a.score - b.score);
+  return found[0] ? `run: python ${found[0].file}` : null;
 }
 
 export interface LogLine { ts: number; stream: string; line: string }
@@ -224,6 +260,27 @@ export function readLogs(uuid: string, cursor: number | undefined, maxBytes = 64
     try { lines.push(JSON.parse(raw) as LogLine); } catch { /* torn line */ }
   }
   return { lines, cursor: start + Buffer.byteLength(text.slice(0, lastNl + 1)) };
+}
+
+/** Step 37: every kept line (the rotated file first, then the current one), oldest first. At most ~4 MB. */
+export function allLogs(uuid: string): LogLine[] {
+  const base = path.join(LOG_DIR, `${uuid}.log`);
+  const out: LogLine[] = [];
+  for (const file of [`${base}.1`, base]) {
+    if (!existsSync(file)) continue;
+    for (const raw of readFileSync(file, "utf8").split("\n")) {
+      if (!raw) continue;
+      try { out.push(JSON.parse(raw) as LogLine); } catch { /* torn line */ }
+    }
+  }
+  return out;
+}
+
+/** Step 37: lines containing every word of the query (any case), newest last; the last `limit` of them, and how many matched. */
+export function searchLogs(uuid: string, query: string, limit = 500): { lines: LogLine[]; total: number } {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = allLogs(uuid).filter((l) => { const t = l.line.toLowerCase(); return words.every((w) => t.includes(w)); });
+  return { lines: hits.slice(-limit), total: hits.length };
 }
 
 // ── snapshots (undo for the coder AI's changes) ──────────────────────────────
@@ -284,6 +341,12 @@ export function listSnapshots(uuid: string): Snapshot[] {
  * Puts the code back exactly as it was in the snapshot: changed files are
  * restored and files added since are removed. data/ and databases are untouched.
  */
+/**
+ * Puts the bot's files back as they were in a snapshot. Returns how many
+ * files really changed (rewritten, brought back or deleted): files that were
+ * already the same are left alone and not counted, so "restored 2 files"
+ * is never said when only 1 changed.
+ */
 export function restoreSnapshot(uuid: string, id: string): number {
   if (!/^\d+$/.test(id)) throw new ProjectFileError("Invalid snapshot id");
   const file = path.join(SNAPSHOT_DIR, uuid, `${id}.zip`);
@@ -291,15 +354,25 @@ export function restoreSnapshot(uuid: string, id: string): number {
   const files = unzipSync(readFileSync(file));
   delete files[".kojy-snapshot.json"];
   const root = ensureProjectDir(uuid);
+  let changed = 0;
   for (const f of listFiles(uuid)) {
-    if (!f.isDir && !isPersistentData(f.path) && !(f.path in files)) rmSync(path.join(root, f.path), { force: true });
+    if (!f.isDir && !isPersistentData(f.path) && !(f.path in files)) {
+      rmSync(path.join(root, f.path), { force: true });
+      changed++;
+    }
   }
   for (const [rel, data] of Object.entries(files)) {
     const target = resolveInside(uuid, rel);
+    if (existsSync(target)) {
+      try {
+        if (statSync(target).isFile() && Buffer.compare(readFileSync(target), Buffer.from(data)) === 0) continue;
+      } catch { /* unreadable: write it */ }
+    }
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, data);
+    changed++;
   }
-  return Object.keys(files).length;
+  return changed;
 }
 
 /**
@@ -307,24 +380,38 @@ export function restoreSnapshot(uuid: string, id: string): number {
  * snapshot brings it back, "removed" = restoring deletes it (it was added
  * since), "modified" = with the diff from now to the snapshot's version.
  */
-export function compareSnapshot(uuid: string, id: string, maxFiles = 30): { files: FileDiff[]; more: number } {
-  if (!/^\d+$/.test(id)) throw new ProjectFileError("Invalid snapshot id");
-  const file = path.join(SNAPSHOT_DIR, uuid, `${id}.zip`);
-  if (!existsSync(file)) throw new ProjectFileError("That snapshot no longer exists");
-  const snap = unzipSync(readFileSync(file));
-  delete snap[".kojy-snapshot.json"];
-  const root = ensureProjectDir(uuid);
-  const current = new Set(listFiles(uuid).filter((f) => !f.isDir && !isPersistentData(f.path) && f.size <= 5 * 1024 * 1024).map((f) => f.path));
+/**
+ * What changed between a snapshot and the code now — or, step 39, between two
+ * snapshots (`against`: the newer one). "added" = in the snapshot, not now.
+ */
+export function compareSnapshot(uuid: string, id: string, maxFiles = 30, against?: string): { files: FileDiff[]; more: number } {
+  const load = (sid: string): Record<string, Uint8Array> => {
+    if (!/^\d+$/.test(sid)) throw new ProjectFileError("Invalid snapshot id");
+    const file = path.join(SNAPSHOT_DIR, uuid, `${sid}.zip`);
+    if (!existsSync(file)) throw new ProjectFileError("That snapshot no longer exists");
+    const z = unzipSync(readFileSync(file));
+    delete z[".kojy-snapshot.json"];
+    return z;
+  };
+  const snap = load(id);
+  let now: Map<string, Uint8Array>;
+  if (against) {
+    now = new Map(Object.entries(load(against)));
+  } else {
+    const root = ensureProjectDir(uuid);
+    now = new Map(listFiles(uuid).filter((f) => !f.isDir && !isPersistentData(f.path) && f.size <= 5 * 1024 * 1024)
+      .map((f) => [f.path, readFileSync(path.join(root, f.path))] as const));
+  }
   const text = (b: Uint8Array): string | null => (b.length > MAX_EDIT_BYTES || b.includes(0) ? null : strFromU8(b));
   const out: FileDiff[] = [];
-  for (const rel of [...new Set([...current, ...Object.keys(snap)])].sort()) {
+  for (const rel of [...new Set([...now.keys(), ...Object.keys(snap)])].sort()) {
     const then = snap[rel];
-    if (!current.has(rel)) {
+    const nowBytes = now.get(rel);
+    if (!nowBytes) {
       const t = then ? text(then) : null;
       out.push({ path: rel, change: "added", added: t ? t.split("\n").length : 0, removed: 0, diff: null });
       continue;
     }
-    const nowBytes = readFileSync(path.join(root, rel));
     if (!then) { out.push({ path: rel, change: "removed", added: 0, removed: (text(nowBytes) ?? "").split("\n").length, diff: null }); continue; }
     if (Buffer.from(nowBytes).equals(Buffer.from(then))) continue;
     const a = text(nowBytes), b = text(then);

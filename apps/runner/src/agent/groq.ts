@@ -48,6 +48,8 @@ export interface ChatMessage {
   content: string | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
+  /** Step 21: screenshots the owner sent with this message (data: URLs), for AIs that can see. */
+  images?: string[];
 }
 export interface ToolSpec { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } }
 
@@ -187,6 +189,49 @@ export function orderLanes<T extends { provider: string }>(lanes: T[], order: st
 const LANES = buildLanes();
 LANES.forEach((l, i) => { l.order = i; });
 
+/**
+ * Step 19: three jobs, each with its own order of the same AIs.
+ *   think — the first step of a request, the self-review and checks: the strongest first (the main order).
+ *   work  — the many small tool steps: fast models first.
+ *   quick — titles, summaries, explanations: the cheapest first.
+ * Chosen by, in turn: the AI page (saved in Redis "ai_jobs"), AGENT_<JOB>_ORDER
+ * (providers or models, like AGENT_LANE_ORDER), then these defaults. Every
+ * job still falls through to all the other AIs when its first ones fail.
+ */
+export type Job = "think" | "work" | "quick";
+export const JOBS: Job[] = ["think", "work", "quick"];
+const FAST = /(?<![a-z])(?:flash|mini|small|lite|nano|instant|haiku)|\b(?:7|8|9|20|24|32)b\b/i;
+const CHEAP = /(?<![a-z])(?:lite|mini|nano|small|instant)|\b(?:7|8|9|20)b\b/i;
+const FAST_PROVIDERS = new Set(["groq", "cerebras", "sambanova"]);
+
+/** The default order for a job, from the main order (stable: ties keep it). */
+export function defaultJobOrder<T extends { provider: string; model: string }>(lanes: T[], job: Job): T[] {
+  if (job === "think") return lanes;
+  const fast = (l: T) => (FAST.test(l.model) || FAST_PROVIDERS.has(l.provider) ? 1 : 0);
+  const cheap = (l: T) => (CHEAP.test(l.model) ? 1 : 0);
+  const score = job === "work" ? fast : (l: T) => cheap(l) * 2 + fast(l);
+  return lanes.map((l, i) => ({ l, i })).sort((a, b) => score(b.l) - score(a.l) || a.i - b.i).map((x) => x.l);
+}
+
+/** A saved order of lane ids: those listed first, in that order, then any not listed (a new key) in the default order. */
+export function applySavedOrder<T extends { id: string }>(lanes: T[], ids: string[]): T[] {
+  const rank = new Map(ids.map((id, i) => [id, i]));
+  return lanes.map((l, i) => ({ l, i })).sort((a, b) => (rank.get(a.l.id) ?? 1e6 + a.i) - (rank.get(b.l.id) ?? 1e6 + b.i)).map((x) => x.l);
+}
+
+const envJobOrder = (job: Job) => (process.env[`AGENT_${job.toUpperCase()}_ORDER`] ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+/** Orders saved on the AI page, refreshed from Redis now and then. */
+let savedJobOrders: Partial<Record<Job, string[]>> = {};
+export function setSavedJobOrders(saved: Partial<Record<Job, string[]>>): void { savedJobOrders = saved; }
+
+export function lanesFor(job: Job): Lane[] {
+  const saved = savedJobOrders[job];
+  if (saved?.length) return applySavedOrder(LANES, saved);
+  const env = envJobOrder(job);
+  if (env.length) return orderLanes(LANES.map((l) => ({ ...l, provider: env.includes(l.model.toLowerCase()) ? l.model.toLowerCase() : l.provider })), env).map((x) => LANES.find((l) => l.id === x.id)!);
+  return defaultJobOrder(LANES, job);
+}
+
 /** Output limits learned from a model's own error ("max_tokens must be ≤ 8192"), per lane. */
 const learnedCap = new Map<string, number>();
 
@@ -264,7 +309,42 @@ export function prepareMessages(provider: string, messages: ChatMessage[]): Chat
     });
     return { ...m, tool_calls };
   });
-  return provider === "mistral" ? forMistral(out) : out;
+  return withImageParts(provider, provider === "mistral" ? forMistral(out) : out);
+}
+
+/** A message's images as content parts (the OpenAI format; Mistral takes the URL as a plain string). */
+function withImageParts(provider: string, messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m) => {
+    if (!m.images?.length) return m;
+    const { images, ...rest } = m;
+    const parts = [{ type: "text", text: m.content ?? "" }, ...images.map((url) => ({ type: "image_url", image_url: provider === "mistral" ? url : { url } }))];
+    return { ...rest, content: parts as unknown as string };
+  });
+}
+
+/**
+ * AIs that can see images. AGENT_VISION_MODELS (model names, comma-separated)
+ * replaces the guess, which knows the usual families: Gemini, GPT-4o/4.1/5,
+ * Pixtral, Mistral Medium/Small, Llama 4, and anything named "vision" or "-vl".
+ */
+const VISION_ENV = (process.env.AGENT_VISION_MODELS ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+const VISION = /gemini|gpt-4o|gpt-4\.1|gpt-5|pixtral|mistral-medium|mistral-small|llama-4|vision|[-_]vl\b|grok-4|claude/i;
+export const canSee = (model: string) => (VISION_ENV.length ? VISION_ENV.includes(model.toLowerCase()) : VISION.test(model));
+
+/** Estimated tokens of messages, with an image counted as about 1,200 (not its base64 text). */
+export function messageTokens(messages: ChatMessage[]): number {
+  let images = 0;
+  const plain = messages.map((m) => { if (!m.images?.length) return m; images += m.images.length; const { images: _i, ...rest } = m; return rest; });
+  return estimateTokens(JSON.stringify(plain)) + images * 1200;
+}
+
+/** No AI here can see: the images become a note, so Kojy tells the owner instead of guessing. */
+export function withoutImages(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m) => {
+    if (!m.images?.length) return m;
+    const { images, ...rest } = m;
+    return { ...rest, content: `${m.content ?? ""}\n\n[app] The owner attached ${images.length === 1 ? "an image" : `${images.length} images`}, but none of the AIs set up can see images. Say so, and that adding a Gemini key (free at aistudio.google.com/apikey) lets Kojy read screenshots; meanwhile ask them to paste the text from it.` };
+  });
 }
 
 const BASE62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -429,7 +509,7 @@ export function setUsageSink(sink: UsageSink | null): void {
     .catch(() => undefined);
 }
 
-function recordUsage(lane: Lane, d: { req?: number; tokensIn?: number; tokensOut?: number; fail?: number }): void {
+function recordUsage(lane: Lane, d: { req?: number; tokensIn?: number; tokensOut?: number; fail?: number; limit?: number }): void {
   if (!usageSink) return;
   const key = usageKey();
   const sink = usageSink;
@@ -438,13 +518,29 @@ function recordUsage(lane: Lane, d: { req?: number; tokensIn?: number; tokensOut
   if (d.tokensIn) ops.push(sink.hincrby(key, `${lane.id}|in`, d.tokensIn));
   if (d.tokensOut) ops.push(sink.hincrby(key, `${lane.id}|out`, d.tokensOut));
   if (d.fail) ops.push(sink.hincrby(key, `${lane.id}|fail`, d.fail));
+  if (d.limit) ops.push(sink.hincrby(key, `${lane.id}|limit`, d.limit));
   ops.push(sink.hset(key, `${lane.id}|last`, String(Date.now())));
   ops.push(sink.expire(key, 8 * 24 * 3600));
   void Promise.all(ops).catch(() => undefined);
 }
 
+/** The latest reason each lane was rested, and when: a request reports the hand-offs that happened during it. */
+const lastCool = new Map<string, { why: string; at: number }>();
+/** "Gemini gemini-2.5-flash (key 2)" → "Gemini gemini-2.5-flash". */
+export const shortLabel = (label: string) => label.replace(/ \(key \d+\)$/, "");
+
+/** "Mistral hit its limit, Gemini took over." — from the lanes rested since `since`. */
+export function handoffText(failed: { label: string; why: string }[], took: string): string | undefined {
+  const f = failed[0];
+  if (!f) return undefined;
+  const what = f.why.startsWith(f.label) ? f.why.slice(f.label.length).trim() : f.why;
+  return `${shortLabel(f.label)} ${what}${failed.length > 1 ? ` (and ${failed.length - 1} more)` : ""}, ${shortLabel(took)} took over.`;
+}
+
 const cool = (lane: Lane, ms: number, why: string, kind: CoolKind = "error") => {
   coolUntil.set(lane.id, Date.now() + ms);
+  lastCool.set(lane.id, { why, at: Date.now() });
+  if (kind === "rate_limited" || kind === "out_of_quota") recordUsage(lane, { limit: 1 });
   log.warn({ lane: lane.label, minutes: Math.round(ms / 60_000) }, `${why} — trying the next AI`);
   recordUsage(lane, { fail: 1 });
   publishLane(lane, kind, why);
@@ -492,6 +588,19 @@ export interface ChatOptions {
   maxTokens?: number;
   /** Called while waiting on rate limits, so the chat can say so. */
   onWait?: (seconds: number, why: string) => void;
+  /**
+   * The answer's text so far, as the AI writes it (the request is then sent with stream: true).
+   * Called with "" when an AI's answer is dropped and the next one starts over.
+   */
+  onText?: (soFar: string) => void;
+  /** Which job this is (default "think": the main order): each job tries the AIs in its own order. */
+  job?: Job;
+  /** Providers not to use (a second opinion must come from another one). None left: AiUnavailableError. */
+  avoidProviders?: string[];
+  /** Providers to try last ("Try again with another AI": another first, the same one if all others fail). */
+  preferNot?: string[];
+  /** How long to wait for a resting AI before giving up (default 150s; 0: don't wait). */
+  maxWaitMs?: number;
   signal?: AbortSignal;
 }
 
@@ -530,14 +639,88 @@ export interface ChatResult {
   truncated: boolean;
   /** The output limit (tokens) the answering AI had for this step. */
   outputLimit: number;
+  /** The answering AI's provider ("mistral", "gemini"…). */
+  provider?: string;
+  /** Which AI answered, for people ("Mistral mistral-large-latest"); never a key. */
+  label?: string;
+  /** Set when another AI failed during this request and this one took over: what happened. */
+  handoff?: string | undefined;
+}
+
+type Completion = { choices?: { message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: unknown }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+
+/**
+ * Reads a streamed answer (server-sent events, one JSON chunk per "data:" line) into the same shape as
+ * a whole one. Text arrives in pieces, tool calls as pieces of their arguments by index. `onText` gets
+ * the visible text so far after each piece (thinking left out, as in contentText).
+ */
+export async function readStream(body: ReadableStream<Uint8Array>, onText?: (soFar: string) => void): Promise<Completion> {
+  const decoder = new TextDecoder();
+  const reader = body.getReader();
+  let buf = "";
+  let content = "";
+  let finish: unknown = null;
+  let usage: Completion["usage"];
+  const calls: { id?: string; type?: string; function: { name: string; arguments: string } }[] = [];
+  const take = (line: string) => {
+    if (!line.startsWith("data:")) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") return;
+    let chunk: { choices?: { delta?: { content?: unknown; tool_calls?: { index?: number; id?: string; type?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason?: unknown }[]; usage?: Completion["usage"] };
+    try { chunk = JSON.parse(payload) as typeof chunk; } catch { return; }
+    if (chunk.usage) usage = chunk.usage;
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+    if (choice.finish_reason) finish = choice.finish_reason;
+    const d = choice.delta;
+    if (!d) return;
+    const piece = typeof d.content === "string" ? d.content : Array.isArray(d.content) ? (contentText(d.content) ?? "") : "";
+    if (piece) {
+      content += piece;
+      onText?.(contentText(content) ?? "");
+    }
+    for (const t of d.tool_calls ?? []) {
+      const i = t.index ?? calls.length;
+      const c = (calls[i] ??= { function: { name: "", arguments: "" } });
+      if (t.id) c.id = t.id;
+      if (t.type) c.type = t.type;
+      if (t.function?.name) c.function.name += t.function.name;
+      if (t.function?.arguments) c.function.arguments += t.function.arguments;
+    }
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      take(buf.slice(0, nl).replace(/\r$/, ""));
+      buf = buf.slice(nl + 1);
+    }
+  }
+  take(buf.trim());
+  return {
+    choices: [{ message: { content, tool_calls: calls.filter(Boolean).map((c) => ({ id: c.id ?? "", type: c.type ?? "function", function: c.function })) }, finish_reason: finish }],
+    ...(usage ? { usage } : {}),
+  };
 }
 
 export async function chat(opts: ChatOptions): Promise<ChatResult> {
+  // This job's order of the AIs (the module's LANES, reordered).
+  let LANES = lanesFor(opts.job ?? "think").filter((l) => !opts.avoidProviders?.includes(l.provider));
+  if (!LANES.length && opts.avoidProviders?.length) throw new AiUnavailableError("No other AI provider is set up.");
+  if (opts.preferNot?.length) LANES = [...LANES.filter((l) => !opts.preferNot!.includes(l.provider)), ...LANES.filter((l) => opts.preferNot!.includes(l.provider))];
+  // Screenshots go only to AIs that can see; with none, they become a note.
+  if (opts.messages.some((m) => m.images?.length)) {
+    const seeing = LANES.filter((l) => canSee(l.model));
+    if (seeing.length) LANES = seeing;
+    else opts = { ...opts, messages: withoutImages(opts.messages) };
+  }
   if (LANES.length === 0) {
     throw new AiUnavailableError("The coder AI needs an AI key: set AGENT_API_KEY or AGENT_API_KEYS (Gemini keys from aistudio.google.com/apikey), MISTRAL_API_KEY, GROQ_API_KEY, or a LiteLLM/Cerebras/SambaNova/GitHub Models/OpenRouter/GonkaRouter key and model list in the server's .env.");
   }
   const want = Math.max(1, opts.maxTokens ?? MAX_OUTPUT_TOKENS);
-  const input = estimateTokens(JSON.stringify(opts.messages)) + estimateTokens(JSON.stringify(opts.tools));
+  const input = messageTokens(opts.messages) + estimateTokens(JSON.stringify(opts.tools));
   /** The tools sent; grows when the model calls one of opts.moreTools. */
   let tools = opts.tools;
   const toolNames = new Set([...opts.tools, ...(opts.moreTools ?? [])].map((t) => t.function.name));
@@ -556,11 +739,12 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
   const sizeOf = (l: Lane) => input + outOf(l);
   const fits = (l: Lane) => outOf(l) > 0 && !tooBig.has(l.id);
   let firstRejection = "";
+  const startedAt = Date.now();
 
   /** Each lane gets a couple of tries per request; waiting for one doesn't use them up. */
   const maxAttempts = LANES.length * 2 + 4;
   /** Waiting on rate limits stops here; then a shorter request (Groq) or an error. */
-  const deadline = Date.now() + 150_000;
+  const deadline = Date.now() + (opts.maxWaitMs ?? 150_000);
   let waits = 0;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -611,6 +795,14 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
       max_tokens: out,
     };
     if (lane.provider === "groq") body.reasoning_effort = "medium";
+    // The words as they're written (STREAM_ANSWERS=off asks for whole answers, as before).
+    const streaming = !!opts.onText && process.env.STREAM_ANSWERS !== "off";
+    if (streaming) {
+      body.stream = true;
+      // Token counts at the end of the stream (Mistral sends them anyway; Gemini's and others' servers may refuse the option).
+      if (lane.provider === "groq" || lane.provider === "openai") body.stream_options = { include_usage: true };
+      opts.onText!("");
+    }
 
     // The owner's Stop AND a timeout: a provider that hangs must not hold the
     // request until someone presses Stop (the agent always passes a signal).
@@ -634,9 +826,9 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
     }
 
     if (res.ok) {
-      type Completion = { choices?: { message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: unknown }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
-      // The body can time out or be cut off too.
-      const data = await (res.json() as Promise<Completion>).catch((): null => {
+      // The body can time out or be cut off too. A server that ignores stream: true sends a whole answer.
+      const sse = streaming && /event-stream/i.test(res.headers.get("content-type") ?? "") ? res.body : null;
+      const data = await (sse ? readStream(sse, opts.onText) : res.json() as Promise<Completion>).catch((): null => {
         if (opts.signal?.aborted) throw new AiUnavailableError("Stopped.");
         return null;
       });
@@ -677,7 +869,10 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
       if (cutOff) log.warn({ lane: lane.label, outputLimit: out, brokenCalls: broken }, "Answer was cut off at its output limit");
       return {
         message: { role: "assistant", content, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
-        model: lane.model, truncated: cutOff, outputLimit: out,
+        model: lane.model, truncated: cutOff, outputLimit: out, label: shortLabel(lane.label), provider: lane.provider,
+        handoff: handoffText(LANES.filter((l) => l !== lane && (lastCool.get(l.id)?.at ?? 0) >= startedAt)
+          .sort((a, b) => lastCool.get(a.id)!.at - lastCool.get(b.id)!.at)
+          .map((l) => ({ label: l.label, why: lastCool.get(l.id)!.why })), lane.label),
       };
     }
 
@@ -780,3 +975,50 @@ export function historyBudget(small: number, large: number): number {
 export function configuredLanes(): string[] {
   return LANES.map((l) => l.label);
 }
+
+export interface LaneTest { id: string; label: string; ok: boolean; ms: number; error?: string }
+
+/**
+ * Settings → AI's Test button: one tiny request to every configured model, all
+ * at once. A failure here doesn't rest the model; it only reports what it said.
+ */
+export async function testLanes(timeoutMs = 20_000): Promise<LaneTest[]> {
+  return Promise.all(LANES.map(async (lane): Promise<LaneTest> => {
+    const started = Date.now();
+    const done = (ok: boolean, error?: string): LaneTest => ({ id: lane.id, label: lane.label, ok, ms: Date.now() - started, ...(error ? { error: error.slice(0, 200) } : {}) });
+    try {
+      const res = await fetch(`${lane.base}/chat/completions`, {
+        method: "POST",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { "content-type": "application/json", authorization: `Bearer ${lane.key}` },
+        body: JSON.stringify({ model: lane.model, messages: [{ role: "user", content: "Reply with the word OK." }], max_tokens: lane.thinks ? 256 : 8 }),
+      });
+      if (res.ok) { recordUsage(lane, { req: 1 }); return done(true); }
+      const text = await res.text().catch(() => "");
+      const msg = (() => { try { const j = JSON.parse(text) as { error?: { message?: string } | string; message?: string }; return typeof j.error === "string" ? j.error : j.error?.message ?? j.message; } catch { return undefined; } })();
+      return done(false, `${res.status === 429 ? "At its limit" : res.status === 401 || res.status === 403 ? "Key refused" : `Error ${res.status}`}${msg ? `: ${msg}` : ""}`);
+    } catch (err) {
+      return done(false, err instanceof Error && err.name === "TimeoutError" ? `No answer within ${timeoutMs / 1000}s` : `Couldn't be reached (${(err as Error).message})`);
+    }
+  }));
+}
+
+/**
+ * Reads the job orders saved on the AI page (Redis "ai_jobs": job → lane ids,
+ * comma-separated) and publishes the order each job really uses ("ai_job_orders"),
+ * defaults included, so the page shows them. Called at start and every 30s.
+ */
+export async function syncJobOrders(redis: { hgetall(key: string): Promise<Record<string, string>>; hset(key: string, field: string, value: string): Promise<unknown> }): Promise<void> {
+  const raw = await redis.hgetall("ai_jobs").catch((): Record<string, string> => ({}));
+  const configured = new Set(LANES.map((l) => l.id));
+  const saved: Partial<Record<Job, string[]>> = {};
+  for (const job of JOBS) {
+    const ids = (raw[job] ?? "").split(",").filter((id) => configured.has(id));
+    if (ids.length) saved[job] = ids;
+  }
+  setSavedJobOrders(saved);
+  await Promise.all(JOBS.map((job) => redis.hset("ai_job_orders", job, lanesFor(job).map((l) => l.id).join(",")))).catch(() => undefined);
+}
+
+/** How many different providers are set up (a second opinion needs two). */
+export const providerCount = () => new Set(LANES.map((l) => l.provider)).size;
