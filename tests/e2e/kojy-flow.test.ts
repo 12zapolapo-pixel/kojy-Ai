@@ -606,14 +606,16 @@ describe("security (step 41)", () => {
     acct = await testAccount("e2e-2fa");
     const { secret } = (await acct.api.call<{ secret: string; url: string }>("auth.twoFactorStart", {})).data;
     expect((await acct.api.call("auth.twoFactorEnable", { code: "000000" })).error?.code).toBe("BAD_REQUEST");
-    const on = await acct.api.call<{ recoveryCodes: string[] }>("auth.twoFactorEnable", { code: totpAt(secret, Date.now()) });
+    const firstCode = totpAt(secret, Date.now());
+    const on = await acct.api.call<{ recoveryCodes: string[] }>("auth.twoFactorEnable", { code: firstCode });
     expect(on.data.recoveryCodes).toHaveLength(10);
 
     const fresh = new ApiClient();
     const creds = { email: acct.email, password: "SecureTestPass!99" };
     expect((await fresh.call("auth.login", creds)).data).toEqual({ twoFactor: true });
-    // The code just used to turn it on can't be used again.
-    expect((await fresh.call("auth.login", { ...creds, code: totpAt(secret, Date.now()) })).error?.code).toBe("UNAUTHORIZED");
+    // The code just used to turn it on can't be used again (the same code, not a
+    // fresh one: a 30-second step can roll over between these two lines).
+    expect((await fresh.call("auth.login", { ...creds, code: firstCode })).error?.code).toBe("UNAUTHORIZED");
     const rec = on.data.recoveryCodes[0]!;
     const viaRecovery = await fresh.call<{ sessionId: string }>("auth.login", { ...creds, code: rec });
     expect(viaRecovery.data.sessionId).toBeTruthy();
