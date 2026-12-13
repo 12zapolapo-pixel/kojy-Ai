@@ -137,7 +137,7 @@ describe("S2: one account can't reach another's things", () => {
     const limited: string[] = [];
     for (const input of passes) {
       for (const p of procs) {
-        if (++calls % 60 === 0) await clearApiLimits();
+        if (calls++ % 50 === 0) await clearApiLimits(); // also before the first call: setup traffic shares the 10s window
         const r = await B.api.call(p.name, input, p.kind).catch((e: Error) => ({ data: undefined, error: { message: e.message, code: "FETCH" } }));
         const code = r.error?.code ?? "OK";
         codes.set(code, (codes.get(code) ?? 0) + 1);
