@@ -28,6 +28,9 @@ import { explainError } from "./agent/explain.js";
 import { Terminals } from "./terminal.js";
 import { GitService } from "./git.js";
 import { startGitWatch } from "./gitWatch.js";
+import { runJobNow, startJobs } from "./jobs.js";
+import { botProjects as botProjectsTable } from "@kojyai/db/schema";
+import { eq as eqOp } from "drizzle-orm";
 import { roomAction } from "./roomPanel.js";
 import { discordAction } from "./discordPanel.js";
 import { Inspector } from "./inspect.js";
@@ -154,6 +157,9 @@ async function main(): Promise<void> {
       : verified.action === "testroom" ? testRooms.handle(uuid, verified.payload)
       : verified.action === "explain" ? explainError(String(verified.payload?.text ?? "")).then((r) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify(r)))
       : verified.action === "room" ? roomAction(supervisor, uuid, verified.payload ?? {}).then((r) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify(r)))
+      : verified.action === "job_run" ? db.select({ id: botProjectsTable.id }).from(botProjectsTable).where(eqOp(botProjectsTable.uuid, uuid)).limit(1)
+        .then(([p]) => (p ? runJobNow(db, supervisor, p.id, Number(verified.payload?.jobId)) : { ok: false, msg: "No such bot." }))
+        .then((r) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify(r)))
       : verified.action === "discord" ? discordAction(db, supervisor, uuid, verified.payload ?? {}).then((r) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify(r)))
       : verified.action === "aitest" ? testLanes().then((results) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify({ results })))
       : supervisor.handle(uuid, verified.action, verified.payload);
@@ -168,6 +174,7 @@ async function main(): Promise<void> {
   // Step 19: the AI page's order of the AIs for each job.
   await syncJobOrders(redis);
   setInterval(() => void syncJobOrders(redis), 30_000).unref();
+  startJobs(db, supervisor); // step 34: scheduled jobs
   startGitWatch({ redis, git, check: (uuid, branch, message) => agent.checkPulled(uuid, branch, message) }); // step 27: Watch this branch
   log.info("Runner ready");
 

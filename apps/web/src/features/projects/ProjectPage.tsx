@@ -18,6 +18,7 @@ import { AboutTab } from "./AboutTab";
 import { RoomTab, isLauncherBot } from "./RoomTab";
 import { DiscordTab, useIsDiscord } from "./DiscordTab";
 import { WebAddressSection } from "./WebAddressSection";
+import { JobsSection } from "./JobsSection";
 import { CopiesSection } from "./CopiesSection";
 import { BotStats } from "../analytics/AnalyticsPage";
 import { TestRoomTab } from "./TestRoomTab";
@@ -662,6 +663,8 @@ export function SettingsTab({ project }: { project: Project }) {
         </form>
 
         {isStartCommandText(project.entrypoint) && <WebAddressSection project={project} />}
+
+        <JobsSection projectId={project.id} />
 
         <HostSection project={project} />
 

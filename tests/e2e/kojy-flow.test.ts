@@ -342,3 +342,34 @@ HTTPServer(("0.0.0.0", int(os.environ["PORT"])), H).serve_forever()
     expect((await fetch(url, { headers: { authorization: `Basic ${Buffer.from("x:wrong").toString("base64")}` } })).status).toBe(401);
   }, 180_000);
 });
+
+describe("scheduled jobs (step 34)", () => {
+  let id = "";
+  afterAll(async () => { if (up && id) await api.call("projects.delete", { id }); });
+  type Job = { id: number; command: string; lastRunAt: string | null; lastExit: number | null; lastOutput: string | null; nextRunAt: string | null };
+  const jobs = () => api.query<Job[]>("projects.jobs", { id }).then((r) => r.data);
+
+  test("a job runs on its schedule and with Run now, with the bot's secrets; a failure is kept", async () => {
+    const r = await api.call<{ id: string }>("projects.create", { name: "E2E jobs" });
+    id = r.data.id;
+    await api.call("projects.writeFile", { id, path: "report.py", content: "import os\nprint('report done, secret', os.environ.get('E2E_SECRET'))\n" });
+    await api.call("projects.setSecret", { id, key: "E2E_SECRET", value: "s3" });
+    expect((await api.call("projects.jobAdd", { id, command: "python report.py", schedule: "* * * * *" })).error?.message).toContain("at most every 5 minutes");
+    expect((await api.call("projects.jobAdd", { id, command: "python report.py", schedule: "0 9 * *" })).error?.message).toContain("5 parts");
+
+    // Scheduled: the next minute, in UTC.
+    const next = new Date(Date.now() + 60_000);
+    const add = await api.call<{ id: number }>("projects.jobAdd", { id, command: "python report.py", schedule: `${next.getUTCMinutes()} ${next.getUTCHours()} * * *`, timezone: "UTC" });
+    expect(add.error).toBeUndefined();
+    expect((await jobs())[0]!.nextRunAt).toBeTruthy();
+    const ran = await waitFor("the scheduled run", jobs, (j) => j[0]!.lastExit === 0, 150_000, 3000);
+    expect(ran[0]!.lastOutput).toContain("report done, secret s3");
+
+    const bad = await api.call<{ id: number }>("projects.jobAdd", { id, command: "python -c 'import sys; print(\"oops\"); sys.exit(3)'", schedule: "0 3 * * 1" });
+    expect((await api.call("projects.jobRun", { id, jobId: bad.data.id })).error).toBeUndefined();
+    const failed = await waitFor("the failed run", jobs, (j) => j.find((x) => x.id === bad.data.id)?.lastExit === 3, 60_000, 2000);
+    expect(failed.find((x) => x.id === bad.data.id)!.lastOutput).toContain("oops");
+    const logs = (await api.query<{ lines: { line: string }[] }>("projects.getLogs", { id })).data.lines.map((l) => l.line);
+    expect(logs.some((l) => l.includes("[job: python report.py] report done"))).toBe(true);
+  }, 240_000);
+});

@@ -24,7 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import type { Database } from "@kojyai/db";
-import { botProjects, projectSecrets } from "@kojyai/db/schema";
+import { botJobs, botProjects, projectSecrets } from "@kojyai/db/schema";
 import { decryptApiKey, radioToken } from "@kojyai/shared/crypto";
 import { ActivityRecorder, notifyUser, sendAlert } from "@kojyai/db";
 import { createLogger } from "./logger.js";
@@ -1301,6 +1301,62 @@ export class Supervisor {
    */
   checkPackageSite(): Promise<PackageSiteStatus> {
     return checkPackageSite(PYTHON_BIN, { ...baseEnv(), HOME: os.tmpdir() });
+  }
+
+  // ── scheduled jobs (step 34) ───────────────────────────────────────────────
+
+  private jobsRunning = new Set<number>();
+
+  /**
+   * Runs one of a bot's scheduled jobs: its command, in the bot's folder, as
+   * the bot's own user with its packages and secrets, for at most 15
+   * minutes. Its output goes to the bot's console; a failure is told to the
+   * owner. Returns the exit code (null: it couldn't start, or still runs).
+   */
+  async runJob(job: { id: number; projectId: number; command: string }): Promise<number | null> {
+    if (this.jobsRunning.has(job.id)) return null;
+    const [project] = await this.db.select().from(botProjects).where(eq(botProjects.id, job.projectId)).limit(1);
+    if (!project) return null;
+    this.jobsRunning.add(job.id);
+    const uuid = project.uuid;
+    const dir = path.join(PROJECTS_DIR, uuid);
+    const label = `[job: ${job.command.slice(0, 60)}]`;
+    let out = "";
+    let code: number | null = null;
+    try {
+      this.console(uuid, "system", `${label} starting`);
+      const python = await this.ensureVenv(uuid, dir, project.id, project.entrypoint);
+      if (existsSync(path.join(dir, "package.json"))) await this.ensureNodeModules(uuid, dir, project.id);
+      const env = await this.botEnv(project, python, dir);
+      delete env.KOJY_ENTRY;
+      const { child, kill } = spawnAs(sandboxUid(project.id), "/bin/bash", ["-c", job.command], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+      const take = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
+        const text = chunk.toString("utf8");
+        out = (out + text).slice(-4000);
+        for (const l of text.split("\n")) if (l.trim()) this.console(uuid, stream, `${label} ${l}`);
+      };
+      child.stdout?.on("data", take("stdout"));
+      child.stderr?.on("data", take("stderr"));
+      const timer = setTimeout(() => { this.console(uuid, "system", `${label} still running after 15 minutes: stopped`); kill("SIGKILL"); }, 15 * 60_000);
+      code = await new Promise<number>((resolve) => {
+        child.once("exit", (c, sig) => resolve(c ?? (sig ? 137 : 1)));
+        child.once("error", () => resolve(127));
+      });
+      clearTimeout(timer);
+      this.console(uuid, "system", `${label} finished (exit code ${code})`);
+    } catch (err) {
+      code = 1;
+      out = (out + `\n${(err as Error).message}`).slice(-4000);
+      this.console(uuid, "system", `${label} couldn't run: ${(err as Error).message}`);
+    } finally {
+      this.jobsRunning.delete(job.id);
+    }
+    await this.db.update(botJobs).set({ lastExit: code, lastOutput: out.slice(-2000) }).where(eq(botJobs.id, job.id));
+    if (code !== 0) {
+      const last = out.trim().split("\n").slice(-6).join("\n");
+      void notifyUser(this.db, project.ownerId, "bot_error", `${project.name}: the job "${job.command.slice(0, 60)}" failed`, `Exit code ${code}.${last ? `\n${last}` : ""}`.slice(0, 900), `/studio/p/${uuid}`);
+    }
+    return code;
   }
 
   /** The Python version the owner picked (null: the server's default). */

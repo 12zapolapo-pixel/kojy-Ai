@@ -34,7 +34,7 @@ import { listDatabases, describeDatabase, readTable } from "./data.js";
 import { listThread, addToThread, addOwnerMessage, attachmentsInput, agentProgress, noteOwnerEdit } from "./chat.js";
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
-import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, hashWebPassword, type BotCommands, type BotReport } from "@kojyai/shared/projects";
+import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, hashWebPassword, parseCron, nextRun, isTimeZone, type BotCommands, type BotReport } from "@kojyai/shared/projects";
 import { askRunner, inspectBot, reportAfterUpload, testRoom } from "./runner.js";
 import { HostApiError, botHostProvider } from "@kojyai/shared/bothost";
 
@@ -271,6 +271,52 @@ export const projectsRouter = router({
       return publicProject(row!);
     }),
 
+  /** Step 34: the bot's scheduled jobs, with when each runs next. */
+  jobs: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const rows = await ctx.db.select().from(schema.botJobs).where(eq(schema.botJobs.projectId, project.id)).orderBy(asc(schema.botJobs.id));
+    return rows.map((j) => {
+      const cron = parseCron(j.schedule);
+      return { id: j.id, command: j.command, schedule: j.schedule, timezone: j.timezone, enabled: j.enabled, lastRunAt: j.lastRunAt, lastExit: j.lastExit, lastOutput: j.lastOutput,
+        nextRunAt: j.enabled && typeof cron !== "string" ? nextRun(cron, new Date(), j.timezone) : null };
+    });
+  }),
+
+  jobAdd: permittedProc("bots:update")
+    .input(projectId.extend({ command: z.string().trim().min(1).max(300).regex(/^[^\r\n\0]+$/, "One line"), schedule: z.string().trim().max(100), timezone: z.string().max(64).default("UTC") }))
+    .mutation(async ({ ctx, input }) => {
+      const project = await loadProject(ctx, input.id);
+      const cron = parseCron(input.schedule);
+      if (typeof cron === "string") throw new TRPCError({ code: "BAD_REQUEST", message: cron });
+      if (!isTimeZone(input.timezone)) throw new TRPCError({ code: "BAD_REQUEST", message: "Unknown time zone." });
+      if (cron.sets[0]!.size > 12) throw new TRPCError({ code: "BAD_REQUEST", message: "Jobs run at most every 5 minutes." });
+      const count = await ctx.db.select({ id: schema.botJobs.id }).from(schema.botJobs).where(eq(schema.botJobs.projectId, project.id));
+      if (count.length >= 10) throw new TRPCError({ code: "BAD_REQUEST", message: "A bot can have 10 scheduled jobs at most." });
+      const [row] = await ctx.db.insert(schema.botJobs).values({ projectId: project.id, command: input.command, schedule: input.schedule.replace(/\s+/g, " "), timezone: input.timezone }).returning();
+      return { id: row!.id };
+    }),
+
+  jobSet: permittedProc("bots:update").input(projectId.extend({ jobId: z.number().int(), enabled: z.boolean() })).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    await ctx.db.update(schema.botJobs).set({ enabled: input.enabled }).where(and(eq(schema.botJobs.id, input.jobId), eq(schema.botJobs.projectId, project.id)));
+    return { ok: true };
+  }),
+
+  jobDelete: permittedProc("bots:update").input(projectId.extend({ jobId: z.number().int() })).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    await ctx.db.delete(schema.botJobs).where(and(eq(schema.botJobs.id, input.jobId), eq(schema.botJobs.projectId, project.id)));
+    return { ok: true };
+  }),
+
+  jobRun: permittedProc("bots:update").input(projectId.extend({ jobId: z.number().int() })).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const limit = await checkRateLimit(getRedis(), String(ctx.user.id), { windowMs: 60_000, maxHits: 6, keyPrefix: "rl:job-run" });
+    if (!limit.allowed) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Wait a minute before running it again." });
+    const r = await askRunner<{ ok: boolean; msg?: string }>(project.uuid, "job_run", { jobId: input.jobId }, 15_000);
+    if (!r.ok) throw new TRPCError({ code: "BAD_REQUEST", message: r.msg ?? "Couldn't run it." });
+    return r;
+  }),
+
   /** Step 34: turn the bot's web address on or off, and set or clear its password. */
   setWeb: permittedProc("bots:update")
     .input(projectId.extend({ on: z.boolean(), password: z.string().min(6).max(100).nullable().optional() }))
@@ -311,6 +357,7 @@ export const projectsRouter = router({
     removeSnapshots(project.uuid);
     removeBotBackups(project.uuid);
     await getRedis()?.hdel(GIT_WATCH_KEY, project.uuid).catch(() => undefined); // step 27: no watching a deleted bot
+    await ctx.db.delete(schema.botJobs).where(eq(schema.botJobs.projectId, project.id)); // step 34: its scheduled jobs
     await emitAuditLog(ctx.db, { orgId: project.orgId, actorId: ctx.user.id, actorType: "user", action: "project.delete", resourceType: "project", resourceId: project.uuid });
     return { success: true };
   }),

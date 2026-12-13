@@ -1137,6 +1137,22 @@ export interface IncidentData {
  * bot. "running" while the checks run; the newest "done" one is the card on
  * the Checks tab, and the ones before it are its history.
  */
+/** Step 34: a bot's scheduled jobs ("python report.py" every day at 09:00), run by the runner. */
+export const botJobs = pgTable("bot_jobs", {
+  id:         serial("id").primaryKey(),
+  projectId:  integer("project_id").notNull(),
+  command:    varchar("command", { length: 300 }).notNull(),
+  schedule:   varchar("schedule", { length: 100 }).notNull(),
+  timezone:   varchar("timezone", { length: 64 }).default("UTC").notNull(),
+  enabled:    boolean("enabled").default(true).notNull(),
+  lastRunAt:  ts("last_run_at"),
+  lastExit:   integer("last_exit"),
+  lastOutput: text("last_output"),
+  createdAt:  createdAt(),
+}, (t) => ({
+  projectIdx: index("bot_jobs_project_idx").on(t.projectId),
+}));
+
 export const botReports = pgTable("bot_reports", {
   id:         serial("id").primaryKey(),
   projectId:  integer("project_id").notNull(),
