@@ -68,12 +68,18 @@ export function ChecksTab({ projectId }: { projectId: string }) {
   const q = trpc.projects.report.useQuery({ id: projectId }, { refetchInterval: (query) => (query.state.data?.running ? 3000 : false) });
   const run = trpc.projects.runReport.useMutation({ onSuccess: () => void utils.projects.report.invalidate({ id: projectId }) });
   const running = q.data?.running || run.isPending;
+  const [updating, setUpdating] = useState<"idle" | "sending" | "sent">("idle");
   return (
     <div className="h-full overflow-auto p-4 space-y-3 max-w-3xl">
       <div className="flex items-center gap-3">
         <h2 className="text-sm font-semibold text-ink">Report card</h2>
+        <button type="button" disabled={updating !== "idle"} title="Kojy tries the newest versions, tests every command before and after, and keeps them only if nothing broke"
+          onClick={() => { setUpdating("sending"); void trpcClient.projects.chatSend.mutate({ id: projectId, text: "Update the bot's packages safely (update_packages) and tell me what changed." }).then(() => setUpdating("sent"), () => setUpdating("idle")); }}
+          className="ml-auto px-3 py-1.5 rounded-lg border border-line-strong text-ink-2 text-sm hover:text-ink disabled:opacity-50">
+          {updating === "sent" ? "Asked Kojy ✓ (see the chat)" : updating === "sending" ? "Sending…" : "Update packages"}
+        </button>
         <button onClick={() => run.mutate({ id: projectId })} disabled={running}
-          className="ml-auto px-3 py-1.5 rounded-lg bg-co text-white text-sm disabled:opacity-50">
+          className="px-3 py-1.5 rounded-lg bg-co text-white text-sm disabled:opacity-50">
           {running ? "Checking… (about a minute)" : "Test all"}
         </button>
       </div>

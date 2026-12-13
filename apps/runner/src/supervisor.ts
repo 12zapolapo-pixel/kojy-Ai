@@ -29,6 +29,7 @@ import { decryptApiKey, radioToken } from "@kojyai/shared/crypto";
 import { ActivityRecorder, notifyUser, sendAlert } from "@kojyai/db";
 import { createLogger } from "./logger.js";
 import { captureAs, grantDir, grantDirOnce, sandboxUid, spawnAs, type Sandboxed } from "./sandbox.js";
+import { LOCK_AFTER_MS, hasLock, lockLines, usableLock, writeLock } from "./lockfile.js";
 import { checkPackageSite, explainPipFailure, type PackageSiteStatus } from "./pipErrors.js";
 import { HIGHRISE_SDK, baseRequirementsFor, describeInstallCheck, parseBrokenImports, parsePipCheck, venvHasHighriseSdk, type InstallCheck } from "./baseRequirements.js";
 import { CONNECTED_PREFIX, NOT_MODERATOR_MARK, PLATFORM_RESTART_LINE, ROOM_RIGHTS_PREFIX } from "./agent/botHealth.js";
@@ -350,6 +351,8 @@ export class Supervisor {
       this.tails.set(uuid, []);
       this.procs.set(uuid, run);
       this.pipe(uuid, child);
+      // Step 25: still running after 10 minutes, the same start: save the versions that work.
+      setTimeout(() => { if (this.procs.get(uuid) === run) void this.saveLock(uuid, dir, project.id, python); }, LOCK_AFTER_MS).unref();
       child.stdin?.on("error", () => undefined); // EPIPE when the bot has exited
       child.once("error", (err) => {
         // Couldn't start at all (e.g. python missing); "exit" may never come.
@@ -1044,6 +1047,71 @@ export class Supervisor {
 
   // ── python environment ─────────────────────────────────────────────────────
 
+  /** Each bot's requirements hash, from its last ensureVenv (what a lock is saved for). */
+  private requirementsHash = new Map<string, string>();
+
+  private async freeze(uuid: string, uid: number, python: string, dir: string): Promise<string> {
+    const r = await captureAs(uid, python, ["-m", "pip", "freeze", "--disable-pip-version-check"], dir, { ...baseEnv(), HOME: path.join(VENVS_DIR, uuid) }, 60_000);
+    if (r.code !== 0) throw new Error("pip freeze failed");
+    return r.out;
+  }
+
+  /**
+   * Step 25's Update packages: the newest versions requirements.txt allows (the
+   * lock is ignored). Returns the exact versions before and after, and the
+   * install check. If pip fails, the old versions are put back first.
+   */
+  async upgradePackages(uuid: string, dir: string, projectId: number, entrypoint: string | null): Promise<{ before: string; after: string; check: InstallCheck }> {
+    const python = await this.ensureVenv(uuid, dir, projectId, entrypoint);
+    const uid = sandboxUid(projectId);
+    const before = await this.freeze(uuid, uid, python, dir);
+    const reqFile = path.join(dir, "requirements.txt");
+    const args = ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--upgrade", ...baseRequirementsFor(dir, entrypoint)];
+    if (existsSync(reqFile)) args.push("-r", reqFile);
+    this.console(uuid, "system", "Trying the newest versions of its packages…");
+    try {
+      await this.exec(uuid, uid, python, args, dir, explainPipFailure);
+    } catch (err) {
+      await this.restorePackages(uuid, dir, projectId, before).catch(() => undefined);
+      throw err;
+    }
+    const after = await this.freeze(uuid, uid, python, dir);
+    return { before, after, check: await this.checkInstall(uuid, uid, python, dir) };
+  }
+
+  /** Puts back exact versions (a `pip freeze` from before an update). */
+  async restorePackages(uuid: string, dir: string, projectId: number, freeze: string): Promise<void> {
+    const python = path.join(VENVS_DIR, uuid, "bin", "python");
+    const uid = sandboxUid(projectId);
+    const file = path.join(VENVS_DIR, uuid, ".kojy-restore.txt");
+    writeFileSync(file, `${lockLines(freeze).join("\n")}\n`);
+    this.console(uuid, "system", "Putting the versions that worked back…");
+    await this.exec(uuid, uid, python, ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", "-r", file], dir, explainPipFailure);
+    await this.checkInstall(uuid, uid, python, dir).catch(() => undefined);
+  }
+
+  /** Saves the environment's versions as the lock now (after a tested update). */
+  async relock(uuid: string, dir: string, projectId: number): Promise<number> {
+    const hash = this.requirementsHash.get(uuid);
+    if (!hash) return 0;
+    const python = path.join(VENVS_DIR, uuid, "bin", "python");
+    return writeLock(dir, hash, await this.freeze(uuid, sandboxUid(projectId), python, dir));
+  }
+
+  /** Saves requirements.lock with the environment's exact versions (Step 25). Never fails the bot. */
+  async saveLock(uuid: string, dir: string, projectId: number, python: string): Promise<void> {
+    const hash = this.requirementsHash.get(uuid);
+    if (!hash || hasLock(dir, hash)) return;
+    try {
+      const env = { ...baseEnv(), HOME: path.join(VENVS_DIR, uuid) };
+      const r = await captureAs(sandboxUid(projectId), python, ["-m", "pip", "freeze", "--disable-pip-version-check"], dir, env, 60_000);
+      if (r.code !== 0) return;
+      const n = writeLock(dir, hash, r.out);
+      if (n) this.console(uuid, "system", `🔒 Saved the exact versions of its ${n} packages (requirements.lock): restarts keep using them, so a new library release can't break it.`);
+    } catch (err) { log.warn({ err, uuid }, "Could not save requirements.lock"); }
+  }
+
+
   /**
    * One venv per project. Packages are reinstalled only when requirements.txt
    * (or the base packages for the bot's kind) change: the hash is stored in
@@ -1075,13 +1143,18 @@ export class Supervisor {
     const reqText = existsSync(reqFile) ? readFileSync(reqFile, "utf8") : "";
     const hash = createHash("sha256").update(base.join("\n") + "\n" + reqText).digest("hex");
     const marker = path.join(venv, ".kojy-requirements");
+    this.requirementsHash.set(uuid, hash);
     if (existsSync(marker) && readFileSync(marker, "utf8") === hash) return python;
 
-    this.console(uuid, "system", "Installing packages (first run or requirements.txt changed)…");
+    // Step 25: the versions that last worked, while the requirements are the same.
+    const lock = usableLock(dir, hash);
+    this.console(uuid, "system", lock ? "Installing packages (the locked versions that worked: requirements.lock)…" : "Installing packages (first run or requirements.txt changed)…");
     const args = ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", ...base];
     if (reqText.trim()) args.push("-r", reqFile);
+    if (lock) args.push("-c", lock);
     await this.exec(uuid, uid, python, args, dir, explainPipFailure);
     writeFileSync(marker, hash);
+    this.requirementsHash.set(uuid, hash);
     await this.checkInstall(uuid, uid, python, dir).catch((err: unknown) => log.warn({ err, uuid }, "Could not check the installed packages"));
     return python;
   }

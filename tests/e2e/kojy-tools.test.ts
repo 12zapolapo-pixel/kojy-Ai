@@ -102,6 +102,7 @@ const GROUPS: Group[] = [
       { tool: "benchmark", args: { setup: "data = list(range(n))", code: "result = sum(data)", baseline: "result = 0\nfor x in data: result += x", sizes: [100, 1000], seconds: 1 }, ok: null, match: /\S/ },
       { tool: "inspect_package", args: { target: "highrise.BaseBot" }, match: /BaseBot/ },
       { tool: "add_package", args: { name: "six" }, ok: null, match: /six/ },
+      { tool: "update_packages", ok: null, match: /up to date|newest version|Updated|old versions|didn't install/ },
       { tool: "fetch_url", args: { url: "https://pypi.org/pypi/six/json" }, ok: null },
       { tool: "http_request", args: { url: "https://pypi.org/pypi/six/json" }, ok: null },
       { tool: "web_search", args: { query: "python sqlite3 module" }, ok: null, match: /Searched|search/i },

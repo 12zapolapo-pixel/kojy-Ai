@@ -61,9 +61,9 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; words
     words: /\b(emotes?|danc\w*|wave|waving|animations?|poses?|kiss\w*|hugs?|clap\w*)\b/,
   },
   web: {
-    about: "the web: web_search, http_request, add_package",
-    tools: ["web_search", "http_request", "add_package"],
-    words: /\b(api|apis|https?|web|websites?|search|docs|documentation|urls?|online|internet|google|weather|openai|groq)\b|look ?up/,
+    about: "the web and packages: web_search, http_request, add_package, update_packages",
+    tools: ["web_search", "http_request", "add_package", "update_packages"],
+    words: /\b(api|apis|https?|web|websites?|search|docs|documentation|urls?|online|internet|google|weather|openai|groq)\b|look ?up|packages?|librar(y|ies)|dependenc\w+|requirements|upgrade|outdated|vulnerab\w+|security/,
   },
 };
 

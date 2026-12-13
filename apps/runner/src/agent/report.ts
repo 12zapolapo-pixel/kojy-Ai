@@ -25,6 +25,7 @@ import { createLogger } from "../logger.js";
 import { testAllCommands } from "./commandTests.js";
 import { diagnoseDiscord, type CodeFile, type DiscordDiagnosis } from "./discord.js";
 import { helpOnlyCommands, unreadSettings } from "./halfBuilt.js";
+import { packageVulns, safeVersion, type PackageVulns } from "./pkgSecurity.js";
 import { listCommands } from "./commands.js";
 import { processTree, rssOf } from "./perfTools.js";
 import { discordSecrets, loadSecrets, projectCodeFiles, type ToolContext, type ToolResult } from "./tools.js";
@@ -79,6 +80,16 @@ export function codeSections(check: ToolResult, install: InstallCheck | null, re
   const summary = check.ok ? [cogs || "compiles and loads", lines.length ? `${lines.length} warning${lines.length === 1 ? "" : "s"}` : "no sure bugs"].join(", ")
     : clipText(check.summary.replace(/^Code check:\s*/, ""), 80);
   return { packages, code: makeSection("code", summary, lines) };
+}
+
+/** The packages section with a line per package that has known security problems. */
+export function withVulns(section: ReportSection, v: { checked: boolean; found: PackageVulns[] }): ReportSection {
+  if (!v.found.length) return section;
+  const lines: ReportLine[] = [...section.lines, ...v.found.slice(0, 8).map((p): ReportLine => {
+    const safe = safeVersion(p);
+    return { mark: "warn", text: clipText(`${p.name} ${p.version} has ${p.vulns.length} known security problem${p.vulns.length === 1 ? "" : "s"} (${p.vulns.slice(0, 2).map((x) => x.id).join(", ")})${safe ? `: ${safe} or newer is safe` : ""}`), where: "requirements.txt", fixBy: "kojy" };
+  })];
+  return makeSection("packages", `${section.summary}, ${v.found.length} with security problems`, lines);
 }
 
 /** Code doesn't load: trying the commands would only repeat it. */
@@ -242,7 +253,9 @@ export async function buildReport(ctx: ToolContext, trigger: ReportTrigger, runT
 
   let codeResult: ToolResult;
   try { codeResult = await code; } catch (err) { codeResult = { ok: false, output: (err as Error).message, summary: "Code check: couldn't run" }; }
-  const { packages, code: codeSec } = codeSections(codeResult, readInstallCheck(uuid), requirementCount(uuid));
+  const { packages: pkgSection, code: codeSec } = codeSections(codeResult, readInstallCheck(uuid), requirementCount(uuid));
+  // Step 25: known security problems in the installed versions, with the safe version.
+  const packages = withVulns(pkgSection, await packageVulns(path.join(VENVS_DIR, uuid)).catch(() => ({ checked: false, found: [] })));
   const commands = codeBlocksCommands(codeResult)
     ? makeSection("commands", "not tried until the code loads", [], "info")
     : platform === "other" ? makeSection("commands", "no bot commands to try", [], "info")

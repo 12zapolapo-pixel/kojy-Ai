@@ -32,6 +32,7 @@ import { untrusted } from "./prompt.js";
 import { queryData, roomActivity } from "./dataTools.js";
 import type { GitService } from "../git.js";
 import { VENVS_DIR } from "../supervisor.js";
+import { lockLines } from "../lockfile.js";
 import { entrypointProblem, isStartCommand, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
 import { diagnoseDiscord, type CodeFile } from "./discord.js";
 import { applyEdit, applyEdits } from "./editing.js";
@@ -133,6 +134,7 @@ export const TOOL_SPECS: ToolSpec[] = [
     }, ["steps"]),
   fn("test_commands", "Try every command the bot has (or the ones named), each once with sample options, in a copy of the bot in the fake room or fake Discord: which answer, which fail with an error (and the error), which don't answer. Use it after a bigger change, an upload or an import. To check what a command should say, save_test it with expect.",
     { names: { type: "array", items: { type: "string" }, description: "optional: only these commands, e.g. [\"!daily\", \"/pay\"]" } }),
+  fn("update_packages", "Move the bot's packages to the newest versions requirements.txt allows, safely: tests every command before and after, keeps the new versions only if nothing broke (otherwise puts the exact old ones back), then saves them as the bot's locked versions. Restart the bot afterwards to use them.", {}),
   fn("safe_refactor", "For a big restructure (split a large file into modules or cogs, move code between files, rename across files): step=start before changing anything tests every command and saves the code; step=finish afterwards tests them again and, if any command that worked no longer does, puts ALL the code back as it was.",
     { step: { type: "string", enum: ["start", "finish"], description: "start before the change, finish after it" } }, ["step"]),
   fn("save_test", "Keep a test that passed so it can be run again after later changes (regression test). Same events/chat/moderator as test_in_room, plus expect (texts the bot must say or do) and a short name. Saving under an existing name replaces it.",
@@ -874,6 +876,29 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
       case "test_discord":
         return await discordTest(ctx, args);
 
+      case "update_packages": {
+        const { uuid, id } = ctx.project;
+        const dir = projectDir(uuid);
+        const test = async () => { try { return await testAllCommands(ctx); } catch { return null; } };
+        const before = await test();
+        let up: Awaited<ReturnType<Supervisor["upgradePackages"]>>;
+        try { up = await ctx.supervisor.upgradePackages(uuid, dir, id, ctx.project.entrypoint); } catch (err) {
+          return { ok: false, output: `The newer versions didn't install, so the old ones were kept: ${(err as Error).message}`, summary: "Update packages: didn't install — kept the old versions" };
+        }
+        const changes = versionChanges(up.before, up.after);
+        if (!changes.length) return { ok: true, output: "Every package is already at the newest version requirements.txt allows.", summary: "Update packages: already up to date" };
+        const after = await test();
+        const nowV = new Map((after?.results ?? []).map((r) => [r.name, r.verdict]));
+        const broke = (before?.results ?? []).filter((r) => r.verdict === "passed" && nowV.get(r.name) !== "passed").map((r) => r.name);
+        const brokenImports = up.check.broken.map((b) => b.module);
+        if (broke.length || brokenImports.length || (after?.startProblem && !before?.startProblem)) {
+          await ctx.supervisor.restorePackages(uuid, dir, id, up.before);
+          const why = [brokenImports.length ? `these no longer load: ${brokenImports.join(", ")}` : "", broke.length ? `these commands stopped working: ${broke.join(", ")}` : "", after?.startProblem && !before?.startProblem ? `the bot no longer starts (${after.startProblem})` : ""].filter(Boolean).join("; ");
+          return { ok: false, output: `Tried ${changes.length} newer version${changes.length === 1 ? "" : "s"} (${changes.slice(0, 8).join(", ")}), but ${why}. The exact old versions were put back; nothing changed.`, summary: "Update packages: newer versions broke something — kept the old ones" };
+        }
+        const locked = await ctx.supervisor.relock(uuid, dir, id).catch(() => 0);
+        return { ok: true, output: `Updated ${changes.length} package${changes.length === 1 ? "" : "s"}: ${changes.join(", ")}.\n${after ? `Every command that worked still works.` : "(No commands to test.)"}${locked ? " Saved as the locked versions (requirements.lock)." : ""} Restart the bot to use them.`, summary: `Update packages: ${changes.length} updated, tests still pass` };
+      }
       case "safe_refactor": {
         const uuid = ctx.project.uuid;
         const run = async () => {
@@ -1300,6 +1325,13 @@ ${next}`, 8000), cardKind: "report", card: { reportId: id, report },
     const message = err instanceof ProjectFileError ? err.message : `Tool error: ${(err as Error).message}`;
     return { ok: false, output: message, summary: `${name} failed: ${message.slice(0, 80)}` };
   }
+}
+
+/** "discord.py 2.3.2 → 2.4.0" for each package whose version changed (or that was added). */
+export function versionChanges(before: string, after: string): string[] {
+  const parse = (t: string) => new Map(lockLines(t).map((l) => { const [n, v] = l.split("=="); return [n!.toLowerCase(), v!] as const; }));
+  const a = parse(before), b = parse(after);
+  return [...b].filter(([n, v]) => a.get(n) !== v).map(([n, v]) => (a.has(n) ? `${n} ${a.get(n)} → ${v}` : `${n} ${v} (new)`));
 }
 
 /** safe_refactor's "before": the saved code and each command's verdict, per bot. */
