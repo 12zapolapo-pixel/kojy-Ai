@@ -30,10 +30,22 @@ import { checkRateLimit, RATE_LIMITS } from "@kojyai/security";
 import { emitAuditLog } from "../../events/audit.js";
 import { decryptApiKey, encryptApiKey } from "@kojyai/shared/crypto";
 import {
-  GIT_WATCH_KEY, ProjectFileError, applyImportFixes, detectEntrypoint, type GitWatch, isSafeBranch, normalizeGitHubUrl, snapshotUnlessRecent,
+  GIT_WATCH_KEY, ProjectFileError, applyImportFixes, codeFileMap, findTokens, detectEntrypoint, type GitWatch, isSafeBranch, normalizeGitHubUrl, snapshotUnlessRecent,
   type GitReply, type GitRequest,
 } from "@kojyai/shared/projects";
 import { noteOwnerEdit } from "./chat.js";
+
+/** Step 41: a push would publish tokens written in the code, so it waits until they're moved to Secrets. */
+function noTokensInCode(uuid: string): void {
+  let found: ReturnType<typeof findTokens> = [];
+  try { found = Object.entries(codeFileMap(uuid)).flatMap(([rel, text]) => findTokens(rel, text)); } catch { return; }
+  if (!found.length) return;
+  const t = found[0]!;
+  throw new TRPCError({
+    code: "PRECONDITION_FAILED",
+    message: `Not pushed: ${t.file}:${t.line} has ${t.label} written in it${found.length > 1 ? ` (and ${found.length - 1} more)` : ""}, and pushing would publish it. Move it to Secrets first (Secrets tab → Move to Secrets).`,
+  });
+}
 
 const { botProjects, gitConnections } = schema;
 
@@ -259,6 +271,7 @@ export const gitRouter = router({
 
   push: permittedProc("bots:update").input(projectId).mutation(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
+    noTokensInCode(project.uuid);
     await remoteThrottle(ctx.user.id);
     const reply = unwrap(await runGit(project.uuid, { op: "push" }));
     await emitAuditLog(ctx.db, { orgId: project.orgId, actorId: ctx.user.id, actorType: "user", action: "project.git_push", resourceType: "project", resourceId: project.uuid });
@@ -268,6 +281,7 @@ export const gitRouter = router({
   /** The usual button: commit everything (if anything changed), then push. */
   commitAndPush: permittedProc("bots:update").input(projectId.extend({ message: z.string().trim().max(2000) })).mutation(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
+    noTokensInCode(project.uuid);
     await remoteThrottle(ctx.user.id);
     let committed: string | null = null;
     if (input.message) {

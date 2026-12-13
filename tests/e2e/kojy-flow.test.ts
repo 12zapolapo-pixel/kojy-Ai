@@ -592,3 +592,56 @@ describe("teams and public pages (step 40)", () => {
     expect((await anyone.query("public.bot", { slug })).error?.code).toBe("NOT_FOUND");
   });
 });
+
+describe("security (step 41)", () => {
+  let acct: Awaited<ReturnType<typeof testAccount>> | null = null;
+  afterAll(async () => { await acct?.cleanup(); });
+
+  test("two-step sign-in: a code after the password, each code once, recovery codes work once", async () => {
+    const { totpAt } = await import("../../apps/api/src/modules/auth/totp.js");
+    acct = await testAccount("e2e-2fa");
+    const { secret } = (await acct.api.call<{ secret: string; url: string }>("auth.twoFactorStart", {})).data;
+    expect((await acct.api.call("auth.twoFactorEnable", { code: "000000" })).error?.code).toBe("BAD_REQUEST");
+    const on = await acct.api.call<{ recoveryCodes: string[] }>("auth.twoFactorEnable", { code: totpAt(secret, Date.now()) });
+    expect(on.data.recoveryCodes).toHaveLength(10);
+
+    const fresh = new ApiClient();
+    const creds = { email: acct.email, password: "SecureTestPass!99" };
+    expect((await fresh.call("auth.login", creds)).data).toEqual({ twoFactor: true });
+    // The code just used to turn it on can't be used again.
+    expect((await fresh.call("auth.login", { ...creds, code: totpAt(secret, Date.now()) })).error?.code).toBe("UNAUTHORIZED");
+    const rec = on.data.recoveryCodes[0]!;
+    const viaRecovery = await fresh.call<{ sessionId: string }>("auth.login", { ...creds, code: rec });
+    expect(viaRecovery.data.sessionId).toBeTruthy();
+    expect((await fresh.call("auth.login", { ...creds, code: rec })).error?.code).toBe("UNAUTHORIZED");
+    const status = await acct.api.query<{ on: boolean; recoveryLeft: number }>("auth.twoFactorStatus", {});
+    expect(status.data).toMatchObject({ on: true, recoveryLeft: 9 });
+
+    // Devices: the new sign-in shows up, and "sign out all others" ends it.
+    const devices = await acct.api.query<{ id: string; current: boolean }[]>("auth.devices", {});
+    expect(devices.data.length).toBeGreaterThanOrEqual(2);
+    expect(devices.data.filter((d) => d.current)).toHaveLength(1);
+    fresh.token = viaRecovery.data.sessionId;
+    expect((await fresh.query("auth.me", {})).error).toBeUndefined();
+    await acct.api.call("auth.signOutOthers", {});
+    expect((await fresh.query("auth.me", {})).error?.code).toBe("UNAUTHORIZED");
+
+    const activity = await acct.api.query<{ what: string }[]>("auth.myActivity", { kind: "security" });
+    expect(activity.data.some((a) => a.what === "Turned on two-step sign-in")).toBe(true);
+    expect(activity.data.every((a) => a.what !== "Signed in")).toBe(true);
+  }, 60_000);
+
+  test("a push is refused while a token is written in the code; errors are plain words", async () => {
+    const bot = (await acct!.api.call<{ id: string }>("projects.create", { name: "E2E token" })).data.id;
+    try {
+      await acct!.api.call("projects.writeFile", { id: bot, path: "bot.py", content: `TOKEN = "${["MTA0NTY3ODkwMTIzNDU2Nzg5MA", "GabcDE", "abcdefghijklmnopqrstuvwxyz0123"].join(".")}"\n` });
+      const pushed = await acct!.api.call("git.commitAndPush", { id: bot, message: "x" });
+      expect(pushed.error?.code).toBe("PRECONDITION_FAILED");
+      expect(pushed.error?.message).toMatch(/bot\.py:1 has a Discord bot token/);
+      const bad = await acct!.api.call("projects.update", { id: bot, memoryLimitMb: 5 });
+      expect(bad.error?.message).toMatch(/^Check memoryLimitMb: /);
+    } finally {
+      await acct!.api.call("projects.delete", { id: bot });
+    }
+  });
+});

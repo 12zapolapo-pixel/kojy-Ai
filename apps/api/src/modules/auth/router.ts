@@ -47,7 +47,10 @@
  */
 
 import { z }           from "zod";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, ne, gt, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { encryptApiKey, decryptApiKey } from "@kojyai/shared/crypto";
+import { checkTotp, hashRecovery, isRecoveryShape, newRecoveryCodes, newTotpSecret, otpauthUrl } from "./totp.js";
 import bcrypt          from "bcryptjs";
 import { nanoid }      from "nanoid";
 import { TRPCError }   from "@trpc/server";
@@ -99,6 +102,8 @@ const LoginInput = z.object({
   password: z.string().min(1).max(128),
   /** "Remember me on this device": the session lasts REMEMBER_DAYS instead of SESSION_EXPIRY_DAYS. */
   remember: z.boolean().optional(),
+  /** Step 41: the 6-digit code from the authenticator app, or a recovery code, for accounts with two-step sign-in. */
+  code:     z.string().trim().max(20).optional(),
 });
 
 const ChangePassInput = z.object({
@@ -166,6 +171,47 @@ async function openSession(ctx: { db: any; ip: string; req: { headers: Headers }
   await ctx.db.insert(schema.sessions).values({ id: sessionId, userId, expiresAt, ip: ctx.ip, userAgent: ctx.req.headers.get("user-agent") ?? "" });
   await ctx.db.update(schema.users).set({ lastLoginAt: new Date(), lastLoginIp: ctx.ip }).where(eq(schema.users.id, userId));
   return { sessionId, expiresAt: expiresAt.toISOString(), user: { id: user.uuid, email: user.email, username: user.username, role: user.role, tier: user.tier } };
+}
+
+/** Step 41: checks a 6-digit code (each one works once) or uses up a recovery code. */
+async function secondStepOk(db: any, user: { id: number; totpSecret: string | null; totpLastStep: number | null; recoveryCodes: string[] }, code: string): Promise<boolean> {
+  if (isRecoveryShape(code)) {
+    const h = hashRecovery(code.includes("-") ? code : `${code.slice(0, 4)}-${code.slice(4)}`);
+    if (!user.recoveryCodes.includes(h)) return false;
+    await db.update(schema.users).set({ recoveryCodes: user.recoveryCodes.filter((x) => x !== h) }).where(eq(schema.users.id, user.id));
+    return true;
+  }
+  if (!user.totpSecret) return false;
+  const step = checkTotp(decryptApiKey(user.totpSecret), code);
+  if (step === null || (user.totpLastStep !== null && step <= user.totpLastStep)) return false;
+  await db.update(schema.users).set({ totpLastStep: step }).where(eq(schema.users.id, user.id));
+  return true;
+}
+
+const ACTIVITY: Record<string, string> = {
+  "auth.login": "Signed in",
+  "auth.two_factor_on": "Turned on two-step sign-in",
+  "auth.two_factor_off": "Turned off two-step sign-in",
+  "auth.signed_out_others": "Signed out other devices",
+};
+/** "team.projects.saveFile" → "Projects: save file". */
+export function activityWords(action: string): string {
+  if (ACTIVITY[action]) return ACTIVITY[action];
+  const parts = action.replace(/^(team|trpc)\./, "").split(".");
+  const verb = (parts.pop() ?? "").replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+  const where = parts.join(" ");
+  return where ? `${where[0]!.toUpperCase()}${where.slice(1)}: ${verb}` : verb[0] ? verb[0].toUpperCase() + verb.slice(1) : action;
+}
+
+/** A device's id for the devices list: never the session id itself. */
+const deviceId = (sessionId: string): string => createHash("sha256").update(sessionId).digest("hex").slice(0, 16);
+
+/** "Chrome on Windows" from a user agent. */
+export function deviceName(ua: string | null): string {
+  if (!ua) return "Unknown device";
+  const browser = /Edg\//.test(ua) ? "Edge" : /OPR\/|Opera/.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : /node|curl|undici/i.test(ua) ? "A script" : "A browser";
+  const os = /iPhone|iPad/.test(ua) ? "iPhone/iPad" : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows" : /Mac OS X|Macintosh/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${browser} on ${os}` : browser;
 }
 
 export const authRouter = router({
@@ -461,6 +507,17 @@ export const authRouter = router({
             previousIp: user.lastLoginIp, country: ipIntel.country,
           },
         });
+      }
+
+      // Step 41: two-step sign-in. Without a code the answer says one is needed
+      // (the password was right); a wrong code counts like a wrong password.
+      if (user.totpEnabledAt) {
+        if (!input.code) return { twoFactor: true as const };
+        if (!(await secondStepOk(ctx.db, user, input.code))) {
+          await recordSignInFailure(locks, normEmail, ctx.ip);
+          await emitSecurityEvent(ctx.db, { orgId: null, severity: "medium", category: "auth", actorId: user.id, ip: ctx.ip, payload: { reason: "invalid_second_step" } });
+          throw new TRPCError({ code: "UNAUTHORIZED", message: "That code didn't work. Use the newest code from your authenticator app, or a recovery code." });
+        }
       }
 
       // Create session
@@ -845,5 +902,113 @@ export const authRouter = router({
 
       log.info({ userId: ctx.user.id }, "Password changed, sessions invalidated");
       return { success: true };
+    }),
+
+  // ── Step 41: two-step sign-in ────────────────────────────────────────────────
+
+  twoFactorStatus: protectedProc.query(async ({ ctx }) => {
+    const [u] = await ctx.db.select({ on: schema.users.totpEnabledAt, codes: schema.users.recoveryCodes }).from(schema.users).where(eq(schema.users.id, ctx.user.id)).limit(1);
+    return { on: !!u?.on, since: u?.on ?? null, recoveryLeft: u?.codes.length ?? 0 };
+  }),
+
+  /** A new secret for the authenticator app; two-step sign-in is on once twoFactorEnable gets a right code. */
+  twoFactorStart: protectedProc.mutation(async ({ ctx }) => {
+    const [u] = await ctx.db.select({ on: schema.users.totpEnabledAt }).from(schema.users).where(eq(schema.users.id, ctx.user.id)).limit(1);
+    if (u?.on) throw new TRPCError({ code: "BAD_REQUEST", message: "Two-step sign-in is already on." });
+    const secret = newTotpSecret();
+    await ctx.db.update(schema.users).set({ totpSecret: encryptApiKey(secret) }).where(eq(schema.users.id, ctx.user.id));
+    return { secret, url: otpauthUrl(secret, ctx.user.email) };
+  }),
+
+  twoFactorEnable: protectedProc
+    .input(z.object({ code: z.string().trim().max(10) }))
+    .mutation(async ({ ctx, input }) => {
+      const [u] = await ctx.db.select().from(schema.users).where(eq(schema.users.id, ctx.user.id)).limit(1);
+      if (!u?.totpSecret || u.totpEnabledAt) throw new TRPCError({ code: "BAD_REQUEST", message: "Start again: open Two-step sign-in and scan the new code." });
+      const step = checkTotp(decryptApiKey(u.totpSecret), input.code);
+      if (step === null) throw new TRPCError({ code: "BAD_REQUEST", message: "That code didn't match. Check the phone's time is set automatically, and use the newest code." });
+      const { codes, hashes } = newRecoveryCodes();
+      await ctx.db.update(schema.users).set({ totpEnabledAt: new Date(), totpLastStep: step, recoveryCodes: hashes }).where(eq(schema.users.id, ctx.user.id));
+      await emitAuditLog(ctx.db, { orgId: null, actorId: ctx.user.id, actorType: "user", action: "auth.two_factor_on", resourceType: "user", resourceId: ctx.user.uuid });
+      return { recoveryCodes: codes };
+    }),
+
+  twoFactorDisable: protectedProc
+    .input(z.object({ password: z.string().min(1).max(128), code: z.string().trim().max(20) }))
+    .mutation(async ({ ctx, input }) => {
+      const [u] = await ctx.db.select().from(schema.users).where(eq(schema.users.id, ctx.user.id)).limit(1);
+      if (!u?.totpEnabledAt) return { success: true };
+      if (!(await bcrypt.compare(input.password, u.passwordHash))) throw new TRPCError({ code: "UNAUTHORIZED", message: "That password isn't right." });
+      if (!(await secondStepOk(ctx.db, u, input.code))) throw new TRPCError({ code: "UNAUTHORIZED", message: "That code didn't work." });
+      await ctx.db.update(schema.users).set({ totpEnabledAt: null, totpSecret: null, totpLastStep: null, recoveryCodes: [] }).where(eq(schema.users.id, ctx.user.id));
+      await emitAuditLog(ctx.db, { orgId: null, actorId: ctx.user.id, actorType: "user", action: "auth.two_factor_off", resourceType: "user", resourceId: ctx.user.uuid });
+      return { success: true };
+    }),
+
+  newRecoveryCodes: protectedProc
+    .input(z.object({ code: z.string().trim().max(20) }))
+    .mutation(async ({ ctx, input }) => {
+      const [u] = await ctx.db.select().from(schema.users).where(eq(schema.users.id, ctx.user.id)).limit(1);
+      if (!u?.totpEnabledAt) throw new TRPCError({ code: "BAD_REQUEST", message: "Two-step sign-in is off." });
+      if (!(await secondStepOk(ctx.db, u, input.code))) throw new TRPCError({ code: "UNAUTHORIZED", message: "That code didn't work." });
+      const { codes, hashes } = newRecoveryCodes();
+      await ctx.db.update(schema.users).set({ recoveryCodes: hashes }).where(eq(schema.users.id, ctx.user.id));
+      return { recoveryCodes: codes };
+    }),
+
+  // ── Step 41: signed-in devices ───────────────────────────────────────────────
+
+  devices: protectedProc.query(async ({ ctx }) => {
+    const rows = await ctx.db.select().from(schema.sessions)
+      .where(and(eq(schema.sessions.userId, ctx.user.id), gt(schema.sessions.expiresAt, new Date())));
+    return rows
+      .map((r) => ({ id: deviceId(r.id), name: deviceName(r.userAgent), ip: r.ip, signedInAt: r.createdAt, lastSeenAt: r.lastSeenAt ?? r.createdAt, current: r.id === ctx.session.id }))
+      .sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeenAt.getTime() - a.lastSeenAt.getTime());
+  }),
+
+  signOutDevice: protectedProc
+    .input(z.object({ id: z.string().length(16) }))
+    .mutation(async ({ ctx, input }) => {
+      const rows = await ctx.db.select({ id: schema.sessions.id }).from(schema.sessions).where(eq(schema.sessions.userId, ctx.user.id));
+      const hit = rows.find((r) => deviceId(r.id) === input.id);
+      if (hit) await ctx.db.delete(schema.sessions).where(eq(schema.sessions.id, hit.id));
+      return { success: !!hit, wasThisDevice: hit?.id === ctx.session.id };
+    }),
+
+  signOutOthers: protectedProc.mutation(async ({ ctx }) => {
+    const gone = await ctx.db.delete(schema.sessions)
+      .where(and(eq(schema.sessions.userId, ctx.user.id), ne(schema.sessions.id, ctx.session.id)))
+      .returning({ id: schema.sessions.id });
+    await emitAuditLog(ctx.db, { orgId: null, actorId: ctx.user.id, actorType: "user", action: "auth.signed_out_others", resourceType: "user", resourceId: ctx.user.uuid, afterState: { devices: gone.length } });
+    return { signedOut: gone.length };
+  }),
+
+  /** Step 41: what happened on your account (sign-ins, security changes, bot and team changes), with filters. */
+  myActivity: protectedProc
+    .input(z.object({
+      kind:  z.enum(["all", "sign_ins", "security", "bots", "team"]).default("all"),
+      days:  z.number().int().min(1).max(365).default(30),
+      limit: z.number().int().min(1).max(200).default(50),
+    }).default({}))
+    .query(async ({ ctx, input }) => {
+      const since = new Date(Date.now() - input.days * 86_400_000);
+      const prefix: Record<string, string[]> = {
+        sign_ins: ["auth.login"],
+        security: ["auth.two_factor", "auth.signed_out", "auth.password", "auth.change"],
+        bots:     ["project", "team.projects", "bots."],
+        team:     ["team."],
+      };
+      const rows = await ctx.db.select({
+        id: schema.auditLogs.id, action: schema.auditLogs.action, ip: schema.auditLogs.ip,
+        userAgent: schema.auditLogs.userAgent, createdAt: schema.auditLogs.createdAt,
+      }).from(schema.auditLogs)
+        .where(and(eq(schema.auditLogs.actorId, ctx.user.id), gt(schema.auditLogs.createdAt, since)))
+        .orderBy(sql`${schema.auditLogs.createdAt} desc`)
+        .limit(500);
+      const wanted = input.kind === "all" ? null : prefix[input.kind]!;
+      return rows
+        .filter((r) => !wanted || wanted.some((p) => r.action.startsWith(p)))
+        .slice(0, input.limit)
+        .map((r) => ({ id: r.id, what: activityWords(r.action), action: r.action, ip: r.ip, device: r.userAgent ? deviceName(r.userAgent) : null, at: r.createdAt }));
     }),
 });

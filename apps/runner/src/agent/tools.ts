@@ -34,7 +34,7 @@ import { queryData, roomActivity } from "./dataTools.js";
 import type { GitService } from "../git.js";
 import { VENVS_DIR } from "../supervisor.js";
 import { lockLines } from "../lockfile.js";
-import { envVarsIn, entrypointProblem, isStartCommand, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
+import { addedTokens, tokenRefusal, envVarsIn, entrypointProblem, isStartCommand, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
 import { diagnoseDiscord, type CodeFile } from "./discord.js";
 import { applyEdit, applyEdits } from "./editing.js";
 import { fetchPublic } from "./webFetch.js";
@@ -736,6 +736,8 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         const text = readFileSync(file, "utf8");
         const r = applyEdit(text, s(args.old_text), s(args.new_text), args.replace_all === true);
         if (!r.ok) return { ok: false, output: r.error, summary: `Edit to ${rel} didn't apply` };
+        const leakE = addedTokens(rel, text, r.text);
+        if (leakE.length) return { ok: false, output: tokenRefusal(leakE), summary: `Didn't put a token in ${rel}` };
         ensureSnapshot(ctx);
         writeFileSync(file, r.text);
         ctx.changedFiles.add(rel);
@@ -752,6 +754,8 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         const text = readFileSync(file, "utf8");
         const r = applyEdits(text, Array.isArray(args.edits) ? args.edits as Record<string, unknown>[] : []);
         if (!r.ok) return { ok: false, output: r.error, summary: `Edits to ${rel} didn't apply` };
+        const leakM = addedTokens(rel, text, r.text);
+        if (leakM.length) return { ok: false, output: tokenRefusal(leakM), summary: `Didn't put a token in ${rel}` };
         ensureSnapshot(ctx);
         writeFileSync(file, r.text);
         ctx.changedFiles.add(rel);
@@ -766,6 +770,8 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         const content = s(args.content);
         const before = existsSync(file) ? readFileSync(file, "utf8") : "";
         if (before.length + content.length > MAX_EDIT_BYTES) return { ok: false, output: "The file would be over 1 MB.", summary: `${rel} too big` };
+        const leakA = addedTokens(rel, before, before + "\n" + content);
+        if (leakA.length) return { ok: false, output: tokenRefusal(leakA), summary: `Didn't put a token in ${rel}` };
         ensureSnapshot(ctx);
         mkdirSync(path.dirname(file), { recursive: true });
         // A part that doesn't start on a new line would glue onto the last line.
@@ -809,6 +815,8 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         if (content.length > MAX_EDIT_BYTES) return { ok: false, output: "Content is over 1 MB.", summary: `${rel} too big` };
         const existed = existsSync(file);
         const before = existed && statSync(file).size <= MAX_EDIT_BYTES ? readFileSync(file, "utf8") : "";
+        const leakW = addedTokens(rel, before, content);
+        if (leakW.length) return { ok: false, output: tokenRefusal(leakW), summary: `Didn't put a token in ${rel}` };
         ensureSnapshot(ctx);
         mkdirSync(path.dirname(file), { recursive: true });
         writeFileSync(file, content);

@@ -665,7 +665,7 @@ export function SettingsTab({ project }: { project: Project }) {
   const upload = trpc.projects.uploadZip.useMutation({
     onSuccess: (r) => {
       if (r.entrypoint) setEntry(r.entrypoint);
-      setUploadMsg(`Uploaded ${r.written} files.${r.keptData.length ? ` Kept your bot's existing data (${r.keptData.length} files).` : ""}${r.entrypoint ? ` Entrypoint: ${r.entrypoint}` : " Couldn't find the bot class — set the entrypoint below."}`);
+      setUploadMsg(`Uploaded ${r.written} files.${r.keptData.length ? ` Kept your bot's existing data (${r.keptData.length} files).` : ""}${r.entrypoint ? ` Entrypoint: ${r.entrypoint}` : " Couldn't find the bot class — set the entrypoint below."}${r.tokens.length ? ` Careful: ${r.tokens.length} token${r.tokens.length === 1 ? " is" : "s are"} written in the code (${r.tokens.slice(0, 3).map((t) => `${t.file}:${t.line}`).join(", ")}). Move ${r.tokens.length === 1 ? "it" : "them"} to Secrets in the Secrets tab.` : ""}`);
       refresh();
     },
   });

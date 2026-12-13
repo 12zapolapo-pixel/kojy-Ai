@@ -124,17 +124,32 @@ function LoginForm({ onSuccess, onForgot, onRegister }: {
   const [remember, setRemember] = useState(false);
   const pwId = useId();
   const rememberId = useId();
+  // Step 41: accounts with two-step sign-in get asked for a code after the password.
+  const [needCode, setNeedCode] = useState(false);
+  const [code, setCode] = useState("");
 
   const mutation = useMutation({
-    // Explicit return type: without it `data` resolves to `unknown` in onSuccess.
     // trpcClient (not hooks) is this app's convention for calls inside mutationFn.
-    mutationFn: (): Promise<{
-      sessionId:  string;
-      expiresAt:  string;
-      user: { id: string; email: string; username: string; role: string; tier: string };
-    }> => trpcClient.auth.login.mutate({ email, password, remember }),
-    onSuccess:  (data) => onSuccess(data.sessionId, data.user, remember),
+    mutationFn: () => trpcClient.auth.login.mutate({ email, password, remember, ...(needCode && { code: code.trim() }) }),
+    onSuccess:  (data) => {
+      if ("twoFactor" in data) { setNeedCode(true); return; }
+      onSuccess(data.sessionId, data.user, remember);
+    },
   });
+
+  if (needCode) {
+    return (
+      <form className="au-form" onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
+        <Heading title="Two-step sign-in" subtitle="Enter the 6-digit code from your authenticator app. Lost your phone? Use one of your recovery codes." />
+        <Field label="Code" type="text" value={code} onChange={setCode} placeholder="123456" autoFocus autoComplete="one-time-code" />
+        {mutation.isError && <ErrorBox message={(mutation.error as any)?.message ?? "That code didn't work."} />}
+        <button type="submit" className="or-btn or-btn--co or-btn--block" disabled={mutation.isPending || code.trim().length < 6}>
+          {mutation.isPending ? "Checking…" : "Sign in"}
+        </button>
+        <p className="au-foot"><button type="button" className="or-linkbtn" onClick={() => { setNeedCode(false); setCode(""); mutation.reset(); }}>Back</button></p>
+      </form>
+    );
+  }
 
   return (
     <form className="au-form" onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>

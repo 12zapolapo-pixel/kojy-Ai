@@ -156,6 +156,9 @@ export const TOKEN_PATTERNS: { label: string; name: string; re: RegExp }[] = [
   { label: "an API key (sk-/gsk_…)", name: "API_KEY", re: /(["'])((?:sk-|gsk_|sk_live_)[A-Za-z0-9_-]{20,})\1/ },
   { label: "a GitHub token", name: "GITHUB_TOKEN", re: /(["'])((?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{20,})\1/ },
   { label: "a Telegram bot token", name: "TELEGRAM_TOKEN", re: /(["'])(\d{8,10}:[A-Za-z0-9_-]{35})\1/ },
+  { label: "an AWS access key", name: "AWS_ACCESS_KEY_ID", re: /(["'])(AKIA[0-9A-Z]{16})\1/ },
+  { label: "a Google API key", name: "GOOGLE_API_KEY", re: /(["'])(AIza[0-9A-Za-z_-]{35})\1/ },
+  { label: "a Slack token", name: "SLACK_TOKEN", re: /(["'])(xox[abprs]-[A-Za-z0-9-]{20,})\1/ },
   { label: "a long secret-looking hex string (a Highrise token?)", name: "HIGHRISE_TOKEN", re: /(?:token|key|secret|password)\w*\s*=\s*(["'])([a-f0-9]{48,})\1/i },
 ];
 
@@ -176,6 +179,28 @@ export function findTokens(rel: string, text: string): CodeToken[] {
     }
   });
   return out;
+}
+
+/**
+ * Step 41: tokens in `after` that weren't in `before` (compared by the token
+ * itself, so moving a line around isn't "new"). For refusing a write that adds one.
+ */
+export function addedTokens(rel: string, before: string, after: string): CodeToken[] {
+  if (!/\.(py|js|mjs|cjs|ts|json|ya?ml|toml|ini|cfg|txt)$/i.test(rel) || /(^|\/)\.env/.test(rel)) return [];
+  const values = (text: string) => new Set(text.split("\n").flatMap((line) => TOKEN_PATTERNS.map((t) => t.re.exec(line)?.[2]).filter((x): x is string => !!x)));
+  const had = values(before);
+  const fresh = findTokens(rel, after);
+  return fresh.filter((t) => {
+    const line = after.split("\n")[t.line - 1] ?? "";
+    const v = TOKEN_PATTERNS.map((p) => p.re.exec(line)?.[2]).find(Boolean);
+    return !!v && !had.has(v);
+  });
+}
+
+/** What Kojy is told when it tries to write a token into the code. */
+export function tokenRefusal(found: CodeToken[]): string {
+  const t = found[0]!;
+  return `Not written: ${t.file}:${t.line} would put ${t.label} straight into the code, where anyone who sees the code (a GitHub push, a shared zip, a teammate) gets it. Read it from a secret instead: os.environ["${t.name}"], and ask the owner for it with request_secrets. Then write the file again without the token.`;
 }
 
 /** Replaces the token on that line with os.environ["NAME"] (adding import os). Returns the new text and the token. */

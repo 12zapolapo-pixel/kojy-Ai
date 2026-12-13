@@ -5,7 +5,8 @@
  * Only shows what the API can actually do today:
  *   Account   — your details from auth.me (read-only; there is no update endpoint yet)
  *   Plan      — billing, only when it's switched on (system.features.billing)
- *   Security  — change password (signs out every device, by design) and sign out here
+ *   Team      — members, roles, invites and who changed what (step 40)
+ *   Security  — password, two-step sign-in, signed-in devices, account activity (step 41)
  *   AI        — admins: each AI model, today's use, and a Test button (keys are never shown)
  *   Your data — download everything (gdpr.exportMyData) or delete the account
  *               (gdpr.eraseMyData, which requires a typed confirmation phrase)
@@ -22,6 +23,7 @@ import { useAuthStore } from "../../state/authStore";
 import clsx from "clsx";
 import { AiSettings } from "./AiSettings";
 import { TeamSettings } from "./TeamSettings";
+import { ActivityCard, DevicesCard, TwoStepCard } from "./SecurityExtras";
 import { getTheme, setTheme, type Theme } from "../../lib/theme";
 
 type Tab = "account" | "team" | "billing" | "security" | "ai" | "data";
@@ -256,9 +258,12 @@ function SecuritySettings() {
           </button>
         </form>
       </Card>
+      <TwoStepCard />
+      <DevicesCard />
       <Card title="This device" sub="Sign out here. Your bots keep running." action={
         <button onClick={() => void logout()} className={lineBtn}>Sign out</button>
       } />
+      <ActivityCard />
     </>
   );
 }

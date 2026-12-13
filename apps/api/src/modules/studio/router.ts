@@ -8,6 +8,7 @@
  * project_control:studio-<org id>.
  */
 
+import { countKojyMessage } from "../projects/fairUse.js";
 import { z } from "zod";
 import { and, desc, eq, ilike, inArray, isNull } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
@@ -122,6 +123,7 @@ export const studioRouter = router({
   chatSend: permittedProc("bots:update").input(z.object({ text: z.string().trim().max(8000), attachments: attachmentsInput })
     .refine((i) => i.text || i.attachments?.length, "Write a message or attach a file.")).mutation(async ({ ctx, input }) => {
     const orgId = await resolveOrgId(ctx);
+    await countKojyMessage(ctx.user);
     await addOwnerMessage(ctx.db, `studio:${orgId}`, 0, input.text, input.attachments);
     await control(studioKey(orgId), "agent");
     return { success: true };

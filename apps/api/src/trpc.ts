@@ -150,6 +150,10 @@ export async function createContext(
             userId:      dbSession.userId,
             activeOrgId: dbSession.activeOrgId ?? null,
           };
+          // Step 41: "last used" for the devices list, written at most every 5 minutes.
+          if (!dbSession.lastSeenAt || Date.now() - dbSession.lastSeenAt.getTime() > 5 * 60_000) {
+            void db.update(schema.sessions).set({ lastSeenAt: new Date() }).where(eq(schema.sessions.id, dbSession.id)).catch(() => undefined);
+          }
 
         const [dbUser] = await db
           .select({
@@ -213,6 +217,8 @@ const t = initTRPC.context<TrpcContext>().create({
     const isProd = process.env.NODE_ENV === "production";
     return {
       ...shape,
+      // Step 41: people see plain words, never a database error or a JSON dump.
+      message: friendlyMessage(error),
       data: {
         ...shape.data,
         // [SECURITY PATCH — Phase 6 pentest] tRPC's default shape includes a
@@ -229,6 +235,25 @@ const t = initTRPC.context<TrpcContext>().create({
     };
   },
 });
+
+/**
+ * Step 41: what an error says to the person. Input mistakes: the first one,
+ * in words. Unexpected failures (a thrown Error the code didn't mean to show):
+ * a plain sentence; the details are in the server log (boot.ts onError).
+ */
+export function friendlyMessage(error: { code: string; message: string; cause?: unknown }): string {
+  const cause = error.cause as { name?: string; issues?: { path: (string | number)[]; message: string }[] } | undefined;
+  if (cause instanceof ZodError || (cause?.name === "ZodError" && Array.isArray(cause.issues))) {
+    const first = cause.issues?.[0];
+    if (!first) return "Something in the request isn't right.";
+    const where = first.path.filter((p) => typeof p === "string").join(" → ");
+    return where ? `Check ${where}: ${first.message}` : first.message;
+  }
+  if (error.code === "INTERNAL_SERVER_ERROR" && cause && !(cause instanceof TRPCError) && cause.name !== "TRPCError") {
+    return "Something went wrong on our side. Try again in a moment; if it keeps happening, tell the server's admin.";
+  }
+  return error.message;
+}
 
 export const router          = t.router;
 export const publicProcedure = t.procedure;

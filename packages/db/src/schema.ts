@@ -131,6 +131,13 @@ export const users = pgTable("users", {
   lockedUntil:      ts("locked_until"),
   lastLoginAt:      ts("last_login_at"),
   lastLoginIp:      varchar("last_login_ip", { length: 45 }),
+  // Step 41: two-step sign-in. The secret is encrypted; it's only used once totpEnabledAt is set.
+  totpSecret:       varchar("totp_secret", { length: 600 }),
+  totpEnabledAt:    ts("totp_enabled_at"),
+  /** The last 30-second step a code was used for, so the same code can't be used twice. */
+  totpLastStep:     integer("totp_last_step"),
+  /** SHA-256 hashes of the unused recovery codes. */
+  recoveryCodes:    jsonb("recovery_codes").$type<string[]>().default([]).notNull(),
   deletedAt:        ts("deleted_at"),
   createdAt:        createdAt(),
   updatedAt:        updatedAt(),
@@ -168,6 +175,8 @@ export const sessions = pgTable("sessions", {
   // auth.switchOrg writes this; bots router resolveOrgId() reads it.
   // Nullable — null means "use the user's primary/first org".
   activeOrgId: integer("active_org_id"),
+  /** Step 41: when this device last used the site (updated at most every few minutes), for Settings → Security. */
+  lastSeenAt:  ts("last_seen_at"),
   createdAt:   createdAt(),
 }, (t) => ({
   userIdx:      index("session_user_idx").on(t.userId),

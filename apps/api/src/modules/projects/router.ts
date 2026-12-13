@@ -11,7 +11,8 @@
  */
 
 import { z } from "zod";
-import { and, asc, desc, eq, gte, ilike, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { countKojyMessage, checkRunningBots } from "./fairUse.js";
 import { TRPCError } from "@trpc/server";
 import { randomUUID } from "node:crypto";
 import { router, permittedProc, adminProc } from "../../trpc.js";
@@ -534,7 +535,9 @@ export const projectsRouter = router({
       }
       await noteOwnerEdit(ctx.db, project.id, `The owner uploaded new code (${result.written} files). Files you read before may have changed: read them again.${fixed.notes.length ? ` KojyAI changed on import: ${fixed.notes.join(" ")}` : ""}`);
       reportAfterUpload(project.uuid);
-      return { ...result, entrypoint: detected ?? project.entrypoint, importNotes: fixed.notes };
+      // Step 41: tokens written in the uploaded code (where and which kind, never the value).
+      const tokens = files(() => Object.entries(codeFileMap(project.uuid)).flatMap(([rel, text]) => findTokens(rel, text)).slice(0, 20));
+      return { ...result, entrypoint: detected ?? project.entrypoint, importNotes: fixed.notes, tokens };
     }),
 
   listFiles: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
@@ -778,6 +781,7 @@ export const projectsRouter = router({
     .refine((i) => i.text || i.attachments?.length, "Write a message or attach a file."))
     .mutation(async ({ ctx, input }) => {
       const project = await loadProject(ctx, input.id);
+      await countKojyMessage(ctx.user);
       await addOwnerMessage(ctx.db, `project:${project.id}`, project.id, input.text, input.attachments);
       await control(project.uuid, "agent");
       return { success: true };
@@ -1213,6 +1217,9 @@ export const projectsRouter = router({
       const missing = await neededSecrets(ctx, project);
       if (missing.length) return { success: false, missingSecrets: missing };
     }
+    const running = await ctx.db.select({ id: botProjects.id }).from(botProjects)
+      .where(and(eq(botProjects.orgId, project.orgId), eq(botProjects.desiredState, "running"), ne(botProjects.id, project.id)));
+    checkRunningBots(ctx.user, running.length);
     await ctx.db.update(botProjects).set({ desiredState: "running", restartCount: 0, statusMessage: "Queued" }).where(eq(botProjects.id, project.id));
     await control(project.uuid, "start");
     return { success: true };

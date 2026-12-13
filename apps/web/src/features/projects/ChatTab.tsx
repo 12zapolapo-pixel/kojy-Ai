@@ -254,7 +254,7 @@ export function ChatTab({ project, jsBot, onPanel }: {
       const r = await trpcClient.projects.uploadZip.mutate({ id: pid, zipBase64: await fileToBase64(file) });
       void utils.projects.invalidate();
       void utils.studio.bots.invalidate();
-      await send(`I uploaded my bot's code (${file.name}: ${r.written} files${r.keptData.length ? `, kept ${r.keptData.length} existing data files` : ""}${r.entrypoint ? `, entrypoint ${r.entrypoint}` : ""}). Look at it, tell me briefly what it does, find which secrets it needs, and get it running.`);
+      await send(`I uploaded my bot's code (${file.name}: ${r.written} files${r.keptData.length ? `, kept ${r.keptData.length} existing data files` : ""}${r.entrypoint ? `, entrypoint ${r.entrypoint}` : ""}). Look at it, tell me briefly what it does, find which secrets it needs, and get it running.${r.tokens.length ? ` KojyAI found ${r.tokens.length} token${r.tokens.length === 1 ? "" : "s"} written in the code (${r.tokens.slice(0, 3).map((t) => `${t.file}:${t.line}`).join(", ")}): tell me to move ${r.tokens.length === 1 ? "it" : "them"} to Secrets (the Secrets tab has a Move to Secrets button).` : ""}`);
     } catch (e) { setError((e as Error).message); }
     finally { setUploading(false); }
   };
