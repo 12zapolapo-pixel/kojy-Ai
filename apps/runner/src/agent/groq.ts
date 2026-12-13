@@ -492,6 +492,11 @@ export interface ChatOptions {
   maxTokens?: number;
   /** Called while waiting on rate limits, so the chat can say so. */
   onWait?: (seconds: number, why: string) => void;
+  /**
+   * The answer's text so far, as the AI writes it (the request is then sent with stream: true).
+   * Called with "" when an AI's answer is dropped and the next one starts over.
+   */
+  onText?: (soFar: string) => void;
   signal?: AbortSignal;
 }
 
@@ -530,6 +535,64 @@ export interface ChatResult {
   truncated: boolean;
   /** The output limit (tokens) the answering AI had for this step. */
   outputLimit: number;
+}
+
+type Completion = { choices?: { message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: unknown }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+
+/**
+ * Reads a streamed answer (server-sent events, one JSON chunk per "data:" line) into the same shape as
+ * a whole one. Text arrives in pieces, tool calls as pieces of their arguments by index. `onText` gets
+ * the visible text so far after each piece (thinking left out, as in contentText).
+ */
+export async function readStream(body: ReadableStream<Uint8Array>, onText?: (soFar: string) => void): Promise<Completion> {
+  const decoder = new TextDecoder();
+  const reader = body.getReader();
+  let buf = "";
+  let content = "";
+  let finish: unknown = null;
+  let usage: Completion["usage"];
+  const calls: { id?: string; type?: string; function: { name: string; arguments: string } }[] = [];
+  const take = (line: string) => {
+    if (!line.startsWith("data:")) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") return;
+    let chunk: { choices?: { delta?: { content?: unknown; tool_calls?: { index?: number; id?: string; type?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason?: unknown }[]; usage?: Completion["usage"] };
+    try { chunk = JSON.parse(payload) as typeof chunk; } catch { return; }
+    if (chunk.usage) usage = chunk.usage;
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+    if (choice.finish_reason) finish = choice.finish_reason;
+    const d = choice.delta;
+    if (!d) return;
+    const piece = typeof d.content === "string" ? d.content : Array.isArray(d.content) ? (contentText(d.content) ?? "") : "";
+    if (piece) {
+      content += piece;
+      onText?.(contentText(content) ?? "");
+    }
+    for (const t of d.tool_calls ?? []) {
+      const i = t.index ?? calls.length;
+      const c = (calls[i] ??= { function: { name: "", arguments: "" } });
+      if (t.id) c.id = t.id;
+      if (t.type) c.type = t.type;
+      if (t.function?.name) c.function.name += t.function.name;
+      if (t.function?.arguments) c.function.arguments += t.function.arguments;
+    }
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      take(buf.slice(0, nl).replace(/\r$/, ""));
+      buf = buf.slice(nl + 1);
+    }
+  }
+  take(buf.trim());
+  return {
+    choices: [{ message: { content, tool_calls: calls.filter(Boolean).map((c) => ({ id: c.id ?? "", type: c.type ?? "function", function: c.function })) }, finish_reason: finish }],
+    ...(usage ? { usage } : {}),
+  };
 }
 
 export async function chat(opts: ChatOptions): Promise<ChatResult> {
@@ -611,6 +674,14 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
       max_tokens: out,
     };
     if (lane.provider === "groq") body.reasoning_effort = "medium";
+    // The words as they're written (STREAM_ANSWERS=off asks for whole answers, as before).
+    const streaming = !!opts.onText && process.env.STREAM_ANSWERS !== "off";
+    if (streaming) {
+      body.stream = true;
+      // Token counts at the end of the stream (Mistral sends them anyway; Gemini's and others' servers may refuse the option).
+      if (lane.provider === "groq" || lane.provider === "openai") body.stream_options = { include_usage: true };
+      opts.onText!("");
+    }
 
     // The owner's Stop AND a timeout: a provider that hangs must not hold the
     // request until someone presses Stop (the agent always passes a signal).
@@ -634,9 +705,9 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
     }
 
     if (res.ok) {
-      type Completion = { choices?: { message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: unknown }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
-      // The body can time out or be cut off too.
-      const data = await (res.json() as Promise<Completion>).catch((): null => {
+      // The body can time out or be cut off too. A server that ignores stream: true sends a whole answer.
+      const sse = streaming && /event-stream/i.test(res.headers.get("content-type") ?? "") ? res.body : null;
+      const data = await (sse ? readStream(sse, opts.onText) : res.json() as Promise<Completion>).catch((): null => {
         if (opts.signal?.aborted) throw new AiUnavailableError("Stopped.");
         return null;
       });

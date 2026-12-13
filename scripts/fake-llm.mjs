@@ -77,6 +77,22 @@ export function answer(body) {
   };
 }
 
+/** A whole answer as the pieces a streaming server sends. */
+export function streamChunks(reply) {
+  const m = reply.choices[0].message;
+  const base = { id: reply.id, object: "chat.completion.chunk", created: reply.created, model: reply.model };
+  const out = [];
+  const text = m.content ?? "";
+  for (let i = 0; i < text.length; i += 12) out.push({ ...base, choices: [{ index: 0, delta: { content: text.slice(i, i + 12) }, finish_reason: null }] });
+  for (const [index, c] of (m.tool_calls ?? []).entries()) {
+    const args = c.function.arguments;
+    out.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index, id: c.id, type: "function", function: { name: c.function.name, arguments: args.slice(0, 20) } }] }, finish_reason: null }] });
+    for (let i = 20; i < args.length; i += 40) out.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index, function: { arguments: args.slice(i, i + 40) } }] }, finish_reason: null }] });
+  }
+  out.push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: reply.choices[0].finish_reason }], usage: reply.usage });
+  return out;
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   http.createServer((req, res) => {
     if (req.method === "GET") {
@@ -90,6 +106,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       let reply;
       try { reply = answer(JSON.parse(body || "{}")); }
       catch (err) { res.writeHead(400, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { message: String(err) } })); return; }
+      if (JSON.parse(body || "{}").stream) {
+        // Streamed like the real servers: server-sent events, text in small pieces, tool calls as deltas.
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        for (const chunk of streamChunks(reply)) res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+        res.end("data: [DONE]\n\n");
+        return;
+      }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(reply));
     });

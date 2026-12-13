@@ -314,6 +314,30 @@ export class Agent {
     this.redis.publish(`org:${orgId}`, JSON.stringify({ type: "chat_update", thread: key, ts: Date.now() })).catch(() => undefined);
   }
 
+  /**
+   * Kojy's answer as it's written: the text so far on the org channel (chat_stream), at most every
+   * 150 ms, the newest always sent last. Returns the function chat() calls, and one that ends it ("").
+   */
+  private streamer(orgId: number, key: string): { onText: (soFar: string) => void; end: () => void } {
+    let pending: string | null = null;
+    let timer: NodeJS.Timeout | null = null;
+    let last = "";
+    const send = (text: string) => {
+      last = text;
+      if (!this.redis || !orgId) return;
+      this.redis.publish(`org:${orgId}`, JSON.stringify({ type: "chat_stream", thread: key, text: text.slice(0, 20_000), ts: Date.now() })).catch(() => undefined);
+    };
+    const flush = () => { timer = null; if (pending !== null && pending !== last) send(pending); pending = null; };
+    return {
+      onText: (soFar) => {
+        pending = soFar;
+        if (soFar === "") { if (timer) clearTimeout(timer); flush(); return; }
+        timer ??= setTimeout(flush, 150);
+      },
+      end: () => { if (timer) clearTimeout(timer); timer = null; pending = null; if (last) send(""); },
+    };
+  }
+
   private async add(scope: Pick<Scope, "thread" | "projectId"> & Partial<Pick<Scope, "key" | "orgId">>, role: string, content: string, kind = "text", data?: Record<string, unknown>): Promise<Row> {
     const [row] = await this.db.insert(projectMessages).values({ thread: scope.thread, projectId: scope.projectId, role, kind, content, data: data ?? null }).returning();
     if (scope.key && scope.orgId) this.nudge(scope.orgId, scope.key);
@@ -483,6 +507,7 @@ export class Agent {
         let answer: ChatResult | undefined;
         // Too big for the plan → try again with less history (twice).
         const start = historyBudget(HISTORY_TOKENS, HISTORY_TOKENS_LARGE);
+        const stream = this.streamer(scope.orgId, scope.key);
         for (let budget = start; !answer; budget = Math.floor(budget / 2)) {
           try {
             const history = await this.buildMessages(scope, budget, automated);
@@ -497,6 +522,8 @@ export class Agent {
               // Tools not sent this step, added on demand if the model calls one anyway.
               ...(smartTools ? { moreTools: [...allTools, LOAD_TOOLS_SPEC].filter((t) => !tools.includes(t)) } : {}),
               onWait: (sec, why) => void this.progress(uuid, `Waiting ${sec}s (${why})…`, scope.orgId),
+              // An automatic fix has no one watching it write.
+              ...(automated ? {} : { onText: stream.onText }),
             });
           } catch (err) {
             if (!(err instanceof RequestTooLargeError) || budget < Math.min(start, HISTORY_TOKENS) / 4) throw err;
@@ -509,6 +536,7 @@ export class Agent {
           // (it would teach every later step the same): Kojy is told what it has and asked again.
           denials++;
           denial = message.content ?? "";
+          stream.end();
           log.info({ uuid, denials }, "Kojy said it couldn't do something its tools do — asking again");
           continue;
         }
@@ -517,10 +545,10 @@ export class Agent {
         if (!calls.length && !automated && draft.trim() && !draft.trim().endsWith("?")) {
           // Done with code changes: one look over them before telling the owner (bugs a test didn't catch).
           const changes: string | null | undefined = review ? null : scope.review?.();
-          if (changes) { review = { draft, note: REVIEW_NOTE + changes }; continue; }
+          if (changes) { review = { draft, note: REVIEW_NOTE + changes }; stream.end(); continue; }
           // Then the report card: done only when it's green, or each red line is explained.
           const gate = await scope.reportGate?.();
-          if (gate) { review = { draft, note: gate }; continue; }
+          if (gate) { review = { draft, note: gate }; stream.end(); continue; }
         }
         review = null;
         await this.add(scope, "assistant", message.content ?? "", "text", calls.length ? { toolCalls: calls } : undefined);

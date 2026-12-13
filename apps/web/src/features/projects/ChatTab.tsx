@@ -136,6 +136,20 @@ export function ChatTab({ project, jsBot, onPanel }: {
     return () => { stopped = true; clearTimeout(timer); pollNow.current = () => undefined; };
   }, [pid, jid, utils]);
 
+  // Kojy's answer as it's written: shown until the stored message arrives (any new message clears it).
+  const chatStream = useWsStore((st) => st.chatStream);
+  const [liveText, setLiveText] = useState("");
+  const liveAfter = useRef(0);
+  useEffect(() => {
+    if (!chatStream) return;
+    const mine = pid ? chatStream.thread === pid : jid ? chatStream.thread === `jsbot-${jid}` : chatStream.thread.startsWith("studio-");
+    if (mine) { setLiveText(chatStream.text); liveAfter.current = lastId.current; }
+  }, [chatStream, pid, jid]);
+  useEffect(() => {
+    if (liveText && messages.length && (messages.at(-1)?.id ?? 0) > liveAfter.current) setLiveText("");
+  }, [messages, liveText]);
+  useEffect(() => { if (state.agentState !== "working") setLiveText(""); }, [state.agentState]);
+
   const chatUpdate = useWsStore((st) => st.lastChatUpdate);
   useEffect(() => {
     if (!chatUpdate) return;
@@ -252,6 +266,12 @@ export function ChatTab({ project, jsBot, onPanel }: {
         )}
         {messages.map((m) => <Fragment key={m.id}><MessageView m={m} projectId={pid} onPanel={onPanel} onOpenBot={openBot} onDraft={draft} onResolved={(id, saved, extra) =>
           setMessages((prev) => prev.map((x) => (x.id === id && x.card ? { ...x, card: { ...x.card, ...extra, resolved: true, saved } } : x)))} /></Fragment>)}
+        {working && liveText && (
+          <div className="flex gap-3" aria-live="polite" aria-label="Kojy is writing">
+            <span className="kj-face mt-0.5" style={{ width: 28, height: 28 }} aria-hidden="true" />
+            <div className="max-w-[88%] min-w-0 text-[15px] text-ink leading-relaxed"><RichText text={liveText} /><span className="inline-block w-1.5 h-4 ml-0.5 align-middle bg-co/60 animate-pulse" /></div>
+          </div>
+        )}
         {working && (
           <div className="flex items-center gap-2 text-xs text-ink-3">
             <span className="inline-block w-2 h-2 rounded-full bg-co animate-pulse" />
