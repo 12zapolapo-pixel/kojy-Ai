@@ -36,6 +36,19 @@ async function timed<T>(fn: () => Promise<T>): Promise<{ ok: boolean; ms: number
 export interface Heartbeat { ts: number; [k: string]: unknown }
 
 export const systemRouter = router({
+  /**
+   * Security plan S1: what everyone may see about the server, a bare up/down.
+   * The details (hosts, disk, queues, runner ids, folders) stay admin-only.
+   */
+  health: protectedProc.query(async ({ ctx }) => {
+    const redis = getRedis();
+    const [db, beat] = await Promise.all([
+      ctx.db.execute(sql`select 1`).then(() => true, () => false),
+      redis ? redis.get("runner:heartbeat").then((v) => !!v, () => false) : Promise.resolve(false),
+    ]);
+    return { ok: db && !!redis && beat, website: true, bots: beat, checkedAt: Date.now() };
+  }),
+
   status: adminOnly.query(async ({ ctx }) => {
     const redis = getRedis();
     const [dbCheck, redisCheck, beats, queues, jsBots, pyBots] = await Promise.all([

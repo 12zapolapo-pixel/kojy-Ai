@@ -12,13 +12,14 @@ import { useAuthStore } from "../../state/authStore";
 import { PageLoader }  from "../../components/PageLoader";
 import clsx          from "clsx";
 
-type Tab = "stats" | "users" | "orgs" | "flags";
+type Tab = "stats" | "users" | "orgs" | "flags" | "safety";
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "stats", label: "Platform Stats", icon: "▦" },
   { id: "users", label: "Users",          icon: "👤" },
   { id: "orgs",  label: "Organizations",  icon: "◎" },
   { id: "flags", label: "Feature Flags",  icon: "⚑" },
+  { id: "safety", label: "Safety",        icon: "⛨" },
 ];
 
 const TIER_COLOR: Record<string, string> = {
@@ -71,6 +72,7 @@ export default function AdminPage() {
         {tab === "users" && <UsersTab />}
         {tab === "orgs"  && <OrgsTab />}
         {tab === "flags" && <FlagsTab />}
+        {tab === "safety" && <SafetyTab />}
       </div>
     </div>
   );
@@ -271,6 +273,65 @@ function FlagsTab() {
             </div>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/* ─── Safety (security plan S4) ───────────────────────────────────────────── */
+const EVENT_WORDS: Record<string, string> = {
+  "egress.blocked": "Bot tried to reach a blocked address",
+  "abuse.miner_blocked": "Bot looked like a crypto miner (not started)",
+  "admin.take_down_bot": "Bot taken down",
+  "admin.restore_bot": "Bot restored",
+  "auth.invalid_password": "Someone keeps guessing an account's password",
+  "auth.email_not_found": "Many sign-ins to an unknown email",
+};
+
+function SafetyTab() {
+  const qc = useQueryClient();
+  const log = useQuery({ queryKey: getQueryKey(trpc.admin.securityLog, undefined, "query"), queryFn: () => trpcClient.admin.securityLog.query({ limit: 100 }), refetchInterval: 30_000 });
+  const [botId, setBotId] = useState("");
+  const [reason, setReason] = useState("");
+  const done = () => { setBotId(""); setReason(""); void qc.invalidateQueries({ queryKey: getQueryKey(trpc.admin.securityLog) }); };
+  const takeDown = useMutation({ mutationFn: () => trpcClient.admin.takeDownBot.mutate({ id: botId.trim(), reason }), onSuccess: done });
+  const restore = useMutation({ mutationFn: (id: string) => trpcClient.admin.restoreBot.mutate({ id }), onSuccess: done });
+  const error = takeDown.error?.message ?? restore.error?.message;
+
+  return (
+    <div className="h-full overflow-y-auto scrollbar-thin p-6 space-y-4">
+      <div className="p-4 bg-white border border-line rounded-xl">
+        <p className="text-[10px] font-mono tracking-widest text-ink-3 mb-1">TAKE A BOT DOWN</p>
+        <p className="text-xs text-ink-3 mb-3">It stops now and can't be started (by its owner or Kojy) until you restore it. The owner is told the reason.</p>
+        <div className="flex flex-wrap gap-2">
+          <input value={botId} onChange={(e) => setBotId(e.target.value)} placeholder="Bot id (from its address /b/… or the log below)" aria-label="Bot id"
+            className="flex-1 min-w-[16rem] bg-ink/[0.04] border border-line rounded-lg px-3 py-2 text-xs font-mono outline-none focus:border-co/40" />
+          <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (shown to the owner)" aria-label="Reason"
+            className="flex-1 min-w-[12rem] bg-ink/[0.04] border border-line rounded-lg px-3 py-2 text-xs outline-none focus:border-co/40" />
+          <button onClick={() => takeDown.mutate()} disabled={!botId.trim() || reason.trim().length < 3 || takeDown.isPending}
+            className="px-4 py-2 bg-red-50 border border-red-300 text-red-700 text-xs rounded-lg hover:bg-red-100 disabled:opacity-40">Take down</button>
+          <button onClick={() => restore.mutate(botId.trim())} disabled={!botId.trim() || restore.isPending}
+            className="px-4 py-2 border border-line text-ink-2 text-xs rounded-lg hover:bg-ink/[0.04] disabled:opacity-40">Restore</button>
+        </div>
+        {error && <p className="text-xs text-red-700 mt-2">{error}</p>}
+      </div>
+
+      <div className="bg-white border border-line rounded-xl overflow-hidden">
+        <p className="px-4 pt-3 text-[10px] font-mono tracking-widest text-ink-3">SECURITY LOG</p>
+        {log.isLoading ? <p className="p-4 text-xs text-ink-3">Loading…</p> : !log.data?.length ? <p className="p-4 text-xs text-ink-3">Nothing suspicious yet.</p> : (
+          <table className="w-full text-xs mt-2">
+            <tbody>
+              {log.data.map((e, i) => (
+                <tr key={i} className="border-t border-line">
+                  <td className="px-4 py-2 text-ink-3 whitespace-nowrap">{new Date(e.createdAt).toLocaleString()}</td>
+                  <td className="px-4 py-2 text-ink-2">{EVENT_WORDS[e.action] ?? e.action}</td>
+                  <td className="px-4 py-2 font-mono text-ink-3"><button className="hover:underline" onClick={() => setBotId(e.resourceId)}>{e.resourceId}</button></td>
+                  <td className="px-4 py-2 text-ink-3 truncate max-w-[20rem]">{e.afterState ? JSON.stringify(e.afterState) : ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
     </div>
   );

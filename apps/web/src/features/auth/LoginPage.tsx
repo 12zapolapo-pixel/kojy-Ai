@@ -205,7 +205,7 @@ function RegisterForm({ onSuccess }: { onSuccess: (email: string, verified: bool
       <Field label="Email" type="email" value={email} onChange={setEmail} placeholder="you@example.com" autoFocus autoComplete="email" />
       <Field label="Username" type="text" value={username} onChange={setUsername} placeholder="yourhandle" autoComplete="username" />
       <Field label="Password" type="password" value={password} onChange={setPassword} placeholder="Choose a password"
-        help="At least 8 characters." autoComplete="new-password" />
+        help="At least 12 characters, not a common password." autoComplete="new-password" />
       <Field label="Team or project name" optional type="text" value={orgName} onChange={setOrgName} placeholder="e.g. Sunset Lounge" />
 
       {mutation.isError && <ErrorBox message={(mutation.error as any)?.message ?? "We couldn’t create the account. Try again."} />}
@@ -288,7 +288,7 @@ function ResetScreen({ initialEmail, initialCode, onDone }: {
     <form className="au-form" onSubmit={(e) => {
       e.preventDefault();
       if (!requested) { if (email) request.mutate(); }
-      else if (code.length === 6 && newPassword.length >= 8) reset.mutate();
+      else if (code.length === 6 && newPassword.length >= 12) reset.mutate();
     }}>
       <Heading title="Reset your password"
         subtitle={requested ? "Enter the 6-digit code from the email and choose a new password." : "We’ll email you a code. Then you pick a new password."} />
@@ -305,10 +305,10 @@ function ResetScreen({ initialEmail, initialCode, onDone }: {
           <Field label="Code" type="text" value={code} onChange={(v) => setCode(v.replace(/\D/g, ""))} placeholder="000000"
             maxLength={6} inputMode="numeric" autoComplete="one-time-code" className="au-code" />
           <Field label="New password" type="password" value={newPassword} onChange={setNewPassword}
-            placeholder="Choose a new password" help="At least 8 characters." autoComplete="new-password" />
+            placeholder="Choose a new password" help="At least 12 characters, not a common password." autoComplete="new-password" />
           {reset.isError && <ErrorBox message={(reset.error as any)?.message ?? "That code didn’t work. It may have expired."} />}
           <button type="submit" className="or-btn or-btn--co or-btn--block"
-            disabled={reset.isPending || code.length !== 6 || newPassword.length < 8}>
+            disabled={reset.isPending || code.length !== 6 || newPassword.length < 12}>
             {reset.isPending ? "Saving…" : "Set new password"}
           </button>
           <p className="au-foot">No email? Check spam, or ask the site’s administrator.</p>

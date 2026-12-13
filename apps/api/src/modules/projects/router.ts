@@ -84,6 +84,11 @@ async function control(uuid: string, action: string, payload?: Record<string, un
   await redis.publish(`project_control:${uuid}`, signBotControlMessage(uuid, action, payload));
 }
 
+/** Security S4: a bot an administrator took down can't be started by its owner (or Kojy). */
+function notTakenDown(project: { takenDownAt: Date | null; takenDownReason: string | null }): void {
+  if (project.takenDownAt) throw new TRPCError({ code: "FORBIDDEN", message: `This bot was taken down by an administrator${project.takenDownReason ? `: ${project.takenDownReason}` : ""}. Contact support if you think this is a mistake.` });
+}
+
 /** A kept copy: "2026-12-11" (nightly) or "r<ms>" (made just before a restore). */
 const backupId = z.string().regex(/^(\d{4}-\d{2}-\d{2}|r\d{10,16})$/);
 const safeName = (name: string) => name.replace(/[^\w.-]+/g, "_") || "project";
@@ -1211,6 +1216,7 @@ export const projectsRouter = router({
 
   start: permittedProc("bots:start").input(projectId.extend({ checkSecrets: z.boolean().optional() })).mutation(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
+    notTakenDown(project);
     if (!project.entrypoint) throw new TRPCError({ code: "BAD_REQUEST", message: "Set the bot entrypoint (module.path:ClassName) first." });
     // Step 39: a needed secret missing: the owner gets the secrets form, not a crash loop (the website's Run asks for this check).
     if (input.checkSecrets) {
@@ -1234,6 +1240,7 @@ export const projectsRouter = router({
 
   restart: permittedProc("bots:start").input(projectId).mutation(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
+    notTakenDown(project);
     if (!project.entrypoint) throw new TRPCError({ code: "BAD_REQUEST", message: "Set the bot entrypoint (module.path:ClassName) first." });
     await ctx.db.update(botProjects).set({ desiredState: "running", restartCount: 0 }).where(eq(botProjects.id, project.id));
     await control(project.uuid, "restart");

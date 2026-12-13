@@ -41,6 +41,7 @@ import { resolveClientIp } from "../utils/clientIp.js";
 import type { ServerEvent, ClientEvent } from "@kojyai/shared/events";
 import { parseClientEvent } from "@kojyai/shared/events";
 import { WS_CHANNELS, LIMITS, REDIS_KEYS } from "@kojyai/shared/constants";
+import { allowedOrigins } from "../utils/origins.js";
 
 const log = createLogger("ws-gateway");
 
@@ -213,9 +214,7 @@ async function handleAuthFailure(ws: WebSocket, client: AuthedClient): Promise<v
 // in depth — keep it for the day cookies come back. Built from
 // FRONTEND_URL (same source of truth as the CORS config in boot.ts) plus an
 // explicit allowlist for additional trusted origins if ever needed.
-const ALLOWED_WS_ORIGINS = new Set(
-  [process.env.FRONTEND_URL ?? "http://localhost:5173", ...((process.env.WS_EXTRA_ALLOWED_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean))],
-);
+const ALLOWED_WS_ORIGINS = new Set(allowedOrigins());
 
 export function isAllowedOrigin(origin: string | undefined): boolean {
   // No Origin header at all means this isn't a browser request (browsers

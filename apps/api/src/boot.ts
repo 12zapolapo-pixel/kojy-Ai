@@ -47,6 +47,7 @@ import { FOLDER_KEY, PROJECTS_DIR, folderId, type FolderAnnouncement } from "@ko
 import { handleStripeWebhook } from "./modules/billing/webhook.js";
 import { radioRoutes } from "./modules/radio/routes.js";
 import { botWebRoutes } from "./modules/projects/web.js";
+import { allowedOrigins } from "./utils/origins.js";
 
 
 const log = createLogger("boot");
@@ -201,11 +202,14 @@ app.use(
   }),
 );
 
-// CORS — locked to FRONTEND_URL in production
+// CORS: an explicit allow-list (FRONTEND_URL + CORS_ORIGINS; never "*").
+// Auth is a Bearer token, never a cookie, so other sites can't make signed-in
+// requests at all (no CSRF); CORS only decides who may read responses.
+const ORIGINS = allowedOrigins();
 app.use(
   "*",
   cors({
-    origin: process.env.FRONTEND_URL ?? "http://localhost:5173",
+    origin: (origin) => (ORIGINS.includes(origin) ? origin : null),
     credentials: true,
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["Content-Type", "Authorization", "x-trpc-source"],

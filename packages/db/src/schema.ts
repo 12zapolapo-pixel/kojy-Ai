@@ -858,6 +858,9 @@ export const botProjects = pgTable("bot_projects", {
   // What the runner last reported.
   status:        projectStatusEnum("status").default("stopped").notNull(),
   statusMessage: text("status_message"),
+  /** Security plan S4: an admin took this bot down (miner, spam, abuse). It can't start until an admin restores it. */
+  takenDownAt:     timestamp("taken_down_at", { withTimezone: true }),
+  takenDownReason: text("taken_down_reason"),
   lastExitCode:  integer("last_exit_code"),
   restartCount:  integer("restart_count").default(0).notNull(),
   lastStartedAt: ts("last_started_at"),

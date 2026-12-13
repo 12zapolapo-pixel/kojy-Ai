@@ -12,6 +12,7 @@ import clsx from "clsx";
 import { trpc, trpcClient } from "../../lib/trpc";
 import { PageLoader } from "../../components/PageLoader";
 import { useWsStore } from "../../state/wsStore";
+import { useAuthStore } from "../../state/authStore";
 
 const ago = (ts: number) => {
   const s = Math.round((Date.now() - ts) / 1000);
@@ -73,7 +74,37 @@ function Meter({ label, used, total, unit }: { label: string; used: number; tota
   );
 }
 
+/** Security plan S1: people who aren't admins see only whether things work. */
+function BareStatus() {
+  const { data, isLoading } = trpc.system.health.useQuery(undefined, { refetchInterval: 30_000 });
+  if (isLoading) return <PageLoader message="Checking the server…" />;
+  const row = (label: string, up: boolean | undefined) => (
+    <li className="flex items-center justify-between px-4 py-3">
+      <span className="text-sm text-ink">{label}</span>
+      <span className={clsx("text-xs font-semibold", up ? "text-emerald-700" : "text-red-700")}>{up ? "Working" : "Down"}</span>
+    </li>
+  );
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="px-6 py-4 border-b border-line bg-canvas">
+        <h1 className="text-lg font-semibold text-ink">Server status</h1>
+        <p className="text-xs text-ink-3 mt-0.5">{data?.ok ? "Everything is working." : "Something isn't working right now. Please try again in a few minutes."}</p>
+      </div>
+      <ul className="m-6 max-w-md divide-y divide-line rounded-lg border border-line bg-white" aria-label="Status">
+        {row("Website", data?.website)}
+        {row("Running bots", data?.bots)}
+      </ul>
+    </div>
+  );
+}
+
 export default function InfraPage() {
+  const role = useAuthStore((s) => s.user?.role);
+  if (role !== "admin" && role !== "superadmin") return <BareStatus />;
+  return <FullStatus />;
+}
+
+function FullStatus() {
   const ws = useWsStore((s) => ({ connected: s.connected, latency: s.latencyMs }));
   const { data, isLoading, isError, error } = useQuery({
     queryKey: getQueryKey(trpc.system.status, undefined, "query"),

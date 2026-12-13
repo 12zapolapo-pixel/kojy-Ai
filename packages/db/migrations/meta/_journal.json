@@ -148,6 +148,13 @@
       "when": 1797465600000,
       "tag": "0020_two_step_sign_in",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797552000000,
+      "tag": "0021_bot_takedown",
+      "breakpoints": true
     }
   ]
 }

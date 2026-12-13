@@ -55,6 +55,7 @@ import bcrypt          from "bcryptjs";
 import { nanoid }      from "nanoid";
 import { TRPCError }   from "@trpc/server";
 import { router, publicProc, protectedProc } from "../../trpc.js";
+import { PASSWORD_MAX, passwordProblem } from "./passwordPolicy.js";
 import { schema }      from "../../db/client.js"; // FIX-2: schema re-exported from client.ts
 import { createLogger } from "../../utils/logger.js";
 import { getRedis } from "../../utils/redis.js";
@@ -89,10 +90,16 @@ const DUMMY_BCRYPT_HASH = "$2a$12$mfTjfQ5KEG8J57kH3YHCb.IeP3gHbcwawRru3Nybn0ZLBv
 
 // ─── Input Schemas ────────────────────────────────────────────────────────────
 
+/** Security plan S1: every NEW password (sign-up, reset, change) meets passwordPolicy. */
+const newPassword = z.string().max(PASSWORD_MAX).superRefine((v, ctx) => {
+  const problem = passwordProblem(v);
+  if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+});
+
 const RegisterInput = z.object({
   email:    z.string().email().max(255),
   username: z.string().min(3).max(100).regex(/^[a-zA-Z0-9_-]+$/, "Alphanumeric, dashes, underscores only"),
-  password: z.string().min(8).max(128),
+  password: newPassword,
   // Blank from the form = not given (falls back to the username).
   orgName:  z.string().trim().max(100).optional().transform((v) => (v ? v : undefined)).pipe(z.string().min(2).optional()),
 });
@@ -108,7 +115,7 @@ const LoginInput = z.object({
 
 const ChangePassInput = z.object({
   currentPassword: z.string().min(1),
-  newPassword:     z.string().min(8).max(128),
+  newPassword:     newPassword,
 });
 
 const VerifyOtpInput = z.object({
@@ -222,6 +229,8 @@ export const authRouter = router({
     .input(RegisterInput)
     .mutation(async ({ input, ctx }) => {
       const { email, username, password, orgName } = input;
+      const weak = passwordProblem(password, { email, username });
+      if (weak) throw new TRPCError({ code: "BAD_REQUEST", message: weak });
 
       // SECURITY FIX (C-12): dedicated register throttle — RATE_LIMITS.AUTH_REGISTER
       // already existed, built and correct, and was never called anywhere.
@@ -711,7 +720,7 @@ export const authRouter = router({
     .input(z.object({
       email:       z.string().email(),
       code:        z.string().length(6),
-      newPassword: z.string().min(8).max(128),
+      newPassword: newPassword,
     }))
     .mutation(async ({ input, ctx }) => {
       const { email, code, newPassword } = input;
@@ -874,7 +883,7 @@ export const authRouter = router({
     .input(ChangePassInput)
     .mutation(async ({ input, ctx }) => {
       const [user] = await ctx.db
-        .select({ passwordHash: schema.users.passwordHash })
+        .select({ passwordHash: schema.users.passwordHash, email: schema.users.email, username: schema.users.username })
         .from(schema.users)
         .where(eq(schema.users.id, ctx.user.id))
         .limit(1);
@@ -883,6 +892,8 @@ export const authRouter = router({
 
       const valid = await bcrypt.compare(input.currentPassword, user.passwordHash);
       if (!valid) throw new TRPCError({ code: "UNAUTHORIZED", message: "Current password incorrect." });
+      const weak = passwordProblem(input.newPassword, { email: user.email, username: user.username ?? undefined });
+      if (weak) throw new TRPCError({ code: "BAD_REQUEST", message: weak });
 
       const newHash = await bcrypt.hash(input.newPassword, 12);
       await ctx.db

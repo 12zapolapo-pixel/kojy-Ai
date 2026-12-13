@@ -246,14 +246,14 @@ function SecuritySettings() {
   return (
     <>
       <Card title="Password" sub="Changing it signs you out on every device, this one too.">
-        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (currentPw && newPw.length >= 8) mutation.mutate(); }}>
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (currentPw && newPw.length >= 12) mutation.mutate(); }}>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Current password" type="password" value={currentPw} onChange={setCurrentPw} autoComplete="current-password" />
-            <Field label="New password" type="password" value={newPw} onChange={setNewPw} autoComplete="new-password" help="At least 8 characters." />
+            <Field label="New password" type="password" value={newPw} onChange={setNewPw} autoComplete="new-password" help="At least 12 characters, not a common password." />
           </div>
           {mutation.isError && <p className={errorBox} role="alert">{(mutation.error as any)?.message ?? "The password didn’t change. Try again."}</p>}
           {mutation.isSuccess && <p className={noteBox} role="status">Password changed. Signing you out…</p>}
-          <button type="submit" disabled={mutation.isPending || !currentPw || newPw.length < 8} className={primaryBtn}>
+          <button type="submit" disabled={mutation.isPending || !currentPw || newPw.length < 12} className={primaryBtn}>
             {mutation.isPending ? "Updating…" : "Update password"}
           </button>
         </form>

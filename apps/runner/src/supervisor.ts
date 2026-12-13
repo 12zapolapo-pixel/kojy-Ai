@@ -25,7 +25,8 @@ import os from "node:os";
 import path from "node:path";
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import type { Database } from "@kojyai/db";
-import { botJobs, botProjects, projectSecrets } from "@kojyai/db/schema";
+import { auditLogs, botJobs, botProjects, projectSecrets } from "@kojyai/db/schema";
+import { scanForAbuse } from "./abuse.js";
 import { decryptApiKey, radioToken } from "@kojyai/shared/crypto";
 import { ActivityRecorder, notifyUser, sendAlert } from "@kojyai/db";
 import { createLogger } from "./logger.js";
@@ -211,7 +212,7 @@ export class Supervisor {
     // S4: a bot using the CPU flat out for 10 minutes (often a crypto miner): the admins hear about it.
     hotCpu: (uuid, cpu) => {
       const run = this.procs.get(uuid);
-      void sendAlert(`⚠️ ${run?.project.name ?? uuid} has used ${cpu}% CPU on average for 10 minutes. If it isn't doing real work, check it isn't a miner (Admin → Bots → Suspend).`);
+      void sendAlert(`⚠️ ${run?.project.name ?? uuid} has used ${cpu}% CPU on average for 10 minutes. If it isn't doing real work, check it isn't a miner (Admin → Users → the owner → Take down).`);
     },
     warn: (uuid, mb, limit) => this.console(uuid, "system", `⚠ Using ${mb} MB of its ${limit} MB memory limit. Over the limit, the bot is stopped and started again (raise the limit in Settings, or ask Kojy why it uses so much).`),
     stop: (uuid, mb, limit) => {
@@ -385,6 +386,20 @@ export class Supervisor {
     try {
       const [project] = await this.db.select().from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
       if (!project) return;
+      // Security S4: an admin took the bot down, or its code is a crypto miner.
+      if (project.takenDownAt) {
+        await this.db.update(botProjects).set({ desiredState: "stopped" }).where(eq(botProjects.id, project.id));
+        return this.setStatus(uuid, "error", `This bot was taken down by an administrator${project.takenDownReason ? `: ${project.takenDownReason}` : ""}. Contact support if you think this is a mistake.`);
+      }
+      const abuse = existsSync(path.join(PROJECTS_DIR, uuid)) ? scanForAbuse(path.join(PROJECTS_DIR, uuid)) : [];
+      if (abuse.length) {
+        const where = abuse.map((f) => `${f.file} (${f.what})`).join(", ");
+        await this.db.update(botProjects).set({ desiredState: "stopped" }).where(eq(botProjects.id, project.id));
+        await this.db.insert(auditLogs).values({ orgId: project.orgId, actorId: project.ownerId, actorType: "bot", action: "abuse.miner_blocked", resourceType: "project", resourceId: uuid, afterState: { files: abuse } })
+          .catch((err: unknown) => log.warn({ err }, "Couldn't write the audit entry"));
+        void sendAlert(`⛏️ "${project.name}" (#${project.id}) wasn't started: its files look like a crypto miner — ${where}. Take it down in Admin if it's abuse.`);
+        return this.setStatus(uuid, "error", `This bot can't run on KojyAI: ${where}. Crypto mining isn't allowed.`);
+      }
       if (project.hostId && project.hostServer) {
         if (isStartCommand(project.entrypoint)) return this.setStatus(uuid, "error", "Start commands (run: …) only run on KojyAI's own server. Move the bot back in Settings → Where it runs.");
         // A fresh run's output only: an old traceback left here would be taken

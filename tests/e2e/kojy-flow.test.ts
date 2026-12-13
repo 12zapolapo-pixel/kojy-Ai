@@ -331,6 +331,10 @@ HTTPServer(("0.0.0.0", int(os.environ["PORT"])), H).serve_forever()
     await api.call("projects.start", { id });
     const page = await waitFor("the page", () => fetch(`${url}hello?x=1`).then(async (res) => ({ status: res.status, body: await res.text() })), (x) => x.status === 200, 60_000, 1000);
     expect(page.body).toBe(`hello from the bot at /hello?x=1 prefix /b/${id}`);
+    // Security S3: the bot's page gets an opaque origin, away from the website's sign-in token.
+    const shown = await fetch(`${url}hello`);
+    expect(shown.headers.get("content-security-policy")).toMatch(/^sandbox /);
+    expect(shown.headers.get("x-content-type-options")).toBe("nosniff");
     expect(await (await fetch(`${url}hook`, { method: "POST", body: "ping" })).text()).toBe("got ping");
     const moved = await fetch(`${url}old`, { redirect: "manual" });
     expect(moved.headers.get("location")).toBe(`/b/${id}/new`);

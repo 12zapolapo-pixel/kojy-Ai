@@ -14,6 +14,7 @@ a bot whose entrypoint is a start command (`run: python main.py`) can be any
 long-running program, e.g. a Discord or Telegram bot, with the same Run/Stop,
 console, crash restarts and secrets.
 Status of each part: [docs/ROADMAP.md](docs/ROADMAP.md).
+Security (sandbox, firewall, accounts, abuse) and the pre-launch pen-test checklist: [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Run it on a server
 

@@ -401,6 +401,13 @@ export class Agent {
       set snapshotted(v: boolean) { shared.snapshotted = v; },
       get snapshotId() { return shared.snapshotId; },
       set snapshotId(v: string | undefined) { shared.snapshotId = v; },
+      // Security S4: what the owner last typed in this bot's chat (in the last 30 minutes).
+      ownerRequest: async () => {
+        const [m] = await this.db.select({ content: projectMessages.content, at: projectMessages.createdAt }).from(projectMessages)
+          .where(and(eq(projectMessages.thread, `project:${project.id}`), eq(projectMessages.role, "user"), eq(projectMessages.kind, "text")))
+          .orderBy(desc(projectMessages.id)).limit(1);
+        return m && Date.now() - new Date(m.at).getTime() < 30 * 60_000 ? m.content : null;
+      },
     };
     // What both the chat's and an automatic fix's instructions say about the project.
     const promptInput = async (): Promise<Parameters<typeof systemPrompt>[0]> => {

@@ -9,6 +9,17 @@ import { router, superadminProc } from "../../trpc.js";
 import { schema }       from "../../db/client.js"; // FIX-2: schema re-exported from client.ts
 import { getGatewayStats } from "../../websocket/gateway.js";
 import { emitAuditLog } from "../../events/audit.js";
+import { getRedisPublisher } from "../../utils/redis.js";
+import { signBotControlMessage } from "@kojyai/shared/crypto";
+import { notifyUser } from "@kojyai/db";
+
+/** Security S4: stops bots now (the runner gets a signed stop) and keeps them stopped. */
+async function stopProjects(db: any, where: ReturnType<typeof sql>): Promise<number> {
+  const rows = await db.update(schema.botProjects).set({ desiredState: "stopped" }).where(where).returning({ uuid: schema.botProjects.uuid }) as { uuid: string }[];
+  const redis = getRedisPublisher();
+  for (const r of rows) await redis?.publish(`project_control:${r.uuid}`, signBotControlMessage(r.uuid, "stop")).catch(() => undefined);
+  return rows.length;
+}
 
 export const adminRouter = router({
 
@@ -136,6 +147,11 @@ export const adminRouter = router({
       }
 
       await ctx.db.update(schema.users).set({ status: input.status }).where(eq(schema.users.id, input.userId));
+      // Security S4: a suspended or deleted account's bots stop too (they kept running before).
+      if (isDeactivating) {
+        await stopProjects(ctx.db, sql`${schema.botProjects.orgId} in (select id from organizations where owner_id = ${target.id})`);
+        await ctx.db.delete(schema.sessions).where(eq(schema.sessions.userId, target.id));
+      }
 
       await emitAuditLog(ctx.db, {
         orgId:        null,
@@ -151,6 +167,56 @@ export const adminRouter = router({
       });
 
       return { success: true };
+    }),
+
+  /**
+   * Security S4: take one bot down (miner, spam, abuse). It stops now and can't
+   * start again (the runner refuses) until restoreBot. The owner is told why.
+   */
+  takeDownBot: superadminProc
+    .input(z.object({ id: z.string().uuid(), reason: z.string().trim().min(3).max(300) }))
+    .mutation(async ({ input, ctx }) => {
+      const [p] = await ctx.db.select({ id: schema.botProjects.id, name: schema.botProjects.name, ownerId: schema.botProjects.ownerId, orgId: schema.botProjects.orgId })
+        .from(schema.botProjects).where(eq(schema.botProjects.uuid, input.id)).limit(1);
+      if (!p) throw new TRPCError({ code: "NOT_FOUND", message: "No bot with that id." });
+      await ctx.db.update(schema.botProjects).set({ takenDownAt: new Date(), takenDownReason: input.reason, statusMessage: `Taken down: ${input.reason}` }).where(eq(schema.botProjects.id, p.id));
+      await stopProjects(ctx.db, sql`${schema.botProjects.id} = ${p.id}`);
+      await notifyUser(ctx.db, p.ownerId, "system", `"${p.name}" was taken down`, `An administrator stopped this bot: ${input.reason}. Contact support if you think this is a mistake.`);
+      await emitAuditLog(ctx.db, { orgId: p.orgId, actorId: ctx.user.id, actorType: "user", action: "admin.take_down_bot", resourceType: "project", resourceId: input.id, afterState: { reason: input.reason } });
+      return { success: true };
+    }),
+
+  restoreBot: superadminProc
+    .input(z.object({ id: z.string().uuid() }))
+    .mutation(async ({ input, ctx }) => {
+      const [p] = await ctx.db.update(schema.botProjects).set({ takenDownAt: null, takenDownReason: null, statusMessage: "Restored by an administrator" })
+        .where(eq(schema.botProjects.uuid, input.id)).returning({ orgId: schema.botProjects.orgId });
+      if (!p) throw new TRPCError({ code: "NOT_FOUND", message: "No bot with that id." });
+      await emitAuditLog(ctx.db, { orgId: p.orgId, actorId: ctx.user.id, actorType: "user", action: "admin.restore_bot", resourceType: "project", resourceId: input.id });
+      return { success: true };
+    }),
+
+  /** Recent security events across the platform, for the admins (S4.4): blocked egress, miners, auth failures, takedowns. */
+  securityLog: superadminProc
+    .input(z.object({ limit: z.number().int().min(1).max(200).default(50) }).optional())
+    .query(async ({ input, ctx }) => {
+      const limit = input?.limit ?? 50;
+      const [audit, events] = await Promise.all([
+        ctx.db.select({ action: schema.auditLogs.action, resourceType: schema.auditLogs.resourceType, resourceId: schema.auditLogs.resourceId, afterState: schema.auditLogs.afterState, createdAt: schema.auditLogs.createdAt })
+          .from(schema.auditLogs)
+          .where(sql`${schema.auditLogs.action} like 'egress.%' or ${schema.auditLogs.action} like 'abuse.%' or ${schema.auditLogs.action} in ('admin.take_down_bot', 'admin.restore_bot')`)
+          .orderBy(desc(schema.auditLogs.createdAt)).limit(limit),
+        // Sign-in attacks and other serious security events.
+        ctx.db.select({ severity: schema.securityEvents.severity, category: schema.securityEvents.category, actorId: schema.securityEvents.actorId, ip: schema.securityEvents.ip, payload: schema.securityEvents.payload, createdAt: schema.securityEvents.createdAt })
+          .from(schema.securityEvents)
+          .where(sql`${schema.securityEvents.severity} in ('high', 'critical')`)
+          .orderBy(desc(schema.securityEvents.createdAt)).limit(limit),
+      ]);
+      const fromEvents = events.map((e) => {
+        const p = (e.payload ?? {}) as { reason?: string };
+        return { action: `${e.category}.${p.reason ?? e.severity}`, resourceType: "user", resourceId: e.actorId ? String(e.actorId) : "", afterState: { severity: e.severity, ip: e.ip }, createdAt: e.createdAt };
+      });
+      return [...audit, ...fromEvents].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, limit);
     }),
 
   listOrgs: superadminProc

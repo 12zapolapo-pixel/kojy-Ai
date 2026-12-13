@@ -34,8 +34,15 @@
 		file_server
 	}
 
-	header {
+	# Bots' pages (/b/*) get their headers from the API instead, above all a
+	# "Content-Security-Policy: sandbox" that keeps them away from the website's
+	# sign-in token (security plan S3); this block would overwrite it.
+	@site not path /b/*
+	header /b/* -Server
+	header @site {
 		X-Content-Type-Options nosniff
+		# Browsers only honour this over HTTPS, so it's harmless on plain :80.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		Referrer-Policy strict-origin-when-cross-origin
 		# V-09: the session token lives in sessionStorage, so any XSS could read
 		# it; the CSP limits what injected markup could load or run. No inline

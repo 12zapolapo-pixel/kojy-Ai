@@ -2,6 +2,13 @@
  * Step 34: a bot's web address. /b/<uuid>/… is forwarded to the port the bot
  * listens on (PORT), when its owner turned the address on; with a password
  * set, the browser asks for it first. Plain HTTP only (no WebSockets).
+ *
+ * Security plan S3: a bot's pages are the bot owner's code, served from the
+ * website's own address. Every answer carries `Content-Security-Policy:
+ * sandbox`, so the browser gives it an opaque origin: its scripts can't read
+ * the website's storage (the sign-in token), its cookies, or windows of the
+ * website they open. Rate-limited per visitor and per bot, with a body cap,
+ * and errors never show addresses, ports or the bot's output.
  * OWNERSHIP: apps/api
  */
 import { Hono } from "hono";
@@ -10,24 +17,41 @@ import { botWebPort, checkWebPassword } from "@kojyai/shared/projects";
 import { checkRateLimit } from "@kojyai/security";
 import { db, schema } from "../../db/client.js";
 import { getRedis } from "../../utils/redis.js";
+import { resolveClientIp } from "../../utils/clientIp.js";
+import { BOT_PAGE_CSP, scopeCookie } from "./webSafety.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Not passed either way: they describe one hop, not the request. */
 const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-authorization", "te", "trailer", "host", "content-length", "content-encoding"]);
 
-const MAX_BODY = 10 * 1024 * 1024;
+/** The API's own body limit (boot.ts) is 2 MB, so this is the real cap for webhooks and forms. */
+const MAX_BODY = 2 * 1024 * 1024;
+const PER_VISITOR = Number(process.env.BOT_WEB_PER_IP_PER_MIN ?? 600);
+const PER_BOT = Number(process.env.BOT_WEB_PER_BOT_PER_MIN ?? 3000);
+
+const SAFE: Record<string, string> = {
+  "content-security-policy": BOT_PAGE_CSP,
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "cross-origin-opener-policy": "same-origin",
+};
+/** Headers the bot may not send: they'd loosen what SAFE sets. Cookies are rewritten (scopeCookie). */
+const DROP_FROM_BOT = new Set(["set-cookie", "set-cookie2", "content-security-policy", "content-security-policy-report-only", "x-frame-options", "access-control-allow-origin", "access-control-allow-credentials", "strict-transport-security", "clear-site-data", "service-worker-allowed"]);
 
 const text = (status: number, body: string, headers: Record<string, string> = {}) =>
-  new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8", ...headers } });
+  new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8", ...SAFE, ...headers } });
 
 export const botWebRoutes = new Hono();
 
 botWebRoutes.all("/:uuid/*", async (c) => {
   const uuid = c.req.param("uuid");
   if (!UUID.test(uuid)) return text(404, "Not found.");
-  const ip = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "?";
-  const limit = await checkRateLimit(getRedis(), `${uuid}:${ip}`, { windowMs: 60_000, maxHits: 600, keyPrefix: "rl:botweb" });
-  if (!limit.allowed) return text(429, "Too many requests: slow down.");
+  const env = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
+  const ip = resolveClientIp(env?.incoming?.socket?.remoteAddress, c.req.header("x-forwarded-for"));
+  const limit = await checkRateLimit(getRedis(), `${uuid}:${ip}`, { windowMs: 60_000, maxHits: PER_VISITOR, keyPrefix: "rl:botweb" });
+  if (!limit.allowed) return text(429, "Too many requests: slow down.", { "retry-after": "60" });
+  const all = await checkRateLimit(getRedis(), uuid, { windowMs: 60_000, maxHits: PER_BOT, keyPrefix: "rl:botweb:all" });
+  if (!all.allowed) return text(429, "This bot's page is very busy right now. Try again in a minute.", { "retry-after": "60" });
 
   const [p] = await db.select({ id: schema.botProjects.id, on: schema.botProjects.webEnabled, password: schema.botProjects.webPassword })
     .from(schema.botProjects).where(eq(schema.botProjects.uuid, uuid)).limit(1);
@@ -53,13 +77,15 @@ botWebRoutes.all("/:uuid/*", async (c) => {
     // A body is read whole (webhooks are small): simple servers need its length, not chunks.
     let body: ArrayBuffer | undefined;
     if (method !== "GET" && method !== "HEAD") {
-      if (Number(c.req.header("content-length") ?? 0) > MAX_BODY) return text(413, "That's too big for a bot's web address (10 MB at most).");
+      if (Number(c.req.header("content-length") ?? 0) > MAX_BODY) return text(413, "That's too big for a bot's web address (2 MB at most).");
       body = await c.req.arrayBuffer();
-      if (body.byteLength > MAX_BODY) return text(413, "That's too big for a bot's web address (10 MB at most).");
+      if (body.byteLength > MAX_BODY) return text(413, "That's too big for a bot's web address (2 MB at most).");
     }
     const res = await fetch(target, { method, headers, redirect: "manual", signal: AbortSignal.timeout(30_000), ...(body ? { body } : {}) });
     const out = new Headers();
-    res.headers.forEach((v, k) => { if (!HOP.has(k.toLowerCase())) out.set(k, v); });
+    res.headers.forEach((v, k) => { const key = k.toLowerCase(); if (!HOP.has(key) && !DROP_FROM_BOT.has(key)) out.set(k, v); });
+    for (const cookie of res.headers.getSetCookie()) out.append("set-cookie", scopeCookie(cookie, prefix));
+    for (const [k, v] of Object.entries(SAFE)) out.set(k, v);
     // A redirect to "/x" stays under the bot's address.
     const loc = out.get("location");
     if (loc?.startsWith("/") && !loc.startsWith("//")) out.set("location", `${prefix}${loc}`);
