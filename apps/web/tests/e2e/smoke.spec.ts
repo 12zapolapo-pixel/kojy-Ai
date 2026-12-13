@@ -153,6 +153,14 @@ test.describe("a new server and a new user", () => {
     await expect(page.getByText(/Set the entrypoint to run: python main\.py/)).toBeVisible();
     await expect(page.getByText("Your bot is ready to run.").last()).toBeVisible();
 
+    // A file sent with a message: it waits under the box, then shows in the owner's message
+    await page.locator('input[type="file"]').setInputFiles({ name: "crash.log", mimeType: "text/plain", buffer: Buffer.from("Traceback: KeyError 'coins'") });
+    await expect(page.getByRole("list", { name: "Files to send" })).toContainText("crash.log");
+    await page.getByLabel("Message to Kojy").fill(`SCRIPT ${JSON.stringify(["Read the log."])}`);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByText("📄 crash.log")).toBeVisible();
+    await expect(page.getByText("Read the log.").last()).toBeVisible({ timeout: 60_000 });
+
     // Run: the bot's own output reaches the console
     await page.getByRole("button", { name: /^Run$/ }).click();
     const consoleOutput = page.getByRole("region", { name: "Console output" });

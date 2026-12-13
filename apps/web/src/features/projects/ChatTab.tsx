@@ -25,6 +25,34 @@ const SUGGESTIONS = [
   "Build a new bot that greets people when they join and has a !dance command.",
 ];
 
+/** Step 21: a screenshot or text file waiting to go with the next message. */
+type Attachment = { kind: "image"; name: string; mime: "image/jpeg" | "image/png"; data: string } | { kind: "text"; name: string; data: string };
+const TEXT_FILE = /\.(py|txt|log|json|md|toml|ya?ml|js|ts|cfg|ini|csv|env\.example)$/i;
+const MAX_TEXT = 60_000;
+
+/** Shrinks a screenshot to at most 1600px wide or tall (JPEG, or PNG for small ones), so it stays well under the 1 MB limit. */
+async function shrinkImage(file: File | Blob): Promise<{ mime: "image/jpeg" | "image/png"; data: string }> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  for (const [mime, q] of [["image/png", undefined], ["image/jpeg", 0.85], ["image/jpeg", 0.6]] as const) {
+    const url = canvas.toDataURL(mime, q);
+    const data = url.slice(url.indexOf(",") + 1);
+    if (data.length < 1_400_000) return { mime, data };
+  }
+  throw new Error("That image is too big, even made smaller.");
+}
+
+async function toAttachment(file: File): Promise<Attachment> {
+  if (file.type.startsWith("image/")) return { kind: "image", name: file.name || "screenshot.png", ...(await shrinkImage(file)) };
+  if (!TEXT_FILE.test(file.name) && !file.type.startsWith("text/")) throw new Error(`${file.name}: send a screenshot, a text file (.py, .log, .txt, .json…) or your bot's code as a .zip.`);
+  const text = await file.text();
+  return { kind: "text", name: file.name, data: text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}\n… (the rest of the file is left out: it's over ${MAX_TEXT.toLocaleString()} characters)` : text };
+}
+
 async function fileToBase64(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let bin = "";
@@ -61,6 +89,7 @@ export function ChatTab({ project, jsBot, onPanel }: {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [files, setFiles] = useState<Attachment[]>([]);
   const lastId = useRef(0);
   /**
    * Bumped by "New chat": an answer to a request sent before it is dropped,
@@ -184,21 +213,39 @@ export function ChatTab({ project, jsBot, onPanel }: {
     }
   };
 
-  const send = async (msg: string) => {
-    if (!msg.trim()) return;
+  const send = async (msg: string, attach: Attachment[] = files) => {
+    const withFiles = jid ? [] : attach;
+    if (!msg.trim() && !withFiles.length) return;
     setError(null);
     try {
-      if (pid) await trpcClient.projects.chatSend.mutate({ id: pid, text: msg.trim() });
+      const attachments = withFiles.length ? withFiles : undefined;
+      if (pid) await trpcClient.projects.chatSend.mutate({ id: pid, text: msg.trim(), ...(attachments ? { attachments } : {}) });
       else if (jid) await trpcClient.studio.jsChatSend.mutate({ id: jid, text: msg.trim() });
-      else await trpcClient.studio.chatSend.mutate({ text: msg.trim() });
+      else await trpcClient.studio.chatSend.mutate({ text: msg.trim(), ...(attachments ? { attachments } : {}) });
       setText("");
+      if (withFiles.length) setFiles([]);
       setState((s) => ({ ...s, agentState: "working", progress: "Thinking…" }));
       pollNow.current();
     } catch (e) { setError((e as Error).message); }
   };
 
+  /** Screenshots and text files wait under the box; a zip is the bot's code and is uploaded at once. */
+  const attach = async (list: File[]) => {
+    setError(null);
+    for (const f of list) {
+      if (/\.zip$/i.test(f.name) || f.type === "application/zip") { await upload(f); continue; }
+      try {
+        const a = await toAttachment(f);
+        setFiles((prev) => {
+          if (prev.length >= 4 || (a.kind === "image" && prev.filter((x) => x.kind === "image").length >= 3)) { setError("At most 3 images and 4 files per message."); return prev; }
+          return [...prev, a];
+        });
+      } catch (e) { setError((e as Error).message); }
+    }
+  };
+
   const upload = async (file: File) => {
-    if (!pid) return;
+    if (!pid) { setError("Open a bot to upload its code as a .zip."); return; }
     setError(null);
     if (file.size > 30 * 1024 * 1024) { setError("That zip is over 30 MB."); return; }
     setUploading(true);
@@ -282,25 +329,47 @@ export function ChatTab({ project, jsBot, onPanel }: {
 
       <div className="px-4 pb-4 pt-2 space-y-2">
         {error && <p className="text-[13.5px] text-red-700">{error}</p>}
+        {files.length > 0 && (
+          <ul className="flex flex-wrap gap-2" aria-label="Files to send">
+            {files.map((f, i) => (
+              <li key={`${f.name}-${i}`} className="flex items-center gap-2 bg-white border border-line rounded-lg pl-1.5 pr-1 py-1 text-xs text-ink-2">
+                {f.kind === "image"
+                  ? <img src={`data:${f.mime};base64,${f.data}`} alt="" className="w-8 h-8 object-cover rounded" />
+                  : <span aria-hidden="true">📄</span>}
+                <span className="max-w-[12rem] truncate">{f.name}</span>
+                <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
+                  className="w-5 h-5 rounded text-ink-3 hover:text-ink hover:bg-ink/[0.05]">×</button>
+              </li>
+            ))}
+          </ul>
+        )}
         <form className="flex gap-2 items-end" onSubmit={(e) => { e.preventDefault(); void send(text); }}>
-          {project && (
+          {!jsBot && (
             <>
-              <input ref={fileInput} type="file" accept=".zip,application/zip" className="hidden"
-                onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void upload(f); }} />
-              <button type="button" title="Upload code (.zip)" aria-label="Upload code (.zip)" disabled={uploading} onClick={() => fileInput.current?.click()}
+              <input ref={fileInput} type="file" multiple accept={`${project ? ".zip,application/zip," : ""}image/*,.py,.txt,.log,.json,.md,.toml,.yml,.yaml,.js,.ts,.cfg,.ini,.csv`} className="hidden"
+                aria-label="Attach files"
+                onChange={(e) => { const list = [...(e.target.files ?? [])]; e.target.value = ""; void attach(list); }} />
+              <button type="button" title={project ? "Attach a screenshot, a file, or your code (.zip)" : "Attach a screenshot or a file"} aria-label="Attach a file" disabled={uploading} onClick={() => fileInput.current?.click()}
                 className="h-11 w-11 inline-flex items-center justify-center bg-white border border-line-strong rounded-[10px] text-ink-2 hover:text-ink hover:border-[#B4BACB] disabled:opacity-50">
                 {uploading ? "…" : <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11.5 12 19.5a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.7 17.2a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6" /></svg>}
               </button>
             </>
           )}
-          <textarea ref={textArea} value={text} onChange={(e) => setText(e.target.value)} rows={Math.min(6, Math.max(1, text.split("\n").length))}
+          <textarea ref={textArea} value={text} onChange={(e) => setText(e.target.value)}
+            onPaste={(e) => {
+              // A pasted screenshot (or copied file) is attached; pasted text stays text.
+              const pasted = [...e.clipboardData.files];
+              if (!pasted.length || jsBot) return;
+              e.preventDefault();
+              void attach(pasted.map((f, i) => (f.name && f.name !== "image.png" ? f : new File([f], `screenshot-${Date.now()}${i ? `-${i}` : ""}.png`, { type: f.type }))));
+            }} rows={Math.min(6, Math.max(1, text.split("\n").length))}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(text); } }}
             placeholder={working ? "Kojy is working — you can still add a message" : project || jsBot ? "Ask Kojy to build, fix or explain something…" : "Ask Kojy about your bots…"}
             aria-label="Message to Kojy"
             className="flex-1 resize-none bg-white border border-line-strong rounded-2xl px-4 py-2.5 text-[15.5px] text-ink placeholder:text-ink-3 shadow-[0_8px_24px_-18px_rgba(15,18,34,0.35)] focus:outline-none focus:border-co focus:ring-[3px] focus:ring-[#E2E8FF]" maxLength={8000} />
           {working
             ? <button type="button" onClick={stop} className="h-11 px-4 bg-white border border-[#F0C7C7] text-[#B42323] text-[14.5px] font-semibold rounded-[10px] hover:bg-[#FDF3F3]">Stop</button>
-            : <button type="submit" disabled={!text.trim()} className="h-11 px-5 bg-co text-white text-[14.5px] font-semibold rounded-[10px] shadow-glow-primary hover:bg-co-press disabled:opacity-40 disabled:shadow-none">Send</button>}
+            : <button type="submit" disabled={!text.trim() && !files.length} className="h-11 px-5 bg-co text-white text-[14.5px] font-semibold rounded-[10px] shadow-glow-primary hover:bg-co-press disabled:opacity-40 disabled:shadow-none">Send</button>}
         </form>
       </div>
     </div>
@@ -562,7 +631,12 @@ function MessageView({ m, projectId, onResolved, onPanel, onOpenBot, onDraft }: 
   }
 
   if (m.role === "user" && m.kind === "text") {
-    return <div className="flex justify-end"><div className="max-w-[86%] bg-co text-white rounded-2xl rounded-br-[4px] px-3.5 py-2.5 text-[15px] leading-relaxed [&_a]:text-white [&_a]:underline [&_code]:bg-white/15 [&_code]:text-white"><RichText text={m.content} /></div></div>;
+    return (
+      <div className="flex justify-end"><div className="max-w-[86%] bg-co text-white rounded-2xl rounded-br-[4px] px-3.5 py-2.5 text-[15px] leading-relaxed [&_a]:text-white [&_a]:underline [&_code]:bg-white/15 [&_code]:text-white">
+        <RichText text={m.content} />
+        {m.attachments?.length ? <p className="mt-1 text-xs text-white/80">{m.attachments.map((a) => `${a.kind === "image" ? "📷" : "📄"} ${a.name}`).join("  ·  ")}</p> : null}
+      </div></div>
+    );
   }
   if (m.kind === "report" && m.card?.report && projectId) {
     return (

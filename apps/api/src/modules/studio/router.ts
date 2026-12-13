@@ -16,7 +16,7 @@ import { schema } from "../../db/client.js";
 import { resolveOrgId } from "../../utils/resolveOrgId.js";
 import { getRedis, getRedisPublisher } from "../../utils/redis.js";
 import { signBotControlMessage } from "@kojyai/shared/crypto";
-import { listThread, addToThread, agentProgress } from "../projects/chat.js";
+import { listThread, addToThread, addOwnerMessage, attachmentsInput, agentProgress } from "../projects/chat.js";
 import { roomState, type RoomState } from "../projects/room.js";
 import { pickMemories } from "@kojyai/shared/projects";
 
@@ -77,9 +77,10 @@ export const studioRouter = router({
     };
   }),
 
-  chatSend: permittedProc("bots:update").input(z.object({ text: z.string().trim().min(1).max(8000) })).mutation(async ({ ctx, input }) => {
+  chatSend: permittedProc("bots:update").input(z.object({ text: z.string().trim().max(8000), attachments: attachmentsInput })
+    .refine((i) => i.text || i.attachments?.length, "Write a message or attach a file.")).mutation(async ({ ctx, input }) => {
     const orgId = await resolveOrgId(ctx);
-    await addToThread(ctx.db, `studio:${orgId}`, 0, "user", "text", input.text);
+    await addOwnerMessage(ctx.db, `studio:${orgId}`, 0, input.text, input.attachments);
     await control(studioKey(orgId), "agent");
     return { success: true };
   }),

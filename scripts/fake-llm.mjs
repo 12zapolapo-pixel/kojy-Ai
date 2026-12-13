@@ -63,6 +63,8 @@ export function answer(body) {
   if (LOG) {
     const lastTool = messages.filter((m) => m.role === "tool").at(-1);
     appendFileSync(LOG, `\n===== call ${calls} model=${body.model} messages=${messages.length} tools=${(body.tools ?? []).length}\n`
+      + (messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === "image_url")) ? "--- images: yes\n" : "")
+      + `--- last user: ${(() => { const u = messages.filter((m) => m.role === "user").at(-1); const c = Array.isArray(u?.content) ? u.content.map((x) => x.text ?? "[image]").join(" ") : text(u?.content); return c.slice(0, 300).replace(/\s+/g, " "); })()}\n`
       + (lastTool ? `--- last tool result:\n${text(lastTool.content).slice(0, 4000)}\n` : "")
       + (script ? "" : `--- no SCRIPT in: ${messages.map((m) => `[${m.role}] ${text(m.content).slice(0, 200).replace(/\s+/g, " ")}`).join(" | ").slice(0, 1500)}\n`)
       + `--- step: ${JSON.stringify(step).slice(0, 500)}\n`);

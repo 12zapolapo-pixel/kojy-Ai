@@ -32,7 +32,7 @@ import { botHostProvider } from "@kojyai/shared/bothost";
 import { codeFingerprint, compareSnapshot, deleteSnapshot, describeReport, fingerprintChanges, isStartCommand, listFiles, normalizeNote, projectDir, readLogs, resolveInside, restoreSnapshot, snapshotProject } from "@kojyai/shared/projects";
 import type { Supervisor } from "../supervisor.js";
 import { createLogger } from "../logger.js";
-import { aiReadyAt, chat, configuredLanes, historyBudget, estimateTokens, AiUnavailableError, RequestTooLargeError, type ChatMessage, type ChatResult, type ToolCall, type ToolSpec } from "./groq.js";
+import { aiReadyAt, chat, configuredLanes, messageTokens, historyBudget, AiUnavailableError, RequestTooLargeError, type ChatMessage, type ChatResult, type ToolCall, type ToolSpec } from "./groq.js";
 import type { GitService } from "../git.js";
 import { changesSince } from "./codeTools.js";
 import { LOAD_TOOLS_SPEC, groupsFor, loadToolsResult, selectTools } from "./toolsets.js";
@@ -689,6 +689,9 @@ export class Agent {
     const worked = new Set(rows.filter((r) => r.role === "tool" && (r.data as { ok?: boolean } | null)?.ok !== false)
       .map((r) => (r.data as { toolCallId?: string } | null)?.toolCallId ?? ""));
 
+    /** Screenshots are sent with the owner's newest message only (in older ones they become a mention, not resent each request). */
+    const newestOwner = [...rows].reverse().find((r) => r.role === "user" && r.kind === "text");
+    const newestImages = (newestOwner?.data as { attachments?: Attachment[] } | null)?.attachments?.some((f) => f.kind === "image") ? newestOwner!.id : undefined;
     const toMsg = (r: Row, full: boolean): ChatMessage | null => {
       // Report cards are for the owner (Kojy gets them as a tool result or a note); one posted by an upload
       // can also land between a step's call and its result, which no AI accepts.
@@ -708,6 +711,15 @@ export class Agent {
         if (calls) calls = calls.map((c) => (!full || (BIG_ARG_TOOLS.has(c.function.name) && worked.has(c.id)) ? { ...c, function: { ...c.function, arguments: shrinkArgs(c.function.arguments) } } : c));
         return { role: "assistant", content: r.content || null, ...(calls?.length ? { tool_calls: calls } : {}) };
       }
+      const files = r.role === "user" ? (r.data as { attachments?: Attachment[] } | null)?.attachments : undefined;
+      if (files?.length) {
+        // Step 21: text files as text; screenshots as images, only with the newest message that has them.
+        const texts = files.filter((f) => f.kind === "text").map((f) => `\n\n📎 ${f.name}:\n\`\`\`\n${f.data}\n\`\`\``).join("");
+        const images = files.filter((f) => f.kind === "image");
+        const seen = r.id === newestImages ? images.map((f) => `data:${f.mime ?? "image/png"};base64,${f.data}`) : [];
+        const older = images.length && !seen.length ? `\n\n(${images.map((f) => `📷 ${f.name}`).join(", ")} was attached here earlier.)` : "";
+        return { role: "user", content: `${r.content}${texts}${older}`, ...(seen.length ? { images: seen } : {}) };
+      }
       return { role: "user", content: APP_NOTE_KINDS.has(r.kind) ? `[app] ${r.content}` : r.content };
     };
 
@@ -719,11 +731,11 @@ export class Agent {
       const full = i >= lastUser || rows[i]!.role === "user";
       let m = toMsg(rows[i]!, full);
       if (!m) continue;
-      let cost = estimateTokens(JSON.stringify(m));
+      let cost = messageTokens([m]);
       if (cost > budget && rows[i]!.role === "tool" && i >= lastUser) {
         // Even the current task's results are too big: keep their summary.
         m = toMsg(rows[i]!, false)!;
-        cost = estimateTokens(JSON.stringify(m));
+        cost = messageTokens([m]);
       }
       if (cost > budget && i < lastUser) { cut = i + 1; break; }
       budget -= cost;
@@ -1704,6 +1716,9 @@ export function missingArguments(spec: ToolSpec | undefined, args: Record<string
 }
 
 /** Said before the owner's request is called done (the changes follow). */
+/** A file the owner sent with a message (stored by the API's chatSend). */
+type Attachment = { kind: "image" | "text"; name: string; mime?: string; data: string };
+
 const REVIEW_NOTE = "[app] Before you finish, review what you changed in this request (below) like a careful reviewer: a bug, a case you missed (None, empty, a wrong type, a user who isn't there), something left half-done, a name that doesn't exist, a change you didn't test. " +
   "If you find a problem, fix it now with the tools and test again. If it's all good, reply with your final short summary for the owner — don't mention this review.\n";
 

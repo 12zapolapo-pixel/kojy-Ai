@@ -8,6 +8,7 @@ import { and, desc, eq, gt, lt } from "drizzle-orm";
 import { schema } from "../../db/client.js";
 import { getRedis } from "../../utils/redis.js";
 import type { BotReport } from "@kojyai/shared/report";
+import { z } from "zod";
 
 const { projectMessages } = schema;
 
@@ -18,6 +19,27 @@ export interface UiCard { panel?: string; openBot?: { kind: "python" | "javascri
 export interface PlanCard { title?: string; steps?: string[]; rejected?: boolean }
 /** "todo" cards: Kojy's checklist for a long request (update_todo). */
 export interface TodoCard { items?: { step: string; done?: boolean }[] }
+
+/**
+ * Step 21: screenshots and files sent with a message. Images (base64, already
+ * shrunk by the browser) go to an AI that can see; text files are given to Kojy
+ * as text. Kept in the message's data, never written into the bot's files.
+ */
+export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+const MAX_IMAGE_CHARS = 1_500_000; // ≈ 1.1 MB
+const MAX_TEXT_CHARS = 60_000;
+export const attachmentsInput = z.array(z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("image"), name: z.string().trim().min(1).max(200), mime: z.enum(IMAGE_TYPES), data: z.string().max(MAX_IMAGE_CHARS).regex(/^[A-Za-z0-9+/=]+$/, "Not an image") }),
+  z.object({ kind: z.literal("text"), name: z.string().trim().min(1).max(200), data: z.string().max(MAX_TEXT_CHARS) }),
+])).max(4).optional()
+  .refine((a) => (a ?? []).filter((x) => x.kind === "image").length <= 3, "At most 3 images per message.");
+export type Attachments = z.infer<typeof attachmentsInput>;
+
+/** Adds the owner's message (and what it carries) to a thread. */
+export async function addOwnerMessage(db: any, thread: string, projectId: number, text: string, attachments: Attachments) {
+  const content = text.trim() || (attachments?.length ? "(see the attached file)" : "");
+  await db.insert(projectMessages).values({ thread, projectId, role: "user", kind: "text", content, data: attachments?.length ? { attachments } : null });
+}
 
 /** Messages shown when a chat opens, and per "Load earlier messages". */
 const PAGE = 120;
@@ -44,7 +66,7 @@ export async function listThread(db: any, thread: string, afterId: number | unde
       // Assistant rows that only carry tool calls have nothing to show.
       .filter((r) => !(r.role === "assistant" && !r.content.trim()))
       .map((r) => {
-        const d = (r.data ?? {}) as { summary?: string; ok?: boolean; card?: unknown; name?: string; diff?: string; ai?: { label?: unknown; handoff?: unknown } };
+        const d = (r.data ?? {}) as { summary?: string; ok?: boolean; card?: unknown; name?: string; diff?: string; ai?: { label?: unknown; handoff?: unknown }; attachments?: { kind: string; name: string }[] };
         return {
           id: r.id, role: r.role, kind: r.kind, createdAt: r.createdAt,
           content: r.role === "tool" ? r.content.slice(0, 3000) : r.content,
@@ -52,6 +74,8 @@ export async function listThread(db: any, thread: string, afterId: number | unde
           diff: typeof d.diff === "string" ? d.diff.slice(0, 6000) : null,
           /** Which AI wrote an answer, and a hand-off between AIs since the last answer. */
           ai: r.role === "assistant" && typeof d.ai?.label === "string" ? { label: d.ai.label, handoff: typeof d.ai.handoff === "string" ? d.ai.handoff : null } : null,
+          /** What the owner attached (names only: the files themselves stay on the server). */
+          attachments: Array.isArray(d.attachments) ? d.attachments.map((a) => ({ kind: a.kind, name: a.name })) : null,
           card: (d.card ?? null) as null | (SecretCard & UiCard & PlanCard & TodoCard & { report?: BotReport; reportId?: number }),
         };
       }),

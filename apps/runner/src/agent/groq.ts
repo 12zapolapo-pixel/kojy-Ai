@@ -48,6 +48,8 @@ export interface ChatMessage {
   content: string | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
+  /** Step 21: screenshots the owner sent with this message (data: URLs), for AIs that can see. */
+  images?: string[];
 }
 export interface ToolSpec { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } }
 
@@ -307,7 +309,42 @@ export function prepareMessages(provider: string, messages: ChatMessage[]): Chat
     });
     return { ...m, tool_calls };
   });
-  return provider === "mistral" ? forMistral(out) : out;
+  return withImageParts(provider, provider === "mistral" ? forMistral(out) : out);
+}
+
+/** A message's images as content parts (the OpenAI format; Mistral takes the URL as a plain string). */
+function withImageParts(provider: string, messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m) => {
+    if (!m.images?.length) return m;
+    const { images, ...rest } = m;
+    const parts = [{ type: "text", text: m.content ?? "" }, ...images.map((url) => ({ type: "image_url", image_url: provider === "mistral" ? url : { url } }))];
+    return { ...rest, content: parts as unknown as string };
+  });
+}
+
+/**
+ * AIs that can see images. AGENT_VISION_MODELS (model names, comma-separated)
+ * replaces the guess, which knows the usual families: Gemini, GPT-4o/4.1/5,
+ * Pixtral, Mistral Medium/Small, Llama 4, and anything named "vision" or "-vl".
+ */
+const VISION_ENV = (process.env.AGENT_VISION_MODELS ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+const VISION = /gemini|gpt-4o|gpt-4\.1|gpt-5|pixtral|mistral-medium|mistral-small|llama-4|vision|[-_]vl\b|grok-4|claude/i;
+export const canSee = (model: string) => (VISION_ENV.length ? VISION_ENV.includes(model.toLowerCase()) : VISION.test(model));
+
+/** Estimated tokens of messages, with an image counted as about 1,200 (not its base64 text). */
+export function messageTokens(messages: ChatMessage[]): number {
+  let images = 0;
+  const plain = messages.map((m) => { if (!m.images?.length) return m; images += m.images.length; const { images: _i, ...rest } = m; return rest; });
+  return estimateTokens(JSON.stringify(plain)) + images * 1200;
+}
+
+/** No AI here can see: the images become a note, so Kojy tells the owner instead of guessing. */
+export function withoutImages(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m) => {
+    if (!m.images?.length) return m;
+    const { images, ...rest } = m;
+    return { ...rest, content: `${m.content ?? ""}\n\n[app] The owner attached ${images.length === 1 ? "an image" : `${images.length} images`}, but none of the AIs set up can see images. Say so, and that adding a Gemini key (free at aistudio.google.com/apikey) lets Kojy read screenshots; meanwhile ask them to paste the text from it.` };
+  });
 }
 
 const BASE62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -668,13 +705,19 @@ export async function readStream(body: ReadableStream<Uint8Array>, onText?: (soF
 
 export async function chat(opts: ChatOptions): Promise<ChatResult> {
   // This job's order of the AIs (the module's LANES, reordered).
-  const LANES = lanesFor(opts.job ?? "think").filter((l) => !opts.avoidProviders?.includes(l.provider));
+  let LANES = lanesFor(opts.job ?? "think").filter((l) => !opts.avoidProviders?.includes(l.provider));
   if (!LANES.length && opts.avoidProviders?.length) throw new AiUnavailableError("No other AI provider is set up.");
+  // Screenshots go only to AIs that can see; with none, they become a note.
+  if (opts.messages.some((m) => m.images?.length)) {
+    const seeing = LANES.filter((l) => canSee(l.model));
+    if (seeing.length) LANES = seeing;
+    else opts = { ...opts, messages: withoutImages(opts.messages) };
+  }
   if (LANES.length === 0) {
     throw new AiUnavailableError("The coder AI needs an AI key: set AGENT_API_KEY or AGENT_API_KEYS (Gemini keys from aistudio.google.com/apikey), MISTRAL_API_KEY, GROQ_API_KEY, or a LiteLLM/Cerebras/SambaNova/GitHub Models/OpenRouter/GonkaRouter key and model list in the server's .env.");
   }
   const want = Math.max(1, opts.maxTokens ?? MAX_OUTPUT_TOKENS);
-  const input = estimateTokens(JSON.stringify(opts.messages)) + estimateTokens(JSON.stringify(opts.tools));
+  const input = messageTokens(opts.messages) + estimateTokens(JSON.stringify(opts.tools));
   /** The tools sent; grows when the model calls one of opts.moreTools. */
   let tools = opts.tools;
   const toolNames = new Set([...opts.tools, ...(opts.moreTools ?? [])].map((t) => t.function.name));

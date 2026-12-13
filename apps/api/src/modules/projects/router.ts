@@ -31,7 +31,7 @@ import {
 } from "@kojyai/shared/projects";
 import { stopRadio } from "../radio/routes.js";
 import { listDatabases, describeDatabase, readTable } from "./data.js";
-import { listThread, addToThread, agentProgress, noteOwnerEdit } from "./chat.js";
+import { listThread, addToThread, addOwnerMessage, attachmentsInput, agentProgress, noteOwnerEdit } from "./chat.js";
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
 import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, type BotCommands, type BotReport } from "@kojyai/shared/projects";
@@ -489,10 +489,11 @@ export const projectsRouter = router({
       };
     }),
 
-  chatSend: permittedProc("bots:update").input(projectId.extend({ text: z.string().trim().min(1).max(8000) }))
+  chatSend: permittedProc("bots:update").input(projectId.extend({ text: z.string().trim().max(8000), attachments: attachmentsInput })
+    .refine((i) => i.text || i.attachments?.length, "Write a message or attach a file."))
     .mutation(async ({ ctx, input }) => {
       const project = await loadProject(ctx, input.id);
-      await addToThread(ctx.db, `project:${project.id}`, project.id, "user", "text", input.text);
+      await addOwnerMessage(ctx.db, `project:${project.id}`, project.id, input.text, input.attachments);
       await control(project.uuid, "agent");
       return { success: true };
     }),
