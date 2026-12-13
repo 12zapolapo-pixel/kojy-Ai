@@ -128,7 +128,11 @@ jobs:
           cache: pnpm
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          # 3.11 last: it stays the default python3; 3.12 and 3.13 are for bots that choose them (step 34).
+          python-version: |
+            3.12
+            3.13
+            3.11
       - name: Install ruff and mypy (same versions as the runner image)
         run: pip install ruff==0.8.4 mypy==1.13.0
       - run: pnpm install --frozen-lockfile
