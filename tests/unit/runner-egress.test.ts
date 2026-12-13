@@ -54,11 +54,17 @@ describe("per-bot caps (security S0)", () => {
 });
 
 describe("services bots may reach (security S0)", () => {
-  it("opens only the Lavalink host and port", async () => {
+  it("opens the Lavalink host and port", async () => {
     const { serviceTargets } = await import("../../apps/runner/src/egress.js");
     expect(serviceTargets({ LAVALINK_URL: "http://lavalink:2333" })).toEqual([{ host: "lavalink", port: 2333 }]);
     expect(serviceTargets({ LAVALINK_URL: "https://music.example.com" })).toEqual([{ host: "music.example.com", port: 443 }]);
     expect(serviceTargets({})).toEqual([]);
     expect(serviceTargets({ LAVALINK_URL: "not a url" })).toEqual([]);
+  });
+
+  it("also opens the server's own proxy and package mirror", async () => {
+    const { serviceTargets } = await import("../../apps/runner/src/egress.js");
+    expect(serviceTargets({ HTTPS_PROXY: "http://127.0.0.1:3128", HTTP_PROXY: "http://127.0.0.1:3128", PIP_INDEX_URL: "https://pypi.internal:8443/simple" }))
+      .toEqual([{ host: "127.0.0.1", port: 3128 }, { host: "pypi.internal", port: 8443 }]);
   });
 });

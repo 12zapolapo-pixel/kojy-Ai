@@ -81,7 +81,9 @@ up at start (`apps/runner/src/egress.ts`), matched by user id:
   covers Postgres, Redis, the API and other containers. DNS to the container's
   resolvers is allowed.
 - **A bot's own web port** (and the test room's fake Discord while a test runs)
-  is opened for that bot only.
+  is opened for that bot only. So are the services the server is set up with
+  on purpose: `LAVALINK_URL`, the outgoing proxy (`HTTPS_PROXY`/`HTTP_PROXY`)
+  and a private package mirror (`PIP_INDEX_URL`, npm registry).
 - **`RUNNER_EGRESS=allowlist`** also blocks the whole internet except
   `RUNNER_EGRESS_HOSTS` (plus PyPI, Discord, Telegram and Highrise), re-resolved
   every 5 minutes.

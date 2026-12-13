@@ -85,14 +85,20 @@ export function resolvers(text: string): string[] {
   return [...text.matchAll(/^\s*nameserver\s+(\S+)/gm)].map((m) => m[1]!).filter((ip) => /^[\d.]+$/.test(ip));
 }
 
-/** host:port of the internal services bots are given on purpose (the Lavalink music server). */
+/**
+ * host:port of the services bots are given on purpose, which may sit on a
+ * private address: the Lavalink music server, the server's outgoing HTTP
+ * proxy, and a private package mirror (PIP_INDEX_URL / npm registry).
+ */
 export function serviceTargets(env: NodeJS.ProcessEnv = process.env): { host: string; port: number }[] {
   const out: { host: string; port: number }[] = [];
-  for (const raw of [env.LAVALINK_URL]) {
+  const seen = new Set<string>();
+  for (const raw of [env.LAVALINK_URL, env.HTTPS_PROXY ?? env.https_proxy, env.HTTP_PROXY ?? env.http_proxy, env.PIP_INDEX_URL, env.NPM_CONFIG_REGISTRY ?? env.npm_config_registry]) {
     if (!raw) continue;
     try {
       const u = new URL(raw);
-      out.push({ host: u.hostname, port: Number(u.port || (u.protocol === "https:" || u.protocol === "wss:" ? 443 : 80)) });
+      const t = { host: u.hostname.replace(/^\[|\]$/g, ""), port: Number(u.port || (u.protocol === "https:" || u.protocol === "wss:" ? 443 : 80)) };
+      if (!seen.has(`${t.host}:${t.port}`)) { seen.add(`${t.host}:${t.port}`); out.push(t); }
     } catch { /* not a URL: nothing to open */ }
   }
   return out;

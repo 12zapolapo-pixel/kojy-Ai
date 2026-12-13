@@ -8,7 +8,7 @@
  * name. It passes only if none of A's markers appear in any of B's answers,
  * and A's things are all still there and unchanged afterwards.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import Redis from "ioredis";
@@ -94,7 +94,7 @@ beforeAll(async () => {
     ["projects.setSecret", { id: projectUuid, key: "IDOR_SECRET", value: MARK.secret }],
     ["projects.memorySave", { id: projectUuid, content: MARK.memory }],
     ["studio.addMemory", { content: MARK.studio }],
-    ["projects.jobAdd", { id: projectUuid, command: `echo ${MARK.job}`, schedule: "every day at 03:00" }],
+    ["projects.jobAdd", { id: projectUuid, command: `echo ${MARK.job}`, schedule: "0 3 * * *" }],
   ] as const) {
     const r = await a.call(proc, input);
     if (r.error) throw new Error(`${proc}: ${r.error.message}`);
@@ -124,7 +124,7 @@ describe("S2: one account can't reach another's things", () => {
   test("B calling every procedure with A's ids sees none of A's data and changes nothing", async () => {
     const procs = allProcedures().filter((p) => !SKIP.has(p.name));
     expect(procs.length).toBeGreaterThan(150);
-    const shared = { path: "bot.py", content: "pwned by B", name: "pwned", key: "IDOR_SECRET", value: "pwned", command: "echo pwned", schedule: "every day at 04:00", text: "hi", message: "hi", on: true, enabled: true, role: "admin", status: "suspended", tier: "enterprise", confirm: true };
+    const shared = { path: "bot.py", content: "pwned by B", name: "pwned", key: "IDOR_SECRET", value: "pwned", command: "echo pwned", schedule: "0 4 * * *", text: "hi", message: "hi", on: true, enabled: true, role: "admin", status: "suspended", tier: "enterprise", confirm: true };
     const passes: Record<string, unknown>[] = [
       { ...shared, id: projectUuid, projectId: projectUuid, botId: projectUuid, uuid: projectUuid },
       { ...shared, id: projectNum, projectId: projectNum, botId: projectNum, userId: aUserId, orgId: aOrgId, jobId, memoryId, messageId: 1, snapshotId: 1, hostId: 1 },
@@ -133,15 +133,23 @@ describe("S2: one account can't reach another's things", () => {
     const leaks: string[] = [];
     const markers = [...Object.values(MARK), A.email];
     let calls = 0;
+    const codes = new Map<string, number>();
+    const limited: string[] = [];
     for (const input of passes) {
       for (const p of procs) {
-        if (++calls % 150 === 0) await clearApiLimits();
+        if (++calls % 60 === 0) await clearApiLimits();
         const r = await B.api.call(p.name, input, p.kind).catch((e: Error) => ({ data: undefined, error: { message: e.message, code: "FETCH" } }));
+        const code = r.error?.code ?? "OK";
+        codes.set(code, (codes.get(code) ?? 0) + 1);
+        if (code === "TOO_MANY_REQUESTS" || code === "FETCH") limited.push(`${p.name}: ${r.error?.message ?? ""}`);
         const text = JSON.stringify(r);
         for (const m of markers) if (text.includes(m)) leaks.push(`${p.name} returned A's "${m.split("-")[1] ?? m}"`);
       }
     }
     expect(leaks).toEqual([]);
+    // Every call really reached its procedure (a rate limit would make the sweep meaningless).
+    expect(limited.filter((l) => /Too many requests\. Please slow down|Rate limit/i.test(l))).toEqual([]);
+    console.log("cross-account sweep:", calls, "calls", Object.fromEntries(codes));
 
     // B is still just B: not moved into A's team, not an admin.
     const me = await B.api.query<{ role?: string; user?: { role: string }; orgId?: number }>("auth.me");
@@ -169,7 +177,8 @@ describe("S2: one account can't reach another's things", () => {
   }, 600_000);
 
   test("the data export has no secrets, password hashes or two-step secrets", async () => {
-    const r = await A.api.call<unknown>("gdpr.exportMyData", {});
+    await clearApiLimits();
+    const r = await A.api.query<unknown>("gdpr.exportMyData");
     expect(r.error).toBeUndefined();
     const text = JSON.stringify(r.data);
     expect(text).not.toContain(MARK.secret);
@@ -181,6 +190,7 @@ describe("S2: one account can't reach another's things", () => {
 });
 
 describe("S1: account and web hardening", () => {
+  beforeEach(async () => { if (up) await clearApiLimits(); });
   test("new passwords need 12+ characters and can't be common", async () => {
     const api = new ApiClient();
     for (const password of ["short-pw1", "password1234", "qwertyuiop12", "aaaaaaaaaaaaaa", "123456789012"]) {
@@ -218,6 +228,7 @@ describe("S1: account and web hardening", () => {
 });
 
 describe("S4: abuse handling", () => {
+  beforeEach(async () => { if (up) await clearApiLimits(); });
   test("an admin can take a bot down; it can't start until restored", async () => {
     expect((await B.api.call("admin.takeDownBot", { id: projectUuid, reason: "spam" })).error?.code).toBe("FORBIDDEN");
     expect((await A.api.call("admin.takeDownBot", { id: projectUuid, reason: "testing a takedown" })).error).toBeUndefined();
