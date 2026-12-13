@@ -21,12 +21,14 @@ import { trpc, trpcClient } from "../../lib/trpc";
 import { useAuthStore } from "../../state/authStore";
 import clsx from "clsx";
 import { AiSettings } from "./AiSettings";
+import { TeamSettings } from "./TeamSettings";
 import { getTheme, setTheme, type Theme } from "../../lib/theme";
 
-type Tab = "account" | "billing" | "security" | "ai" | "data";
+type Tab = "account" | "team" | "billing" | "security" | "ai" | "data";
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "account",  label: "Account",        icon: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5" },
+  { id: "team",     label: "Team",           icon: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5M16 4.5a3.5 3.5 0 0 1 0 6.5M18 15c1.8.6 3 2.4 3.5 5" },
   { id: "billing",  label: "Plan & billing", icon: "M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18M7 15h4" },
   { id: "security", label: "Security",       icon: "M5 11h14v9H5zM8 11V8a4 4 0 0 1 8 0v3" },
   { id: "ai",       label: "AI",             icon: "M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM10 10h4v4h-4z" },
@@ -36,7 +38,10 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
 const CONFIRM_PHRASE = "DELETE MY ACCOUNT";
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<Tab>("account");
+  const [tab, setTab] = useState<Tab>(() => {
+    const asked = new URLSearchParams(window.location.search).get("tab");
+    return TABS.some((t) => t.id === asked) ? asked as Tab : "account";
+  });
   const user = useAuthStore((s) => s.user);
   // Billing is optional (Stripe off by default): hide the section unless it's on.
   const features = trpc.system.features.useQuery(undefined, { staleTime: 5 * 60_000 });
@@ -61,6 +66,7 @@ export default function SettingsPage() {
 
           <div className="flex-[999_1_480px] min-w-0 space-y-5" key={tab}>
             {tab === "account"  && <AccountSettings user={user} />}
+            {tab === "team"     && <TeamSettings />}
             {tab === "billing"  && features.data?.billing && <BillingSettings user={user} />}
             {tab === "security" && <SecuritySettings />}
             {tab === "ai"       && isAdmin && <AiSettings />}

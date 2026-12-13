@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { zipSync, strToU8 } from "fflate";
-import { ApiClient, apiUrl, runScript, stackUp, testAccount } from "../helpers/liveStack.js";
+import { ApiClient, apiUrl, removeAccount, runScript, stackUp, testAccount } from "../helpers/liveStack.js";
 
 const up = await stackUp();
 const test = up ? it : it.skip;
@@ -521,5 +521,74 @@ describe("the bot page (step 39)", () => {
     expect(me.data).toMatchObject({ displayName: "E2E Person", timezone: "Europe/London" });
     expect((await api.call("auth.updateProfile", { timezone: "Mars/Base" })).error?.message).toMatch(/isn't a time zone/);
     expect((await api.call("auth.changeEmail", { email: "someone-else@kojyai-test.com", password: "wrong password" })).error?.message).toMatch(/Password incorrect/);
+  });
+});
+
+describe("teams and public pages (step 40)", () => {
+  let a: Awaited<ReturnType<typeof testAccount>> | null = null;
+  let b: Awaited<ReturnType<typeof testAccount>> | null = null;
+  let bot = "";
+  let laterEmail = "";
+  afterAll(async () => {
+    if (!up) return;
+    if (bot && a) await a.api.call("projects.delete", { id: bot });
+    if (laterEmail && a) await a.db.query("delete from team_invites where email = $1", [laterEmail]).catch(() => undefined);
+    await b?.cleanup(); await a?.cleanup();
+  });
+
+  test("a viewer can look but not change; an editor can change but not delete; the feed says who did what", async () => {
+    a = await testAccount("e2e-owner");
+    b = await testAccount("e2e-mate");
+    bot = (await a.api.call<{ id: string }>("projects.create", { name: "E2E Team Bot" })).data.id;
+    await a.api.call("projects.writeFile", { id: bot, path: "bot.py", content: "import discord\n@bot.tree.command(name=\"ping\")\nasync def ping(i): ...\n" });
+
+    expect((await a.api.call<{ status: string }>("team.invite", { email: b.email, teamRole: "viewer" })).data.status).toBe("added");
+    const mine = await b.api.query<{ teams: { id: number; name: string; teamRole: string }[] }>("team.mine", {});
+    const theirs = mine.data.teams.find((t) => t.teamRole === "viewer")!;
+    expect(theirs).toBeTruthy();
+    await b.api.call("auth.switchOrg", { orgId: String(theirs.id) });
+    const list = await b.api.query<{ id: string }[]>("projects.list", {});
+    expect(list.data.some((p) => p.id === bot)).toBe(true);
+    const denied = await b.api.call("projects.update", { id: bot, name: "Renamed by viewer" });
+    expect(denied.error?.code).toBe("FORBIDDEN");
+    expect(denied.error?.message).toMatch(/viewer/);
+
+    const team = await a.api.query<{ members: { userId: number; email: string | null }[] }>("team.get", {});
+    const mate = team.data.members.find((m) => m.email === b!.email)!;
+    await a.api.call("team.setRole", { userId: mate.userId, teamRole: "editor" });
+    expect((await b.api.call("projects.update", { id: bot, name: "Renamed by editor" })).error).toBeUndefined();
+    expect((await b.api.call("projects.delete", { id: bot })).error?.code).toBe("FORBIDDEN");
+    // Editors can't manage the team.
+    expect((await b.api.call("team.invite", { email: "x@kojyai-test.com" })).error?.code).toBe("FORBIDDEN");
+
+    const feed = await a.api.query<{ what: string; bot: string | null }[]>("team.activity", {});
+    expect(feed.data.some((f) => f.what === "projects: update" && f.bot === "Renamed by editor")).toBe(true);
+    expect(feed.data.some((f) => f.what === "changed a role")).toBe(true);
+
+    // Someone without an account yet joins when they sign up with the invited email.
+    laterEmail = `e2e-later-${Date.now()}@kojyai-test.com`;
+    expect((await a.api.call<{ status: string }>("team.invite", { email: laterEmail, teamRole: "viewer" })).data.status).toBe("invited");
+    const later = new ApiClient();
+    const reg = await later.call("auth.register", { email: laterEmail, username: `later${Date.now() % 1e8}`, password: "SecureTestPass!99" });
+    expect(reg.error).toBeUndefined();
+    const joined = await a.db.query("select m.team_role from org_members m join users u on u.id = m.user_id where u.email = $1 and m.team_role = 'viewer'", [laterEmail]);
+    expect(joined.rowCount).toBe(1);
+    await removeAccount(a.db, laterEmail);
+  }, 60_000);
+
+  test("a public page shows the name, about and commands to anyone, until it's made private", async () => {
+    const slug = `e2e-team-${Date.now() % 1e8}`;
+    const on = await a!.api.call<{ slug: string }>("projects.setPublic", { id: bot, slug, about: "Says pong.", invite: "https://discord.com/oauth2/authorize?client_id=1" });
+    expect(on.data.slug).toBe(slug);
+    const anyone = new ApiClient();
+    const page = await anyone.query<{ name: string; about: string; commands: string[]; platform: string; online: boolean; invite: string }>("public.bot", { slug });
+    expect(page.data).toMatchObject({ name: "Renamed by editor", about: "Says pong.", commands: ["/ping"], platform: "discord", online: false });
+    expect(JSON.stringify(page.data)).not.toMatch(/bot\.py|ownerId|uuid/);
+    // Two bots can't share an address.
+    const other = (await a!.api.call<{ id: string }>("projects.create", { name: "E2E Other" })).data.id;
+    expect((await a!.api.call("projects.setPublic", { id: other, slug })).error?.code).toBe("CONFLICT");
+    await a!.api.call("projects.delete", { id: other });
+    await a!.api.call("projects.setPublic", { id: bot, slug: null });
+    expect((await anyone.query("public.bot", { slug })).error?.code).toBe("NOT_FOUND");
   });
 });

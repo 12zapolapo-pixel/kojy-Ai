@@ -296,7 +296,60 @@ export function permittedProc(permission: Permission) {
       });
     }
     return next({ ctx });
+  }).use(async ({ ctx, path, type, next, getRawInput }) => {
+    // Step 40: inside a shared team, the member's team role narrows what they
+    // may do. Reads are open to every member; the rest is checked here.
+    if (!teamGuarded(permission)) return next();
+    const teamRole = await teamRoleOf(ctx.user.id, ctx.session.activeOrgId);
+    const problem = teamRoleProblem(teamRole, permission);
+    if (problem) throw new TRPCError({ code: "FORBIDDEN", message: problem });
+    const result = await next();
+    // Changes made by a team member feed the team's "who changed what" list.
+    if (type === "mutation" && result.ok && teamRole && teamRole.shared) {
+      const raw = (await getRawInput().catch(() => null)) as { id?: unknown; uuid?: unknown } | null;
+      const target = typeof raw?.id === "string" ? raw.id : typeof raw?.uuid === "string" ? raw.uuid : "";
+      await emitAuditLog(db, {
+        orgId:        teamRole.orgId,
+        actorId:      ctx.user.id,
+        actorType:    "user",
+        action:       `team.${path}`,
+        resourceType: "bot_project",
+        resourceId:   target.slice(0, 36),
+      });
+    }
+    return result;
   });
+}
+
+const TEAM_READS = new Set<string>(["bots:read", "bots:read_logs"]);
+function teamGuarded(permission: Permission): boolean {
+  return (permission.startsWith("bots:") && !TEAM_READS.has(permission)) || permission === "org:update";
+}
+
+/** The caller's role in the org this request is for (the same org resolveOrgId picks). */
+async function teamRoleOf(userId: number, activeOrgId: number | null): Promise<{ orgId: number; role: string; shared: boolean } | null> {
+  const rows = await db
+    .select({ orgId: schema.orgMembers.orgId, role: schema.orgMembers.teamRole })
+    .from(schema.orgMembers)
+    .where(eq(schema.orgMembers.userId, userId))
+    .orderBy(schema.orgMembers.joinedAt);
+  const row = rows.find((r) => r.orgId === activeOrgId) ?? rows[0];
+  if (!row) return null;
+  const others = await db
+    .select({ id: schema.orgMembers.id })
+    .from(schema.orgMembers)
+    .where(eq(schema.orgMembers.orgId, row.orgId))
+    .limit(2);
+  return { orgId: row.orgId, role: row.role, shared: others.length > 1 };
+}
+
+export function teamRoleProblem(teamRole: { role: string } | null, permission: Permission): string | null {
+  if (!teamRole) return null;
+  if (teamRole.role === "viewer") return "You can look at this team's bots, but a viewer can't change them. Ask the team owner for editor access.";
+  if (teamRole.role === "editor" && (permission === "bots:delete" || permission === "org:update")) {
+    return "Only the team owner can do this.";
+  }
+  return null;
 }
 
 // ─── Structural Admin Audit (M-04) ────────────────────────────────────────────

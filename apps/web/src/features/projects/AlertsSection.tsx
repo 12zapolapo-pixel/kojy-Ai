@@ -3,7 +3,8 @@
  * (Discord, Telegram, email) is the owner's, for all their bots; whether this
  * bot sends them, and its recent alerts, are the bot's.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { pushOnHere, pushSupported, turnPushOff, turnPushOn } from "../../lib/push";
 import { trpc } from "../../lib/trpc";
 
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -59,6 +60,8 @@ export function AlertsSection({ project }: Props) {
             <p className="text-xs text-ink-3">Send your bot a message first. Your chat id: message @userinfobot.</p>
           </div>
 
+          <PhoneToggle />
+
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={s.email} disabled={!s.emailAvailable} onChange={(e) => save.mutate({ email: e.target.checked })} />
             Email me {!s.emailAvailable && <span className="text-xs text-ink-3">(this server can't send email)</span>}
@@ -110,5 +113,32 @@ export function AlertsSection({ project }: Props) {
         </ul>
       )}
     </section>
+  );
+}
+
+/** Step 40: notifications on this phone or browser (works when the site is closed). */
+function PhoneToggle() {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const test = trpc.notifications.pushTest.useMutation();
+  useEffect(() => { void pushOnHere().then(setOn).catch(() => setOn(false)); }, []);
+  const flip = async (want: boolean) => {
+    setBusy(true); setProblem(null);
+    try {
+      if (want) { const why = await turnPushOn(); if (why) setProblem(why); else setOn(true); }
+      else { await turnPushOff(); setOn(false); }
+    } catch (err) { setProblem((err as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="space-y-1">
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={!!on} disabled={busy || on === null || !pushSupported()} onChange={(e) => void flip(e.target.checked)} />
+        Notifications on this device {!pushSupported() && <span className="text-xs text-ink-3">(not available in this browser)</span>}
+        {on && <button type="button" className="px-2 py-0.5 rounded border border-line-strong text-xs" onClick={() => test.mutate()}>Test</button>}
+      </label>
+      {test.data && <p className="text-xs text-ink-3">{test.data.sent ? "Sent. It should pop up in a few seconds." : "Nothing was sent. Turn it off and on again."}</p>}
+      {problem && <p className="text-xs text-red-700">{problem}</p>}
+    </div>
   );
 }

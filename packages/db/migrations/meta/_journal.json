@@ -134,6 +134,13 @@
       "when": 1797292800000,
       "tag": "0018_alerts",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797379200000,
+      "tag": "0019_teams_public_push",
+      "breakpoints": true
     }
   ]
 }

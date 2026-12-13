@@ -268,6 +268,16 @@ export const authRouter = router({
 
         await tx.insert(schema.orgMembers).values({ orgId, userId, role: "admin" });
 
+        // Step 40: teams that invited this email before the account existed.
+        const invites = await tx.select().from(schema.teamInvites)
+          .where(eq(schema.teamInvites.email, email.toLowerCase()));
+        for (const inv of invites) {
+          await tx.insert(schema.orgMembers)
+            .values({ orgId: inv.orgId, userId, role: "user", teamRole: inv.teamRole, invitedBy: inv.invitedBy })
+            .onConflictDoNothing();
+        }
+        if (invites.length) await tx.delete(schema.teamInvites).where(eq(schema.teamInvites.email, email.toLowerCase()));
+
         const now = new Date();
         const periodEnd = new Date(now);
         periodEnd.setFullYear(periodEnd.getFullYear() + 1);

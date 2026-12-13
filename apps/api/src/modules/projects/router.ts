@@ -34,7 +34,7 @@ import { listDatabases, describeDatabase, readTable } from "./data.js";
 import { listThread, addToThread, addOwnerMessage, attachmentsInput, agentProgress, noteOwnerEdit } from "./chat.js";
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
-import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, hashWebPassword, parseCron, nextRun, isTimeZone, alertText, deliverAlert, starterCommands, missingSecrets, discordWebhookProblem, telegramProblem, timeZoneProblem, type AlertKind, type BotCommands, type BotReport } from "@kojyai/shared/projects";
+import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, hashWebPassword, parseCron, nextRun, isTimeZone, alertText, deliverAlert, starterCommands, missingSecrets, publicSlugOf, PUBLIC_SLUG_RE, discordWebhookProblem, telegramProblem, timeZoneProblem, type AlertKind, type BotCommands, type BotReport } from "@kojyai/shared/projects";
 import { askRunner, inspectBot, reportAfterUpload, testRoom } from "./runner.js";
 import { HostApiError, botHostProvider } from "@kojyai/shared/bothost";
 
@@ -124,6 +124,8 @@ const publicProject = (p: typeof botProjects.$inferSelect) => ({
   lastStartedAt: p.lastStartedAt, agentState: p.agentState, autoFix: p.autoFix, dailyCheckup: p.dailyCheckup, lastCheckupAt: p.lastCheckupAt, createdAt: p.createdAt, updatedAt: p.updatedAt,
   // Where it runs: no hostId = KojyAI's server; a hostId without a server = waiting for a free one.
   hostId: p.hostId, hostServer: p.hostServer,
+  // Step 40: its public page, if the owner made one.
+  publicPage: p.publicSlug ? { slug: p.publicSlug, about: p.publicAbout ?? "", invite: p.publicInvite ?? "" } : null,
 });
 
 /** Where the bot ran before a move, for the runner to stop it there. */
@@ -287,6 +289,32 @@ export const projectsRouter = router({
         .set({ ...(input.name !== undefined && { name: input.name }), ...(input.entrypoint !== undefined && { entrypoint: input.entrypoint }), ...(input.pythonVersion !== undefined && { pythonVersion: input.pythonVersion }), ...(input.memoryLimitMb !== undefined && { memoryLimitMb: input.memoryLimitMb }), ...(input.alertsEnabled !== undefined && { alertsEnabled: input.alertsEnabled }) })
         .where(eq(botProjects.id, project.id)).returning();
       return publicProject(row!);
+    }),
+
+  /**
+   * Step 40: turn the bot's public page on (with an address, an about text and
+   * an invite link) or off (slug null). Only the name, about, commands, status
+   * and invite link are ever shown there.
+   */
+  setPublic: permittedProc("bots:update")
+    .input(projectId.extend({
+      slug:   z.string().trim().toLowerCase().max(50).nullable(),
+      about:  z.string().max(2000).default(""),
+      invite: z.string().trim().max(300).default(""),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const project = await loadProject(ctx, input.id);
+      if (input.slug === null) {
+        await ctx.db.update(botProjects).set({ publicSlug: null }).where(eq(botProjects.id, project.id));
+        return { slug: null };
+      }
+      const slug = input.slug || publicSlugOf(project.name);
+      if (!PUBLIC_SLUG_RE.test(slug)) throw new TRPCError({ code: "BAD_REQUEST", message: "Use 2–50 letters, numbers and dashes for the address." });
+      if (input.invite && !/^https:\/\/\S+$/.test(input.invite)) throw new TRPCError({ code: "BAD_REQUEST", message: "The invite link must start with https://" });
+      const [taken] = await ctx.db.select({ id: botProjects.id }).from(botProjects).where(eq(botProjects.publicSlug, slug)).limit(1);
+      if (taken && taken.id !== project.id) throw new TRPCError({ code: "CONFLICT", message: `The address /bot/${slug} is taken. Try another.` });
+      await ctx.db.update(botProjects).set({ publicSlug: slug, publicAbout: input.about, publicInvite: input.invite || null }).where(eq(botProjects.id, project.id));
+      return { slug };
     }),
 
   /** Step 35: memory and CPU over the last 10 minutes, the limit, and the folder's size. */

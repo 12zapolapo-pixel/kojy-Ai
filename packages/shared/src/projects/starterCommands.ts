@@ -26,3 +26,26 @@ export function starterCommands(t: Pick<BotTemplate, "platform" | "files">, max 
   }
   return out.slice(0, max);
 }
+
+/** Step 40: which chat app some bot code is for, from what it imports. */
+export function platformOfCode(code: string): BotTemplate["platform"] | null {
+  if (/\bhighrise\b/.test(code)) return "highrise";
+  if (/telegram\.ext|python-telegram-bot|\btelebot\b/.test(code)) return "telegram";
+  if (/\bdiscord\b/.test(code)) return "discord";
+  return null;
+}
+
+/** Step 40: the commands any bot answers (for its public page), read from its code. */
+export function botCommands(files: Record<string, string>, max = 30): { platform: BotTemplate["platform"] | null; commands: string[] } {
+  const code = Object.entries(files).filter(([f]) => /\.(py|js)$/.test(f)).map(([, c]) => c).join("\n");
+  const platform = platformOfCode(code);
+  if (!platform) return { platform, commands: [] };
+  return { platform, commands: starterCommands({ platform, files }, max) };
+}
+
+/** Step 40: a bot's public address part, e.g. "Crii Bot!" → "crii-bot". */
+export function publicSlugOf(name: string): string {
+  return name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50) || "bot";
+}
+
+export const PUBLIC_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,48}[a-z0-9]$/;

@@ -20,6 +20,7 @@ import { DiscordTab, useIsDiscord } from "./DiscordTab";
 import { WebAddressSection } from "./WebAddressSection";
 import { JobsSection } from "./JobsSection";
 import { AlertsSection } from "./AlertsSection";
+import { PublicPageSection } from "./PublicPageSection";
 import { HistorySection } from "./HistorySection";
 import { useShortcut } from "../../lib/shortcuts";
 import { useDark } from "../../lib/theme";
@@ -734,6 +735,8 @@ export function SettingsTab({ project }: { project: Project }) {
         <JobsSection projectId={project.id} />
 
         <AlertsSection project={project} />
+
+        <PublicPageSection project={project} />
 
         <VersionsSection projectId={project.id} />
 

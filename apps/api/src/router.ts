@@ -42,6 +42,8 @@ import { botHostsRouter }     from "./modules/projects/hosts.js";
 import { gitRouter, githubRouter } from "./modules/projects/git.js";
 import { systemRouter }       from "./modules/system/router.js";
 import { studioRouter }       from "./modules/studio/router.js";
+import { teamRouter }         from "./modules/team/router.js";
+import { publicRouter }       from "./modules/public/router.js";
 
 export const appRouter = router({
   auth:         authRouter,
@@ -52,6 +54,8 @@ export const appRouter = router({
   github:       githubRouter,
   system:       systemRouter,
   studio:       studioRouter,
+  team:         teamRouter,
+  public:       publicRouter,
   rooms:        roomsRouter,
   simulations:  simulationsRouter,
   analytics:    analyticsRouter,

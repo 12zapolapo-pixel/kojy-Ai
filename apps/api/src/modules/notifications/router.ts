@@ -6,6 +6,7 @@
 import { z }         from "zod";
 import { eq, and, desc, isNull, sql } from "drizzle-orm";
 import { router, protectedProc } from "../../trpc.js";
+import { vapidKeys, pushToUser } from "@kojyai/db";
 import { schema }    from "../../db/client.js"; // FIX-2: schema re-exported from client.ts
 
 export const notificationsRouter = router({
@@ -52,4 +53,33 @@ export const notificationsRouter = router({
         .where(and(eq(schema.notifications.userId, ctx.user.id), isNull(schema.notifications.readAt)));
       return { success: true };
     }),
+
+  // ── Step 40: notifications on this phone / browser (Web Push) ──────────────
+  pushKey: protectedProc.query(async ({ ctx }) => {
+    const keys = await vapidKeys(ctx.db);
+    const devices = await ctx.db.select({ id: schema.pushSubscriptions.id }).from(schema.pushSubscriptions)
+      .where(eq(schema.pushSubscriptions.userId, ctx.user.id));
+    return { publicKey: keys.publicKey, devices: devices.length };
+  }),
+
+  pushSubscribe: protectedProc
+    .input(z.object({ endpoint: z.string().url().startsWith("https://").max(1000), p256dh: z.string().min(10).max(200), auth: z.string().min(8).max(100) }))
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db.insert(schema.pushSubscriptions).values({ userId: ctx.user.id, ...input })
+        .onConflictDoUpdate({ target: schema.pushSubscriptions.endpoint, set: { userId: ctx.user.id, p256dh: input.p256dh, auth: input.auth } });
+      return { success: true };
+    }),
+
+  pushUnsubscribe: protectedProc
+    .input(z.object({ endpoint: z.string().max(1000) }))
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db.delete(schema.pushSubscriptions)
+        .where(and(eq(schema.pushSubscriptions.userId, ctx.user.id), eq(schema.pushSubscriptions.endpoint, input.endpoint)));
+      return { success: true };
+    }),
+
+  pushTest: protectedProc.mutation(async ({ ctx }) => {
+    const sent = await pushToUser(ctx.db, ctx.user.id, { title: "KojyAI test", body: "Alerts about your bots will show up like this.", url: "/settings" });
+    return { sent };
+  }),
 });

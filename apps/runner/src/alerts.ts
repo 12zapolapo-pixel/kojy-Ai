@@ -10,7 +10,7 @@
  */
 
 import { and, eq, gte, inArray, isNull, lt, or, sql, desc } from "drizzle-orm";
-import { notifyUser, type Database } from "@kojyai/db";
+import { notifyUser, pushToUser, type Database } from "@kojyai/db";
 import { alertSettings, botAlerts, botActivity, botIncidents, botProjects, users } from "@kojyai/db/schema";
 import { decryptApiKey } from "@kojyai/shared/crypto";
 import {
@@ -181,11 +181,13 @@ export class AlertWatcher {
   private async message(r: Row, text: { title: string; body: string }, now: number, siteToo = false): Promise<"wait" | { sent: string[]; error?: string | undefined }> {
     const [settingsRow] = await this.db.select().from(alertSettings).where(eq(alertSettings.userId, r.ownerId)).limit(1);
     const ch = channelsOf(settingsRow);
-    if (siteToo) void notifyUser(this.db, r.ownerId, "bot_offline", text.title, text.body.slice(0, 900), `/studio/p/${r.uuid}`);
-    if (!ch) return { sent: [] };
-    if (inQuietHours(ch, new Date(now))) return "wait";
     const recent = (this.sentLog.get(r.ownerId) ?? []).filter((t) => now - t < 3_600_000);
-    if (recent.length >= MAX_PER_HOUR) return "wait";
+    // Held messages are tried again next tick, so nothing is sent before these checks.
+    if (ch && (inQuietHours(ch, new Date(now)) || recent.length >= MAX_PER_HOUR)) return "wait";
+    // The site's bell (which also reaches their phone if they turned that on), or just the phone.
+    if (siteToo) void notifyUser(this.db, r.ownerId, "bot_offline", text.title, text.body.slice(0, 900), `/studio/p/${r.uuid}`);
+    else void pushToUser(this.db, r.ownerId, { title: text.title, body: text.body, url: `/studio/p/${r.uuid}` });
+    if (!ch) return { sent: [] };
     const [owner] = await this.db.select({ email: users.email }).from(users).where(eq(users.id, r.ownerId)).limit(1);
     const res = await deliverAlert(ch, { ...text, link: this.appUrl ? `${this.appUrl.replace(/\/$/, "")}/studio/p/${r.uuid}` : undefined }, owner?.email);
     if (res.sent.length) this.sentLog.set(r.ownerId, [...recent, now]);

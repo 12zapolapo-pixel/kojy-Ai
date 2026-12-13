@@ -17,5 +17,5 @@ export const PACKAGE_SITE_RECHECK_KEY = "runner:recheck-package-site";
 export * from "./importFixes.js";
 export * from "./copies.js";
 export * from "./alerts.js";
-export { starterCommands } from "./starterCommands.js";
+export { starterCommands, botCommands, platformOfCode, publicSlugOf, PUBLIC_SLUG_RE } from "./starterCommands.js";
 export { envVarsIn, missingSecrets, type EnvVarUse } from "./envVars.js";

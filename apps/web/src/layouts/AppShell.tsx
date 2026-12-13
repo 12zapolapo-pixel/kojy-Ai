@@ -27,6 +27,7 @@
  * MOBILE (<768px): the sidebar is replaced by a bottom tab bar.
  */
 
+import { TeamSwitcher } from "../features/settings/TeamSettings";
 import { useState, useEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { NavLink, useLocation } from "react-router-dom";
@@ -195,12 +196,10 @@ function Sidebar({ collapsed, onToggle, onSearch }: { collapsed: boolean; onTogg
         <SideLink to="/settings" icon="gear" label="Settings" collapsed={collapsed} />
         <MoreSection collapsed={collapsed}>
           <SideLink to="/bots" icon="bot" label="JS bots (classic)" collapsed={collapsed} />
-          <SideLink to="/intelligence" icon="spark" label="Intelligence" collapsed={collapsed} />
-          <SideLink to="/marketplace" icon="store" label="Marketplace" collapsed={collapsed} />
-          <SideLink to="/security" icon="shield" label="Security" collapsed={collapsed} />
         </MoreSection>
       </div>
 
+      <TeamSwitcher collapsed={collapsed} />
       <div className={clsx("flex items-center gap-2.5 mx-3 mb-3 pt-3 px-1.5 border-t border-line", collapsed && "flex-col")}>
         <UserAvatar name={name} />
         {!collapsed && (

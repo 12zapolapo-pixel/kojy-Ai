@@ -46,11 +46,9 @@ import LandingPage from "../features/landing/LandingPage";
 const BotsPage          = lazy(() => import("../features/bots/BotsPage"));
 const BotDetailPage     = lazy(() => import("../features/bots/BotDetailPage"));
 const StudioPage        = lazy(() => import("../features/studio/StudioPage"));
-const IntelligencePage  = lazy(() => import("../features/intelligence/IntelligencePage"));
 const AnalyticsPage     = lazy(() => import("../features/analytics/AnalyticsPage"));
-const MarketplacePage   = lazy(() => import("../features/marketplace/MarketplacePage"));
 const InfraPage         = lazy(() => import("../features/infrastructure/InfraPage"));
-const SecurityPage      = lazy(() => import("../features/security/SecurityPage"));
+const PublicBotPage     = lazy(() => import("../features/public/PublicBotPage"));
 const SettingsPage      = lazy(() => import("../features/settings/SettingsPage"));
 const OnboardingPage    = lazy(() => import("../features/onboarding/OnboardingPage"));
 const AdminPage         = lazy(() => import("../features/admin/AdminPage"));
@@ -103,6 +101,7 @@ export default function App() {
                 signed-in users go straight to the studio. */}
             <Route path="/"           element={<HomeRoute />} />
             <Route path="/login"      element={<LoginPage />} />
+            <Route path="/bot/:slug"  element={<Suspense fallback={<PageLoader />}><PublicBotPage /></Suspense>} />
             <Route path="/auth/reset-password" element={<LoginPage />} />
             <Route path="/onboarding" element={<AuthGuard><OnboardingPage /></AuthGuard>} />
 
@@ -151,15 +150,7 @@ export default function App() {
               <Route path="simulation/*" element={<Navigate to="/studio" replace />} />
               <Route path="projects" element={<Navigate to="/studio" replace />} />
               <Route path="projects/:id" element={<ProjectRedirect />} />
-
-              <Route
-                path="intelligence"
-                element={
-                  <RouteWrapper>
-                    <IntelligencePage />
-                  </RouteWrapper>
-                }
-              />
+              <Route path="intelligence" element={<Navigate to="/studio" replace />} />
 
               <Route
                 path="analytics"
@@ -169,15 +160,7 @@ export default function App() {
                   </RouteWrapper>
                 }
               />
-
-              <Route
-                path="marketplace"
-                element={
-                  <RouteWrapper>
-                    <MarketplacePage />
-                  </RouteWrapper>
-                }
-              />
+              <Route path="marketplace" element={<Navigate to="/studio" replace />} />
 
               <Route
                 path="infrastructure"
@@ -187,15 +170,7 @@ export default function App() {
                   </RouteWrapper>
                 }
               />
-
-              <Route
-                path="security"
-                element={
-                  <RouteWrapper>
-                    <SecurityPage />
-                  </RouteWrapper>
-                }
-              />
+              <Route path="security" element={<Navigate to="/settings?tab=security" replace />} />
 
               <Route
                 path="settings"
