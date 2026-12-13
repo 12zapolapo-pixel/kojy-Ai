@@ -29,6 +29,7 @@ import { Terminals } from "./terminal.js";
 import { GitService } from "./git.js";
 import { startGitWatch } from "./gitWatch.js";
 import { runJobNow, startJobs } from "./jobs.js";
+import { resourcesAction } from "./resourcesPanel.js";
 import { botProjects as botProjectsTable } from "@kojyai/db/schema";
 import { eq as eqOp } from "drizzle-orm";
 import { roomAction } from "./roomPanel.js";
@@ -160,6 +161,7 @@ async function main(): Promise<void> {
       : verified.action === "job_run" ? db.select({ id: botProjectsTable.id }).from(botProjectsTable).where(eqOp(botProjectsTable.uuid, uuid)).limit(1)
         .then(([p]) => (p ? runJobNow(db, supervisor, p.id, Number(verified.payload?.jobId)) : { ok: false, msg: "No such bot." }))
         .then((r) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify(r)))
+      : verified.action === "resources" ? Promise.resolve(resourcesAction(supervisor, uuid)).then((r) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify(r)))
       : verified.action === "discord" ? discordAction(db, supervisor, uuid, verified.payload ?? {}).then((r) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify(r)))
       : verified.action === "aitest" ? testLanes().then((results) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify({ results })))
       : supervisor.handle(uuid, verified.action, verified.payload);
@@ -175,6 +177,7 @@ async function main(): Promise<void> {
   await syncJobOrders(redis);
   setInterval(() => void syncJobOrders(redis), 30_000).unref();
   startJobs(db, supervisor); // step 34: scheduled jobs
+  supervisor.resources.start(); // step 35: memory limits, fair CPU, the resources graph
   startGitWatch({ redis, git, check: (uuid, branch, message) => agent.checkPulled(uuid, branch, message) }); // step 27: Watch this branch
   log.info("Runner ready");
 

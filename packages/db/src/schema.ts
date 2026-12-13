@@ -880,6 +880,8 @@ export const botProjects = pgTable("bot_projects", {
   // Step 34: a web address for the bot (/b/<uuid>/ → its PORT), with an optional password (scrypt hash).
   webEnabled:    boolean("web_enabled").notNull().default(false),
   webPassword:   varchar("web_password", { length: 200 }),
+  // Step 35: the most memory the bot (with its child processes) may use, in MB.
+  memoryLimitMb: integer("memory_limit_mb").default(512).notNull(),
   createdAt:     createdAt(),
   updatedAt:     updatedAt(),
 }, (t) => ({

@@ -120,7 +120,7 @@ const publicProject = (p: typeof botProjects.$inferSelect) => ({
   id: p.uuid, name: p.name, entrypoint: p.entrypoint, desiredState: p.desiredState, status: p.status,
   // Whether it's really in its room (not just running), from the runner's latest room check.
   room: roomState(p), roomName: p.roomName, presenceNote: p.presenceNote, presenceAt: p.presenceAt,
-  statusMessage: p.statusMessage, lastExitCode: p.lastExitCode, restartCount: p.restartCount, pythonVersion: p.pythonVersion, web: { on: p.webEnabled, locked: !!p.webPassword, path: botWebPath(p.uuid), port: botWebPort(p.id) },
+  statusMessage: p.statusMessage, lastExitCode: p.lastExitCode, restartCount: p.restartCount, pythonVersion: p.pythonVersion, memoryLimitMb: p.memoryLimitMb, web: { on: p.webEnabled, locked: !!p.webPassword, path: botWebPath(p.uuid), port: botWebPort(p.id) },
   lastStartedAt: p.lastStartedAt, agentState: p.agentState, autoFix: p.autoFix, dailyCheckup: p.dailyCheckup, lastCheckupAt: p.lastCheckupAt, createdAt: p.createdAt, updatedAt: p.updatedAt,
   // Where it runs: no hostId = KojyAI's server; a hostId without a server = waiting for a free one.
   hostId: p.hostId, hostServer: p.hostServer,
@@ -258,6 +258,8 @@ export const projectsRouter = router({
       name: z.string().trim().min(1).max(150).optional(), entrypoint: entrypoint.or(z.literal("")).optional(),
       // Step 34: null = the server's default Python.
       pythonVersion: z.enum(PYTHON_VERSIONS).nullable().optional(),
+      // Step 35: the bot's memory limit (MB).
+      memoryLimitMb: z.number().int().min(128).max(Number(process.env.KOJY_MAX_BOT_MEMORY_MB ?? 4096)).optional(),
     }))
     .mutation(async ({ ctx, input }) => {
       const project = await loadProject(ctx, input.id);
@@ -266,10 +268,17 @@ export const projectsRouter = router({
         throw new TRPCError({ code: "BAD_REQUEST", message: "Highrise bots run on Python 3.11 (what the Highrise SDK needs)." });
       }
       const [row] = await ctx.db.update(botProjects)
-        .set({ ...(input.name !== undefined && { name: input.name }), ...(input.entrypoint !== undefined && { entrypoint: input.entrypoint }), ...(input.pythonVersion !== undefined && { pythonVersion: input.pythonVersion }) })
+        .set({ ...(input.name !== undefined && { name: input.name }), ...(input.entrypoint !== undefined && { entrypoint: input.entrypoint }), ...(input.pythonVersion !== undefined && { pythonVersion: input.pythonVersion }), ...(input.memoryLimitMb !== undefined && { memoryLimitMb: input.memoryLimitMb }) })
         .where(eq(botProjects.id, project.id)).returning();
       return publicProject(row!);
     }),
+
+  /** Step 35: memory and CPU over the last 10 minutes, the limit, and the folder's size. */
+  resources: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const r = await askRunner<{ running: boolean; samples: { at: number; mb: number; cpu: number }[]; diskMb: number; diskWarnMb: number }>(project.uuid, "resources", {}, 15_000);
+    return { ...r, limitMb: project.memoryLimitMb };
+  }),
 
   /** Step 34: the bot's scheduled jobs, with when each runs next. */
   jobs: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {

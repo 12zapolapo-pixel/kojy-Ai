@@ -19,6 +19,7 @@ import { RoomTab, isLauncherBot } from "./RoomTab";
 import { DiscordTab, useIsDiscord } from "./DiscordTab";
 import { WebAddressSection } from "./WebAddressSection";
 import { JobsSection } from "./JobsSection";
+import { ResourcesBar } from "./ResourcesBar";
 import { CopiesSection } from "./CopiesSection";
 import { BotStats } from "../analytics/AnalyticsPage";
 import { TestRoomTab } from "./TestRoomTab";
@@ -302,6 +303,7 @@ export function ConsoleTab({ project, onAskKojy }: { project: Project; onAskKojy
 
   return (
     <div className="h-full flex flex-col min-h-0 p-3 gap-2">
+      <ResourcesBar projectId={project.id} running={project.status === "running"} />
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <input className={`${input} py-1 text-xs flex-1 min-w-[8rem]`} placeholder="Search the console" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <label className="flex items-center gap-1.5 text-ink-2 cursor-pointer">
@@ -591,6 +593,7 @@ export function SettingsTab({ project }: { project: Project }) {
   const [name, setName] = useState(project.name);
   const [entry, setEntry] = useState(project.entrypoint);
   const [pyVersion, setPyVersion] = useState<string>(project.pythonVersion ?? "");
+  const [memory, setMemory] = useState(String(project.memoryLimitMb));
   // Kojy or a chat upload can change these; follow them unless the owner is typing.
   useEffect(() => { setEntry(project.entrypoint); }, [project.entrypoint]);
   useEffect(() => { setName(project.name); }, [project.name]);
@@ -633,7 +636,7 @@ export function SettingsTab({ project }: { project: Project }) {
           {uploadMsg && <p className="text-xs text-co-ink">{uploadMsg}</p>}
         </section>
 
-        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); update.mutate({ id: project.id, name: name.trim(), entrypoint: entry.trim(), pythonVersion: (pyVersion || null) as "3.11" | "3.12" | "3.13" | null }); }}>
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); update.mutate({ id: project.id, name: name.trim(), entrypoint: entry.trim(), pythonVersion: (pyVersion || null) as "3.11" | "3.12" | "3.13" | null, ...(Number(memory) >= 128 ? { memoryLimitMb: Math.round(Number(memory)) } : {}) }); }}>
           <h2 className="text-sm font-medium text-ink">Settings</h2>
           <label className="block">
             <span className="text-xs text-ink-3">Name</span>
@@ -656,6 +659,10 @@ export function SettingsTab({ project }: { project: Project }) {
               </select>
             </label>
           )}
+          <label className="block">
+            <span className="text-xs text-ink-3">Memory limit (MB). Over it, the bot is stopped and started again; at 90% its console warns.</span>
+            <input type="number" min={128} max={4096} step={64} className={input} value={memory} onChange={(e) => setMemory(e.target.value)} />
+          </label>
           {detect.data && !detect.data.entrypoint && <p className="text-xs text-amber-700">No class based on BaseBot was found. For a program that isn't a Highrise bot, use a start command like <span className="font-mono">run: python main.py</span>.</p>}
           {update.isError && <p className="text-xs text-red-700">{update.error.message}</p>}
           {update.isSuccess && <p className="text-xs text-co-ink">Saved. Restart the bot to use a new entrypoint or Python version.</p>}

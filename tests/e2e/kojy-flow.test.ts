@@ -373,3 +373,27 @@ describe("scheduled jobs (step 34)", () => {
     expect(logs.some((l) => l.includes("[job: python report.py] report done"))).toBe(true);
   }, 240_000);
 });
+
+describe("limits for each bot (step 35)", () => {
+  let id = "";
+  afterAll(async () => { if (up && id) { await api.call("projects.stop", { id }); await api.call("projects.delete", { id }); } });
+  const logsOf = () => api.query<{ lines: { line: string }[] }>("projects.getLogs", { id }).then((r) => (r.data?.lines ?? []).map((l) => l.line));
+
+  test("memory is graphed; near the limit the console warns; over it the bot is stopped as out of memory", async () => {
+    const r = await api.call<{ id: string }>("projects.create", { name: "E2E memory" });
+    id = r.data.id;
+    // Grows 20 MB a second (written, so it's really in memory) up to 300 MB.
+    await api.call("projects.writeFile", { id, path: "main.py", content: "import time\nchunks = []\nfor i in range(15):\n    chunks.append(b'x' * (20 * 1024 * 1024))\n    print('using', (i + 1) * 20, 'MB', flush=True)\n    time.sleep(1)\ntime.sleep(600)\n" });
+    expect((await api.call("projects.update", { id, entrypoint: "run: python main.py", memoryLimitMb: 128 })).error).toBeUndefined();
+    expect((await api.call("projects.update", { id, memoryLimitMb: 64 })).error).toBeDefined(); // 128 MB at least
+    await api.call("projects.start", { id });
+    const lines = await waitFor("the memory stop", logsOf, (l) => l.some((x) => x.includes("✖ Stopped: it used")), 90_000, 2000);
+    expect(lines.some((x) => /⚠ Using \d+ MB of its 128 MB memory limit/.test(x))).toBe(true);
+    const res = await api.query<{ samples: { mb: number }[]; limitMb: number; diskMb: number }>("projects.resources", { id });
+    expect(res.data.limitMb).toBe(128);
+    expect(Math.max(...res.data.samples.map((s) => s.mb))).toBeGreaterThan(115);
+    const incidents = await waitFor("the problem", () => api.query<{ category: string; summary: string }[]>("projects.incidents", { id }).then((x) => x.data),
+      (list) => list.some((i) => i.category === "out_of_memory"), 30_000, 2000);
+    expect(incidents.find((i) => i.category === "out_of_memory")!.summary).toContain("too much memory");
+  }, 150_000);
+});

@@ -37,6 +37,7 @@ import { DISCORD_CONNECTED } from "./agent/discord.js";
 import { HostRunner, type HostRef, type HostRunnerOptions, type RunProject } from "./hostRunner.js";
 import { IncidentLedger, ROOM_TROUBLE, classifyExit, parseReport, reportToTail, type CrashReport, type Incident, type IncidentCategory } from "./incidents.js";
 import { askHighrise, highriseMessage, ownersRefusal, refusalAdvice, refusalKind, type HighriseAnswer } from "./roomDoctor.js";
+import { ResourceWatch } from "./limits.js";
 import { PresenceTracker, SILENT_MS, parsePresence, type PresenceEvent } from "./presence.js";
 import { lastException } from "./agent/autoFix.js";
 import { botWebPath, botWebPort, isStartCommand, pythonFor, restoreKnownGood, saveKnownGood, startCommand, PROJECTS_DIR, VENVS_DIR } from "@kojyai/shared/projects";
@@ -154,6 +155,9 @@ interface Running {
   startedAt: number;
   stopping: boolean;
   project: RunProject;
+  /** Step 35: its memory limit, and why it was stopped when it went over it. */
+  limitMb: number;
+  oom?: string;
 }
 
 /** Step 28: the room panel's live chat. */
@@ -191,6 +195,18 @@ export function explainNpmFailure(output: string): { message: string } | null {
 export class Supervisor {
   private procs = new Map<string, Running>();
   private discordLive = new Map<string, DiscordLive>();
+  /** Step 35: memory and CPU of each running bot, its memory limit, fair CPU. */
+  readonly resources = new ResourceWatch({
+    running: () => [...this.procs.entries()].filter(([, r]) => r.child.pid && !r.stopping).map(([uuid, r]) => ({ uuid, pid: r.child.pid!, limitMb: r.limitMb })),
+    warn: (uuid, mb, limit) => this.console(uuid, "system", `⚠ Using ${mb} MB of its ${limit} MB memory limit. Over the limit, the bot is stopped and started again (raise the limit in Settings, or ask Kojy why it uses so much).`),
+    stop: (uuid, mb, limit) => {
+      const run = this.procs.get(uuid);
+      if (!run || run.stopping) return;
+      run.oom = `out of memory: used ${mb} MB, over its ${limit} MB limit`;
+      this.console(uuid, "system", `✖ Stopped: it used ${mb} MB of memory, over its ${limit} MB limit.`);
+      run.signal("SIGKILL");
+    },
+  });
   private restartTimers = new Map<string, NodeJS.Timeout>();
   private crashStreak = new Map<string, number>();
   /** Starts in a row that failed before the bot ran. */
@@ -389,7 +405,8 @@ export class Supervisor {
         })
         // fd 4 (launcher only): the website's room panel sends the bot commands there (step 28).
         : spawnAs(uid, python, [LAUNCHER], { cwd: dir, env: { ...env, KOJY_ROOM_FD: "4" }, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
-      const run: Running = { child, signal, startedAt: Date.now(), stopping: false, project: { id: project.id, orgId: project.orgId, ownerId: project.ownerId, name: project.name } };
+      const run: Running = { child, signal, startedAt: Date.now(), stopping: false, project: { id: project.id, orgId: project.orgId, ownerId: project.ownerId, name: project.name }, limitMb: project.memoryLimitMb };
+      this.resources.reset(uuid);
       this.reports.delete(uuid);
       this.roomFeeds.delete(uuid);
       this.discordLive.delete(uuid);
@@ -736,7 +753,7 @@ export class Supervisor {
     if (this.procs.get(uuid) === run) this.procs.delete(uuid);
     await this.db.update(botProjects).set({ lastExitCode: code }).where(eq(botProjects.uuid, uuid));
     if (run.stopping) { this.record(run.project, "stop"); return; }
-    const delay = await this.crashed(uuid, run.project, Date.now() - run.startedAt, signal ?? `code ${code}`);
+    const delay = await this.crashed(uuid, run.project, Date.now() - run.startedAt, run.oom ?? signal ?? `code ${code}`);
     if (delay !== null) this.startLater(uuid, delay);
   }
 
