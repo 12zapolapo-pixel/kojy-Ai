@@ -11,7 +11,7 @@
  */
 
 import { z } from "zod";
-import { and, asc, desc, eq, ilike, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { randomUUID } from "node:crypto";
 import { router, permittedProc, adminProc } from "../../trpc.js";
@@ -137,6 +137,30 @@ async function saveSecret(db: any, projectId: number, key: string, value: string
 
 const secretKey = z.string().trim().regex(/^[A-Za-z_][A-Za-z0-9_]{0,99}$/, "Letters, numbers and _ only")
   .refine((k) => !RESERVED_KEYS.test(k), "That name is set by KojyAI and can't be a secret.");
+
+/** The runner's answer for the Discord panel (apps/runner/src/discordPanel.ts). */
+export interface DiscordAnswer {
+  ok: boolean; msg?: string; running: boolean;
+  invite: { url: string; permissions: string[] } | null;
+  portal: string[]; testServer: string | null;
+  live: { servers: number | null; members: number | null; seenAt: number | null; syncs: { scope: string; commands: number; at: number }[] } | null;
+}
+
+/** Commands used in the last `days` days (from the Discord hook's reports): per command and per day. */
+async function discordCommandStats(db: any, projectId: number, days: number) {
+  const since = new Date(Date.now() - days * 86_400_000);
+  const where = and(eq(schema.botActivity.source, "project"), eq(schema.botActivity.sourceId, projectId), eq(schema.botActivity.kind, "command"), gte(schema.botActivity.createdAt, since));
+  const commands = await db.select({
+    name: schema.botActivity.actorName,
+    uses: sql<number>`count(*)::int`,
+    errors: sql<number>`count(*) filter (where ${schema.botActivity.detail} <> 'ok')::int`,
+    avgMs: sql<number>`coalesce(avg(${schema.botActivity.amount}), 0)::int`,
+    maxMs: sql<number>`coalesce(max(${schema.botActivity.amount}), 0)::int`,
+  }).from(schema.botActivity).where(where).groupBy(schema.botActivity.actorName).orderBy(desc(sql`count(*)`)).limit(50);
+  const perDay = await db.select({ day: sql<string>`to_char(date_trunc('day', ${schema.botActivity.createdAt}), 'YYYY-MM-DD')`, uses: sql<number>`count(*)::int` })
+    .from(schema.botActivity).where(where).groupBy(sql`1`).orderBy(sql`1`);
+  return { commands: commands as { name: string | null; uses: number; errors: number; avgMs: number; maxMs: number }[], perDay: perDay as { day: string; uses: number }[] };
+}
 
 /** The runner's answer for the room panel (apps/runner/src/roomPanel.ts). */
 export interface RoomAnswer {
@@ -677,6 +701,23 @@ export const projectsRouter = router({
   room: permittedProc("bots:read").input(projectId.extend({ look: z.boolean().optional() })).query(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
     return askRunner<RoomAnswer>(project.uuid, "room", { op: input.look ? "look" : "feed" }, 20_000);
+  }),
+
+  /** Step 32: the Discord panel — invite link, portal settings, sync status, servers, and command stats. */
+  discord: permittedProc("bots:read").input(projectId.extend({ days: z.number().int().min(1).max(90).default(7) })).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const [panel, stats] = await Promise.all([askRunner<DiscordAnswer>(project.uuid, "discord", { op: "state" }, 20_000), discordCommandStats(ctx.db, project.id, input.days)]);
+    return { ...panel, stats };
+  }),
+
+  /** Step 32: copy the bot's commands to its test server (DISCORD_GUILD_ID) and sync them there, so they show at once. */
+  discordSync: permittedProc("bots:update").input(projectId).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const limit = await checkRateLimit(getRedis(), String(ctx.user.id), { windowMs: 60_000, maxHits: 4, keyPrefix: "rl:discord-sync" });
+    if (!limit.allowed) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Discord limits how often commands can be updated — wait a minute." });
+    const r = await askRunner<DiscordAnswer>(project.uuid, "discord", { op: "sync" }, 25_000);
+    if (!r.ok) throw new TRPCError({ code: "BAD_REQUEST", message: r.msg ?? "Couldn't update the commands." });
+    return r;
   }),
 
   /** Step 28: say, whisper, emote or walk — the bot does it in the real room. */

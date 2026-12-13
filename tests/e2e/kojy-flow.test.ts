@@ -191,3 +191,44 @@ describe("one bot in many rooms (step 30)", () => {
     expect((await api.query<{ content: string }>("projects.readFile", { id: a, path: "data/visits.json" })).data.content).toBe("{\"a\": 1}");
   });
 });
+
+describe("the Discord panel (step 32)", () => {
+  let id = "";
+  afterAll(async () => { if (up && id) { await api.call("projects.stop", { id }); await api.call("projects.delete", { id }); } });
+
+  test("invite link from the code, live servers and syncs, command stats, and sync to the test server", async () => {
+    const r = await api.call<{ id: string }>("projects.create", { name: "E2E discord panel", templateId: "discord-economy" });
+    expect(r.error).toBeUndefined();
+    id = r.data.id;
+    const appId = "123456789012345678";
+    await api.call("projects.setSecret", { id, key: "DISCORD_TOKEN", value: `${Buffer.from(appId).toString("base64").replace(/=+$/, "")}.Gx0000.fake` });
+    await api.call("projects.setSecret", { id, key: "DISCORD_GUILD_ID", value: "987654321098765432" });
+    // What the Discord hook sends from a real bot, without logging in to Discord.
+    const events = [
+      { k: "command", n: "/pay", a: 40, d: "ok" }, { k: "command", n: "/pay", a: 1500, d: "ValueError" }, { k: "command", n: "/daily", a: 5, d: "ok" },
+      { k: "dc_guilds", a: 3, d: "120" }, { k: "dc_sync", a: 6, d: "global" },
+    ];
+    await api.call("projects.writeFile", { id, path: "requirements.txt", content: "" });
+    await api.call("projects.writeFile", { id, path: "main.py", content: `import json, os, time\nout = os.fdopen(3, "w", buffering=1)\nfor e in ${JSON.stringify(events)}:\n    out.write(json.dumps(e) + "\\n")\ntime.sleep(600)\n` });
+    expect((await api.call("projects.start", { id })).error).toBeUndefined();
+
+    type Panel = { invite: { url: string; permissions: string[] } | null; testServer: string | null; live: { servers: number; members: number; syncs: { scope: string; commands: number }[] } | null;
+      stats: { commands: { name: string; uses: number; errors: number; maxMs: number }[]; perDay: { uses: number }[] } };
+    const d = await waitFor("the Discord panel", () => api.query<Panel>("projects.discord", { id }).then((x) => x.data),
+      (p) => !!p?.live?.syncs.length && p.stats.commands.length === 2, 120_000, 2000);
+    expect(d.invite?.url).toContain(`client_id=${appId}`);
+    expect(d.invite?.url).toContain("guild_id=987654321098765432");
+    expect(d.invite?.permissions).toContain("Send Messages");
+    expect(d.testServer).toBe("987654321098765432");
+    expect(d.live).toMatchObject({ servers: 3, members: 120, syncs: [{ scope: "global", commands: 6 }] });
+    expect(d.stats.commands).toEqual([
+      expect.objectContaining({ name: "/pay", uses: 2, errors: 1, maxMs: 1500 }),
+      expect.objectContaining({ name: "/daily", uses: 1, errors: 0 }),
+    ]);
+    expect(d.stats.perDay.reduce((n, x) => n + x.uses, 0)).toBe(3);
+
+    // The hook (loaded by Python itself) answers on fd 4: this bot never connected to Discord.
+    const sync = await api.call("projects.discordSync", { id });
+    expect(sync.error?.message).toContain("isn't connected to Discord yet");
+  }, 180_000);
+});

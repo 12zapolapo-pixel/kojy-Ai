@@ -52,6 +52,8 @@ export const BOTCHECK = path.join(path.dirname(new URL(import.meta.url).pathname
 /** check_code's missing-package finder (codecheck.py). */
 export const CODECHECK = path.join(path.dirname(new URL(import.meta.url).pathname), "codecheck.py");
 /** test_discord's fake Discord (discordtest.py). */
+/** Step 32: the Discord hook (kojy_hooks/sitecustomize.py) Python loads at start for start-command bots. */
+export const KOJY_HOOKS = path.join(path.dirname(new URL(import.meta.url).pathname), "kojy_hooks");
 export const DISCORDTEST = path.join(path.dirname(new URL(import.meta.url).pathname), "discordtest.py");
 /** profile_code and benchmark (perftools.py). */
 export const PERFTOOLS = path.join(path.dirname(new URL(import.meta.url).pathname), "perftools.py");
@@ -167,10 +169,14 @@ export function roomLine(e: RoomFeedEvent, now = Date.now()): RoomLine | null {
   }
 }
 
-const ACTIVITY_KINDS = new Set(["chat", "whisper", "reply", "join", "leave", "tip", "emote"]);
+const ACTIVITY_KINDS = new Set(["chat", "whisper", "reply", "join", "leave", "tip", "emote", "command"]);
+
+/** What a running Discord bot last told the hook (step 32). */
+export interface DiscordLive { servers: number | null; members: number | null; seenAt: number | null; syncs: { scope: string; commands: number; at: number }[] }
 
 export class Supervisor {
   private procs = new Map<string, Running>();
+  private discordLive = new Map<string, DiscordLive>();
   private restartTimers = new Map<string, NodeJS.Timeout>();
   private crashStreak = new Map<string, number>();
   /** Starts in a row that failed before the bot ran. */
@@ -358,12 +364,17 @@ export class Supervisor {
       // A start command (not a Highrise bot) runs with bash -c; for a single
       // command bash replaces itself with it, so stop/restart signal the program.
       const { child, kill: signal } = isStartCommand(project.entrypoint)
-        ? spawnAs(uid, "/bin/bash", ["-c", startCommand(project.entrypoint)], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe", "pipe"] })
+        // fd 4 and the Discord hook (step 32): the Discord panel's sync command, and its reports on fd 3.
+        ? spawnAs(uid, "/bin/bash", ["-c", startCommand(project.entrypoint)], {
+          cwd: dir, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
+          env: { ...env, KOJY_ROOM_FD: "4", KOJY_DISCORD_HOOK: "1", PYTHONPATH: [KOJY_HOOKS, env.PYTHONPATH].filter(Boolean).join(":") },
+        })
         // fd 4 (launcher only): the website's room panel sends the bot commands there (step 28).
         : spawnAs(uid, python, [LAUNCHER], { cwd: dir, env: { ...env, KOJY_ROOM_FD: "4" }, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
       const run: Running = { child, signal, startedAt: Date.now(), stopping: false, project: { id: project.id, orgId: project.orgId, ownerId: project.ownerId, name: project.name } };
       this.reports.delete(uuid);
       this.roomFeeds.delete(uuid);
+      this.discordLive.delete(uuid);
       this.readActivity(uuid, run);
       this.tails.set(uuid, []);
       this.procs.set(uuid, run);
@@ -446,6 +457,8 @@ export class Supervisor {
       // Highrise was seen listing this bot in its room: the launcher may count it missing from that list.
       KOJY_EXPECT_LISTED: project.roomListsBot ? "1" : "0",
       ...(process.env.HR_BOTAPI_URL ? { HR_BOTAPI_URL: process.env.HR_BOTAPI_URL } : {}),
+      // Step 32: the optional music server (docker compose --profile music); music bots find it here.
+      ...(process.env.LAVALINK_URL ? { LAVALINK_URL: process.env.LAVALINK_URL, LAVALINK_PASSWORD: process.env.LAVALINK_PASSWORD ?? "" } : {}),
     };
     return Object.assign(env, await this.secrets(project));
   }
@@ -470,8 +483,10 @@ export class Supervisor {
   private record(project: Pick<RunProject, "id" | "orgId">, kind: string, actorId?: string | null, actorName?: string | null, extra?: { amount?: number | null; detail?: string | null }): void {
     this.activity.record({
       orgId: project.orgId, source: "project", sourceId: project.id, kind, actorId: actorId ?? null, actorName: actorName ?? null,
-      amount: kind === "tip" && typeof extra?.amount === "number" ? extra.amount : null,
-      detail: (kind === "chat" || kind === "whisper") && typeof extra?.detail === "string" && /^[!/][a-z][a-z0-9_-]{0,30}$/.test(extra.detail) ? extra.detail : null,
+      // A Discord command (step 32): how long it took (ms) and "ok" or the error's class name.
+      amount: (kind === "tip" || kind === "command") && typeof extra?.amount === "number" ? Math.max(0, Math.min(Math.round(extra.amount), 2_000_000_000)) : null,
+      detail: (kind === "chat" || kind === "whisper") && typeof extra?.detail === "string" && /^[!/][a-z][a-z0-9_-]{0,30}$/.test(extra.detail) ? extra.detail
+        : kind === "command" && typeof extra?.detail === "string" && /^[A-Za-z_]\w{0,39}$/.test(extra.detail) ? extra.detail : null,
     });
   }
 
@@ -499,7 +514,7 @@ export class Supervisor {
     const run = this.procs.get(uuid);
     const pipe = run?.child.stdio[4] as NodeJS.WritableStream | null | undefined;
     if (!run || run.stopping) return Promise.resolve({ ok: false, msg: "The bot isn't running." });
-    if (!pipe) return Promise.resolve({ ok: false, msg: "The room panel works for Highrise bots that KojyAI starts (module:Class), not start commands or bot hosts." });
+    if (!pipe) return Promise.resolve({ ok: false, msg: "This works for bots that run on KojyAI's server, not on a bot host." });
     const req = randomUUID();
     return new Promise((resolve) => {
       const done = (r: RoomReply) => { clearTimeout(timer); this.roomReplies.delete(req); resolve(r); };
@@ -521,6 +536,7 @@ export class Supervisor {
         try {
           const e = JSON.parse(line) as { k?: string; id?: string | null; n?: string | null; a?: number; d?: string };
           if (e.k && ACTIVITY_KINDS.has(e.k)) this.record(run.project, e.k, e.id, e.n, { amount: e.a ?? null, detail: e.d ?? null });
+          if (e.k === "dc_guilds" || e.k === "dc_sync") this.onDiscord(uuid, e.k, e.a ?? 0, e.d ?? "");
           if (e.k === "said" || e.k === "join" || e.k === "leave" || e.k === "tip") this.feed(uuid, e as RoomFeedEvent);
           else if (e.k === "room_reply") this.roomReplies.get(String((e as { req?: unknown }).req))?.(e as unknown as RoomReply);
           if (e.k === "crash" || e.k === "error" || e.k === "presence") this.onReport(uuid, run.project, e);
@@ -528,6 +544,18 @@ export class Supervisor {
       }
     });
     stream.on("error", () => undefined);
+  }
+
+  private onDiscord(uuid: string, kind: "dc_guilds" | "dc_sync", n: number, d: string): void {
+    const live = this.discordLive.get(uuid) ?? { servers: null, members: null, seenAt: null, syncs: [] };
+    if (kind === "dc_guilds") Object.assign(live, { servers: n, members: Number(d) || 0, seenAt: Date.now() });
+    else live.syncs = [{ scope: d.slice(0, 40), commands: n, at: Date.now() }, ...live.syncs].slice(0, 10);
+    this.discordLive.set(uuid, live);
+  }
+
+  /** The running Discord bot's servers, members and command syncs (null when it never reported). */
+  discordState(uuid: string): DiscordLive | null {
+    return this.discordLive.get(uuid) ?? null;
   }
 
   /** The last ~80 console lines of the bot's current/last run. */

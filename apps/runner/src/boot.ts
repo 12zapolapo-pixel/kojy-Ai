@@ -29,6 +29,7 @@ import { Terminals } from "./terminal.js";
 import { GitService } from "./git.js";
 import { startGitWatch } from "./gitWatch.js";
 import { roomAction } from "./roomPanel.js";
+import { discordAction } from "./discordPanel.js";
 import { Inspector } from "./inspect.js";
 import { TestRooms } from "./agent/testRoom.js";
 import { RUNNER_REPLY_PREFIX, TERM_IN_PREFIX } from "@kojyai/shared/projects";
@@ -153,6 +154,7 @@ async function main(): Promise<void> {
       : verified.action === "testroom" ? testRooms.handle(uuid, verified.payload)
       : verified.action === "explain" ? explainError(String(verified.payload?.text ?? "")).then((r) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify(r)))
       : verified.action === "room" ? roomAction(supervisor, uuid, verified.payload ?? {}).then((r) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify(r)))
+      : verified.action === "discord" ? discordAction(db, supervisor, uuid, verified.payload ?? {}).then((r) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify(r)))
       : verified.action === "aitest" ? testLanes().then((results) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify({ results })))
       : supervisor.handle(uuid, verified.action, verified.payload);
     target

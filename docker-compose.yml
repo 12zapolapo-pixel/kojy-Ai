@@ -107,6 +107,17 @@ services:
     stop_grace_period: 15s # bots get SIGTERM, then 10s to exit
     networks: [internal]
 
+  # Optional music server for Discord music bots (step 32): docker compose --profile music up -d,
+  # then set LAVALINK_URL=http://lavalink:2333 and LAVALINK_PASSWORD in .env. Bots get both.
+  lavalink:
+    image: ghcr.io/lavalink-devs/lavalink:4
+    profiles: [music]
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "2333"
+      LAVALINK_SERVER_PASSWORD: ${LAVALINK_PASSWORD:-change-me}
+    networks: [internal]
+
   web:
     build: { context: ., target: web }
     image: kojyai-web

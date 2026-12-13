@@ -120,6 +120,26 @@ const EXTRA_PERMISSIONS: { re: RegExp; bits: bigint }[] = [
   { re: /\bcreate_thread\s*\(/, bits: P(35) | P(38) },                       // Create Public Threads, Send in Threads
 ];
 
+const PERMISSION_NAMES: [number, string][] = [
+  [1, "Kick Members"], [2, "Ban Members"], [4, "Manage Channels"], [6, "Add Reactions"], [10, "View Channels"], [11, "Send Messages"],
+  [13, "Manage Messages"], [14, "Embed Links"], [15, "Attach Files"], [16, "Read Message History"], [27, "Manage Nicknames"],
+  [28, "Manage Roles"], [35, "Create Public Threads"], [38, "Send Messages in Threads"], [40, "Timeout Members"],
+];
+
+/** The permission integer in words, for the invite button. */
+export function permissionNames(permissions: string): string[] {
+  const bits = BigInt(permissions);
+  return PERMISSION_NAMES.filter(([b]) => (bits & P(b)) !== 0n).map(([, n]) => n);
+}
+
+/** A bot token starts with its application id in base64 (no Discord call needed). */
+export function appIdFromToken(token: string): string | null {
+  try {
+    const id = Buffer.from(token.split(".")[0] ?? "", "base64").toString("utf8");
+    return /^\d{17,20}$/.test(id) ? id : null;
+  } catch { return null; }
+}
+
 /** The permissions the bot's code needs, as Discord's permission integer. */
 export function neededPermissions(files: CodeFile[]): string {
   const all = files.map((f) => f.text).join("\n");
