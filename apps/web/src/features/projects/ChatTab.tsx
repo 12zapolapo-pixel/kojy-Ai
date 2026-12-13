@@ -622,7 +622,11 @@ function MessageView({ m, projectId, onResolved, onPanel, onOpenBot, onDraft }: 
   return (
     <div className="flex gap-3">
       <span className="kj-face mt-0.5" style={{ width: 28, height: 28 }} aria-hidden="true" />
-      <div className="max-w-[88%] min-w-0 text-[15px] text-ink leading-relaxed"><RichText text={m.content} /></div>
+      <div className="max-w-[88%] min-w-0 text-[15px] text-ink leading-relaxed">
+        {m.ai?.handoff && <p className="mb-1 text-xs text-amber-700">↪ {m.ai.handoff}</p>}
+        <RichText text={m.content} />
+        {m.ai && <p className="mt-1 text-[11px] text-ink-3" title="The AI that wrote this answer">{m.ai.label}</p>}
+      </div>
     </div>
   );
 }

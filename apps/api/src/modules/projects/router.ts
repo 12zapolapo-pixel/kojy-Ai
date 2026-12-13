@@ -35,7 +35,7 @@ import { listThread, addToThread, agentProgress, noteOwnerEdit } from "./chat.js
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
 import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, type BotCommands, type BotReport } from "@kojyai/shared/projects";
-import { inspectBot, reportAfterUpload, testRoom } from "./runner.js";
+import { askRunner, inspectBot, reportAfterUpload, testRoom } from "./runner.js";
 import { HostApiError, botHostProvider } from "@kojyai/shared/bothost";
 
 /** Undo label for the owner's own edits; one snapshot per editing session of this length. */
@@ -560,6 +560,12 @@ export const projectsRouter = router({
    * circle). Platform-wide, so admins only. Counts come from the runner.
    */
   aiUsage: adminProc.query(async () => readAiUsage(getRedis())),
+  /** Settings → AI's Test button: one tiny request to each model (keys stay on the server). */
+  aiTest: adminProc.mutation(async ({ ctx }) => {
+    const limit = await checkRateLimit(getRedis(), String(ctx.user.id), { windowMs: 3_600_000, maxHits: 10, keyPrefix: "rl:ai-test" });
+    if (!limit.allowed) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: `The AIs were tested many times this hour — try again in ${Math.ceil((limit.retryAfter ?? 60) / 60)} min.` });
+    return askRunner<{ results: { id: string; label: string; ok: boolean; ms: number; error?: string }[] }>("__ai__", "aitest", {}, 30_000);
+  }),
 
   /**
    * Kojy's work log for this bot, newest first: each request, how it ended,

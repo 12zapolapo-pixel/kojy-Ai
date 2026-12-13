@@ -44,12 +44,14 @@ export async function listThread(db: any, thread: string, afterId: number | unde
       // Assistant rows that only carry tool calls have nothing to show.
       .filter((r) => !(r.role === "assistant" && !r.content.trim()))
       .map((r) => {
-        const d = (r.data ?? {}) as { summary?: string; ok?: boolean; card?: unknown; name?: string; diff?: string };
+        const d = (r.data ?? {}) as { summary?: string; ok?: boolean; card?: unknown; name?: string; diff?: string; ai?: { label?: unknown; handoff?: unknown } };
         return {
           id: r.id, role: r.role, kind: r.kind, createdAt: r.createdAt,
           content: r.role === "tool" ? r.content.slice(0, 3000) : r.content,
           summary: d.summary ?? null, ok: d.ok ?? null, tool: d.name ?? null,
           diff: typeof d.diff === "string" ? d.diff.slice(0, 6000) : null,
+          /** Which AI wrote an answer, and a hand-off between AIs since the last answer. */
+          ai: r.role === "assistant" && typeof d.ai?.label === "string" ? { label: d.ai.label, handoff: typeof d.ai.handoff === "string" ? d.ai.handoff : null } : null,
           card: (d.card ?? null) as null | (SecretCard & UiCard & PlanCard & TodoCard & { report?: BotReport; reportId?: number }),
         };
       }),

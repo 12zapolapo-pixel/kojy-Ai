@@ -52,7 +52,9 @@ export function health(models: Model[]): "green" | "amber" | "red" | "grey" {
 const DOT = { green: "bg-emerald-400", amber: "bg-amber-400", red: "bg-red-400", grey: "bg-ink/[0.12]" } as const;
 
 /** The list itself (also used on its own for previews and tests). */
-export function AiUsageList({ data }: { data: AiUsageData }) {
+export interface AiTestResult { id: string; ok: boolean; ms: number; error?: string | undefined }
+
+export function AiUsageList({ data, tests }: { data: AiUsageData; tests?: Record<string, AiTestResult> | undefined }) {
   const totalReq = data.models.reduce((n, m) => n + m.requests, 0);
   const totalTok = data.models.reduce((n, m) => n + m.tokensIn + m.tokensOut, 0);
   const lastUsed = data.models.reduce<Model | null>((best, m) => (m.lastUsedAt && (!best || m.lastUsedAt > (best.lastUsedAt ?? 0)) ? m : best), null);
@@ -83,7 +85,13 @@ export function AiUsageList({ data }: { data: AiUsageData }) {
               <span>{m.requests} {m.requests === 1 ? "request" : "requests"}</span>
               <span title={`${m.tokensIn.toLocaleString()} in · ${m.tokensOut.toLocaleString()} out`}>{formatTokens(m.tokensIn + m.tokensOut)} tokens</span>
               {m.failures > 0 && <span className="text-amber-700">{m.failures} {m.failures === 1 ? "failure" : "failures"}</span>}
+              {m.limitHits > 0 && <span className="text-amber-700">hit its limit {m.limitHits}×</span>}
             </div>
+            {tests?.[m.id] && (
+              <p className={clsx("pl-6 pt-1", tests[m.id]!.ok ? "text-emerald-700" : "text-red-700")}>
+                {tests[m.id]!.ok ? `✅ Test answered in ${tests[m.id]!.ms < 1000 ? `${tests[m.id]!.ms}ms` : `${(tests[m.id]!.ms / 1000).toFixed(1)}s`}` : `❌ ${tests[m.id]!.error ?? "Test failed"}`}
+              </p>
+            )}
           </li>
         ))}
       </ul>

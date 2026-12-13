@@ -497,6 +497,8 @@ export class Agent {
     // A reply that wrongly said Kojy can't do it (held back, never shown or kept), and how many in a row.
     let denial: string | null = null;
     let denials = 0;
+    /** A hand-off between AIs not yet shown to the owner (said with the next words they see). */
+    let handoff: string | undefined;
     // Kojy's final answer, held back once while it reviews what it changed in this request.
     let review: { draft: string; note: string } | null = null;
     try {
@@ -530,6 +532,7 @@ export class Agent {
           }
         }
         const { message, truncated, outputLimit } = answer;
+        if (answer.handoff) handoff = answer.handoff;
         const calls = message.tool_calls ?? [];
         if (!calls.length && !automated && scope.capabilityNudge && denials < MAX_DENIALS && deniesCapability(message.content ?? "")) {
           // "I don't have the tools to do that" — never true here. Not shown to the owner or kept in the chat
@@ -551,7 +554,10 @@ export class Agent {
           if (gate) { review = { draft, note: gate }; stream.end(); continue; }
         }
         review = null;
-        await this.add(scope, "assistant", message.content ?? "", "text", calls.length ? { toolCalls: calls } : undefined);
+        // Which AI wrote it (shown under the answer), and a hand-off since the last words the owner saw.
+        const ai = { ...(answer.label ? { label: answer.label } : {}), ...(handoff && message.content?.trim() ? { handoff } : {}) };
+        if (ai.handoff) handoff = undefined;
+        await this.add(scope, "assistant", message.content ?? "", "text", calls.length || ai.label ? { ...(calls.length ? { toolCalls: calls } : {}), ...(ai.label ? { ai } : {}) } : undefined);
         if (!calls.length) {
           if (nudges < MAX_NUDGES && announcesNextStep(message.content ?? "")) { nudges++; continue; }
           outcome = "done";

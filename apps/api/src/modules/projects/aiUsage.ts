@@ -19,6 +19,8 @@ export interface AiModelUsage {
   tokensIn: number;
   tokensOut: number;
   failures: number;
+  /** Times it hit a rate limit or ran out of quota today. */
+  limitHits: number;
   lastUsedAt: number | null;
   state: AiModelState;
   /** When not ready: seconds until it is tried again. */
@@ -58,6 +60,7 @@ export async function readAiUsage(redis: HashReader | null, now = Date.now()): P
       tokensIn: num(day[`${id}|in`]),
       tokensOut: num(day[`${id}|out`]),
       failures: num(day[`${id}|fail`]),
+      limitHits: num(day[`${id}|limit`]),
       lastUsedAt: day[`${id}|last`] ? num(day[`${id}|last`]) : null,
       state: resting ? (s.kind as AiModelState) : "ready",
       restSeconds: resting ? Math.ceil(((s.coolUntil ?? 0) - now) / 1000) : 0,

@@ -23,12 +23,12 @@ import { FOLDER_KEY, PACKAGE_SITE_RECHECK_KEY, folderId, folderMismatch, type Fo
 import type { PackageSiteStatus } from "./pipErrors.js";
 import { initSandbox, sandboxReport } from "./sandbox.js";
 import { Agent } from "./agent/agent.js";
-import { setUsageSink } from "./agent/groq.js";
+import { setUsageSink, testLanes } from "./agent/groq.js";
 import { Terminals } from "./terminal.js";
 import { GitService } from "./git.js";
 import { Inspector } from "./inspect.js";
 import { TestRooms } from "./agent/testRoom.js";
-import { TERM_IN_PREFIX } from "@kojyai/shared/projects";
+import { RUNNER_REPLY_PREFIX, TERM_IN_PREFIX } from "@kojyai/shared/projects";
 
 const log = createLogger("runner-boot");
 // Errors to Sentry when SENTRY_DSN is set (see @kojyai/shared/error-reporting).
@@ -148,6 +148,7 @@ async function main(): Promise<void> {
       : verified.action === "git" ? git.handle(uuid, verified.payload)
       : verified.action === "inspect" ? inspector.handle(uuid, verified.payload)
       : verified.action === "testroom" ? testRooms.handle(uuid, verified.payload)
+      : verified.action === "aitest" ? testLanes().then((results) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify({ results })))
       : supervisor.handle(uuid, verified.action, verified.payload);
     target
       .catch((err) => log.error({ err, uuid, action: verified.action }, "Control action failed"));

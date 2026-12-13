@@ -72,9 +72,15 @@ for (const key of REQUIRED_ENV) {
 // three works; this matches resolveAIProvider()'s own auto-selection order
 // in packages/engine/src/runtime/AIProvider.ts, so don't hardcode Groq here.
 const AI_PROVIDER_KEYS = ["GROQ_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY"];
+// Kojy (the coder) also runs on Gemini keys and on gateways (LiteLLM, Cerebras…):
+// those alone are enough to start; only the bots' built-in AI replies need one of the three.
+const KOJY_ONLY_KEYS = ["AGENT_API_KEY", "AGENT_API_KEYS", "LITELLM_API_KEY", "CEREBRAS_API_KEY", "SAMBANOVA_API_KEY", "GITHUB_MODELS_API_KEY", "OPENROUTER_API_KEY", "GONKAROUTER_API_KEY"];
 if (!AI_PROVIDER_KEYS.some((key) => process.env[key])) {
-  log.fatal(`Missing required env: at least one of ${AI_PROVIDER_KEYS.join(", ")} must be set. Check .env.example.`);
-  process.exit(1);
+  if (!KOJY_ONLY_KEYS.some((key) => process.env[key])) {
+    log.fatal(`Missing required env: at least one AI key must be set (${[...AI_PROVIDER_KEYS, ...KOJY_ONLY_KEYS].join(", ")}). Check .env.example.`);
+    process.exit(1);
+  }
+  log.warn(`Only Kojy's AI keys are set: bots' built-in AI replies need one of ${AI_PROVIDER_KEYS.join(", ")}.`);
 }
 
 // SECURITY FIX (L-29): Stripe credentials were never checked at startup. A missing

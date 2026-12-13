@@ -6,6 +6,7 @@
  *   Account   — your details from auth.me (read-only; there is no update endpoint yet)
  *   Plan      — billing, only when it's switched on (system.features.billing)
  *   Security  — change password (signs out every device, by design) and sign out here
+ *   AI        — admins: each AI model, today's use, and a Test button (keys are never shown)
  *   Your data — download everything (gdpr.exportMyData) or delete the account
  *               (gdpr.eraseMyData, which requires a typed confirmation phrase)
  *
@@ -19,13 +20,15 @@ import { getQueryKey } from "@trpc/react-query";
 import { trpc, trpcClient } from "../../lib/trpc";
 import { useAuthStore } from "../../state/authStore";
 import clsx from "clsx";
+import { AiSettings } from "./AiSettings";
 
-type Tab = "account" | "billing" | "security" | "data";
+type Tab = "account" | "billing" | "security" | "ai" | "data";
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "account",  label: "Account",        icon: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5" },
   { id: "billing",  label: "Plan & billing", icon: "M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18M7 15h4" },
   { id: "security", label: "Security",       icon: "M5 11h14v9H5zM8 11V8a4 4 0 0 1 8 0v3" },
+  { id: "ai",       label: "AI",             icon: "M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM10 10h4v4h-4z" },
   { id: "data",     label: "Your data",      icon: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" },
 ];
 
@@ -36,7 +39,8 @@ export default function SettingsPage() {
   const user = useAuthStore((s) => s.user);
   // Billing is optional (Stripe off by default): hide the section unless it's on.
   const features = trpc.system.features.useQuery(undefined, { staleTime: 5 * 60_000 });
-  const tabs = TABS.filter((t) => t.id !== "billing" || features.data?.billing);
+  const isAdmin = user?.role === "admin" || user?.role === "superadmin";
+  const tabs = TABS.filter((t) => (t.id !== "billing" || features.data?.billing) && (t.id !== "ai" || isAdmin));
 
   return (
     <div className="h-full overflow-y-auto">
@@ -58,6 +62,7 @@ export default function SettingsPage() {
             {tab === "account"  && <AccountSettings user={user} />}
             {tab === "billing"  && features.data?.billing && <BillingSettings user={user} />}
             {tab === "security" && <SecuritySettings />}
+            {tab === "ai"       && isAdmin && <AiSettings />}
             {tab === "data"     && <DataSettings />}
           </div>
         </div>

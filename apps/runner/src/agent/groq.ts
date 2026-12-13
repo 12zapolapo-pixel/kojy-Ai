@@ -429,7 +429,7 @@ export function setUsageSink(sink: UsageSink | null): void {
     .catch(() => undefined);
 }
 
-function recordUsage(lane: Lane, d: { req?: number; tokensIn?: number; tokensOut?: number; fail?: number }): void {
+function recordUsage(lane: Lane, d: { req?: number; tokensIn?: number; tokensOut?: number; fail?: number; limit?: number }): void {
   if (!usageSink) return;
   const key = usageKey();
   const sink = usageSink;
@@ -438,13 +438,29 @@ function recordUsage(lane: Lane, d: { req?: number; tokensIn?: number; tokensOut
   if (d.tokensIn) ops.push(sink.hincrby(key, `${lane.id}|in`, d.tokensIn));
   if (d.tokensOut) ops.push(sink.hincrby(key, `${lane.id}|out`, d.tokensOut));
   if (d.fail) ops.push(sink.hincrby(key, `${lane.id}|fail`, d.fail));
+  if (d.limit) ops.push(sink.hincrby(key, `${lane.id}|limit`, d.limit));
   ops.push(sink.hset(key, `${lane.id}|last`, String(Date.now())));
   ops.push(sink.expire(key, 8 * 24 * 3600));
   void Promise.all(ops).catch(() => undefined);
 }
 
+/** The latest reason each lane was rested, and when: a request reports the hand-offs that happened during it. */
+const lastCool = new Map<string, { why: string; at: number }>();
+/** "Gemini gemini-2.5-flash (key 2)" → "Gemini gemini-2.5-flash". */
+export const shortLabel = (label: string) => label.replace(/ \(key \d+\)$/, "");
+
+/** "Mistral hit its limit, Gemini took over." — from the lanes rested since `since`. */
+export function handoffText(failed: { label: string; why: string }[], took: string): string | undefined {
+  const f = failed[0];
+  if (!f) return undefined;
+  const what = f.why.startsWith(f.label) ? f.why.slice(f.label.length).trim() : f.why;
+  return `${shortLabel(f.label)} ${what}${failed.length > 1 ? ` (and ${failed.length - 1} more)` : ""}, ${shortLabel(took)} took over.`;
+}
+
 const cool = (lane: Lane, ms: number, why: string, kind: CoolKind = "error") => {
   coolUntil.set(lane.id, Date.now() + ms);
+  lastCool.set(lane.id, { why, at: Date.now() });
+  if (kind === "rate_limited" || kind === "out_of_quota") recordUsage(lane, { limit: 1 });
   log.warn({ lane: lane.label, minutes: Math.round(ms / 60_000) }, `${why} — trying the next AI`);
   recordUsage(lane, { fail: 1 });
   publishLane(lane, kind, why);
@@ -535,6 +551,10 @@ export interface ChatResult {
   truncated: boolean;
   /** The output limit (tokens) the answering AI had for this step. */
   outputLimit: number;
+  /** Which AI answered, for people ("Mistral mistral-large-latest"); never a key. */
+  label?: string;
+  /** Set when another AI failed during this request and this one took over: what happened. */
+  handoff?: string | undefined;
 }
 
 type Completion = { choices?: { message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: unknown }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
@@ -619,6 +639,7 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
   const sizeOf = (l: Lane) => input + outOf(l);
   const fits = (l: Lane) => outOf(l) > 0 && !tooBig.has(l.id);
   let firstRejection = "";
+  const startedAt = Date.now();
 
   /** Each lane gets a couple of tries per request; waiting for one doesn't use them up. */
   const maxAttempts = LANES.length * 2 + 4;
@@ -748,7 +769,10 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
       if (cutOff) log.warn({ lane: lane.label, outputLimit: out, brokenCalls: broken }, "Answer was cut off at its output limit");
       return {
         message: { role: "assistant", content, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
-        model: lane.model, truncated: cutOff, outputLimit: out,
+        model: lane.model, truncated: cutOff, outputLimit: out, label: shortLabel(lane.label),
+        handoff: handoffText(LANES.filter((l) => l !== lane && (lastCool.get(l.id)?.at ?? 0) >= startedAt)
+          .sort((a, b) => lastCool.get(a.id)!.at - lastCool.get(b.id)!.at)
+          .map((l) => ({ label: l.label, why: lastCool.get(l.id)!.why })), lane.label),
       };
     }
 
@@ -850,4 +874,31 @@ export function historyBudget(small: number, large: number): number {
 /** Which lanes are configured (for the health check and tests). */
 export function configuredLanes(): string[] {
   return LANES.map((l) => l.label);
+}
+
+export interface LaneTest { id: string; label: string; ok: boolean; ms: number; error?: string }
+
+/**
+ * Settings → AI's Test button: one tiny request to every configured model, all
+ * at once. A failure here doesn't rest the model; it only reports what it said.
+ */
+export async function testLanes(timeoutMs = 20_000): Promise<LaneTest[]> {
+  return Promise.all(LANES.map(async (lane): Promise<LaneTest> => {
+    const started = Date.now();
+    const done = (ok: boolean, error?: string): LaneTest => ({ id: lane.id, label: lane.label, ok, ms: Date.now() - started, ...(error ? { error: error.slice(0, 200) } : {}) });
+    try {
+      const res = await fetch(`${lane.base}/chat/completions`, {
+        method: "POST",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { "content-type": "application/json", authorization: `Bearer ${lane.key}` },
+        body: JSON.stringify({ model: lane.model, messages: [{ role: "user", content: "Reply with the word OK." }], max_tokens: lane.thinks ? 256 : 8 }),
+      });
+      if (res.ok) { recordUsage(lane, { req: 1 }); return done(true); }
+      const text = await res.text().catch(() => "");
+      const msg = (() => { try { const j = JSON.parse(text) as { error?: { message?: string } | string; message?: string }; return typeof j.error === "string" ? j.error : j.error?.message ?? j.message; } catch { return undefined; } })();
+      return done(false, `${res.status === 429 ? "At its limit" : res.status === 401 || res.status === 403 ? "Key refused" : `Error ${res.status}`}${msg ? `: ${msg}` : ""}`);
+    } catch (err) {
+      return done(false, err instanceof Error && err.name === "TimeoutError" ? `No answer within ${timeoutMs / 1000}s` : `Couldn't be reached (${(err as Error).message})`);
+    }
+  }));
 }
