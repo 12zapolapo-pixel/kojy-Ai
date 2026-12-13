@@ -122,12 +122,12 @@ export function NewBot() {
                 {picked && <button type="button" onClick={() => setTemplateId(null)} className="py-1.5 text-sm font-semibold text-co-ink hover:underline">Clear choice</button>}
               </div>
               {templates.isLoading && <p className="text-sm text-ink-2">Loading the ready-made bots…</p>}
-              {(["highrise", "discord"] as const).map((platform) => {
+              {(["highrise", "discord", "telegram"] as const).map((platform) => {
                 const list = templates.data?.filter((t) => (t.platform ?? "highrise") === platform) ?? [];
                 if (!list.length) return null;
                 return (
               <div key={platform} className="mb-4">
-              <h3 className="mb-2 text-[13px] font-semibold uppercase tracking-wide text-ink-2">{platform === "discord" ? "Discord bots" : "Highrise bots"}</h3>
+              <h3 className="mb-2 text-[13px] font-semibold uppercase tracking-wide text-ink-2">{platform === "discord" ? "Discord bots" : platform === "telegram" ? "Telegram bots" : "Highrise bots"}</h3>
               <div className="grid gap-2.5 grid-cols-[repeat(auto-fill,minmax(min(100%,200px),1fr))]">
                 {list.map((t) => {
                   const on = templateId === t.id;

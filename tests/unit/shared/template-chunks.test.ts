@@ -39,7 +39,7 @@ describe("chunks() in the starter bots", () => {
   });
 
   it("every starter bot carries the new version", () => {
-    expect(BOT_TEMPLATES).toHaveLength(26);
+    expect(BOT_TEMPLATES).toHaveLength(27);
     for (const t of BOT_TEMPLATES.filter((x) => x.platform === "highrise")) expect(t.files["bot.py"]).toContain('cut = part.rfind(" ", 0, size + 1)');
   });
 });

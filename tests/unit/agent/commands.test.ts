@@ -178,7 +178,7 @@ def menu(message): pass
   it("every starter bot: its real commands, owner-only ones and usage", () => {
     const root = path.resolve(__dirname, "../../../packages/shared/templates");
     const all: Record<string, string[]> = {};
-    for (const t of readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== "discord")) {
+    for (const t of readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== "discord" && d.name !== "telegram")) {
       const list = commands(path.join(root, t.name));
       expect(list.platform, t.name).toBe("highrise");
       all[t.name] = list.commands.map((c) => `${c.usage ?? c.name}${c.restricted ? " (owner)" : ""}`);

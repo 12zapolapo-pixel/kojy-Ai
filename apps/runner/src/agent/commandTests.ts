@@ -145,7 +145,13 @@ export async function testAllCommands(ctx: ToolContext, only?: string[]): Promis
   if (!entry) return report("The bot has no entrypoint yet (set_entrypoint), so it can't be started.", []);
 
   if (list.platform === "telegram") {
-    return report(null, cmds.map((c) => result(c, c.name, "untestable", [], "There's no fake Telegram yet: test it in Telegram itself.")));
+    // Step 33: each command as a message in the fake Telegram's test group, sent by an admin.
+    const target = pythonTarget(entry);
+    if (!target) return report("A Telegram bot is started with a command like run: python main.py (set_entrypoint).", []);
+    const sent = cmds.map((c) => (c.name.startsWith("/") ? c.name : `/${c.name}`));
+    const { events, raw } = await runDiscordSteps(ctx, target, sent.map((command) => ({ command, user: "tester" })), Math.min(40_000 + cmds.length * 3_000, 300_000), "telegram");
+    const judged = judgeDiscordCommands(cmds, sent, events, raw);
+    return report(judged.startProblem, judged.results);
   }
 
   if (list.platform === "discord") {

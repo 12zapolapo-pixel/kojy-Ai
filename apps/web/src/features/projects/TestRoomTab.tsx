@@ -55,7 +55,7 @@ export function TestRoomTab({ projectId }: { projectId: string }) {
     <div className="h-full flex flex-col min-h-0 text-sm">
       <div className="flex flex-wrap items-center gap-2 p-3 border-b border-line">
         <span className={clsx("w-2 h-2 rounded-full", running ? "bg-emerald-500" : "bg-ink-3/40")} />
-        <span className="text-ink-2">{running ? `Test room running${platform ? ` (${platform === "discord" ? "fake Discord" : "fake Highrise room"})` : ""}` : "Test room stopped"}</span>
+        <span className="text-ink-2">{running ? `Test room running${platform ? ` (${platform === "discord" ? "fake Discord" : platform === "telegram" ? "fake Telegram" : "fake Highrise room"})` : ""}` : "Test room stopped"}</span>
         <div className="ml-auto flex gap-2">
           {!running && <button className="px-3 py-1.5 rounded-lg bg-co text-white disabled:opacity-50" disabled={!!busy} onClick={() => { void act("start", () => trpcClient.projects.testRoomStart.mutate({ id: projectId })); }}>{busy === "start" ? "Starting…" : "Start test room"}</button>}
           {Number(state.steps ?? 0) > 0 && <button className="px-3 py-1.5 rounded-lg border border-line-strong disabled:opacity-50" disabled={!!busy} title="Start again on the code as it is now and do the same steps" onClick={() => { void act("replay", () => trpcClient.projects.testRoomReplay.mutate({ id: projectId })); }}>Replay</button>}
@@ -75,12 +75,14 @@ export function TestRoomTab({ projectId }: { projectId: string }) {
         <div className="border-t border-line p-3 space-y-2">
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="text-ink-3">Act as</span>
-            {(platform === "discord" ? DISCORD_USERS : HIGHRISE_USERS).map((u) => (
+            {(platform === "discord" || platform === "telegram" ? DISCORD_USERS : HIGHRISE_USERS).map((u) => (
               <button key={u} onClick={() => setUser(u)} aria-pressed={user === u}
                 className={clsx("px-2 py-0.5 rounded-full border", user === u ? "border-co bg-co/10 text-co-ink" : "border-line-strong text-ink-2")}>{u}</button>
             ))}
           </div>
-          {platform === "discord" ? <DiscordControls projectId={projectId} onSend={(e) => void send(e)} /> : <HighriseControls onSend={(e) => void send(e)} />}
+          {platform === "discord" ? <DiscordControls projectId={projectId} onSend={(e) => void send(e)} />
+            : platform === "telegram" ? <TelegramControls onSend={(e) => void send(e)} />
+            : <HighriseControls onSend={(e) => void send(e)} />}
         </div>
       )}
     </div>
@@ -116,6 +118,30 @@ function HighriseControls({ onSend }: { onSend: (e: Event) => void }) {
         {EMOTES.map((e) => <button key={e} className="px-2.5 py-1 rounded-lg border border-line-strong" onClick={() => onSend({ type: "emote", emote: e })}>{e.replace(/^(emote|dance)-/, "")}</button>)}
       </div>
     </>
+  );
+}
+
+/** Step 33: the fake Telegram's test group — a command or message, optionally as a reply to someone. */
+function TelegramControls({ onSend }: { onSend: (e: Event) => void }) {
+  const [text, setText] = useState("");
+  const [replyTo, setReplyTo] = useState("");
+  const go = () => {
+    const t = text.trim();
+    if (!t) return;
+    onSend({ ...(t.startsWith("/") ? { command: t } : { message: t }), ...(replyTo ? { reply_to: replyTo } : {}) });
+    setText("");
+  };
+  return (
+    <div className="flex flex-wrap gap-2">
+      <input value={text} onChange={(e) => setText(e.target.value)} aria-label="Send in the test group"
+        onKeyDown={(e) => { if (e.key === "Enter") go(); }}
+        placeholder="A command like /start, or a message" className="flex-1 min-w-[200px] px-3 py-2 rounded-lg border border-line-strong bg-transparent" />
+      <select value={replyTo} onChange={(e) => setReplyTo(e.target.value)} aria-label="Reply to" className="px-2 py-2 rounded-lg border border-line-strong bg-transparent text-sm">
+        <option value="">Not a reply</option>
+        {["amy", "bob"].map((u) => <option key={u} value={u}>Replying to {u}</option>)}
+      </select>
+      <button onClick={go} disabled={!text.trim()} className="px-3 py-2 rounded-lg bg-co text-white disabled:opacity-50">Send</button>
+    </div>
   );
 }
 
@@ -179,7 +205,7 @@ function Timeline({ lines, platform, onClick, onAskKojy, running }: {
   }, [lines]);
   return (
     <div className="flex-1 min-h-0 overflow-auto p-3 space-y-1.5" role="log" aria-label="Test room">
-      {!lines.length && <p className="text-ink-3">Start the test room to try the bot yourself: a copy runs in a fake {platform === "discord" ? "Discord server" : "room"}, so nothing real changes.</p>}
+      {!lines.length && <p className="text-ink-3">Start the test room to try the bot yourself: a copy runs in a fake {platform === "discord" ? "Discord server" : platform === "telegram" ? "Telegram group" : "room"}, so nothing real changes.</p>}
       {groups.map(({ key, line, extra }) => {
         if (line.kind === "discord") return <DiscordLine key={key} e={line.data ?? {}} onClick={onClick} onAskKojy={onAskKojy} running={running} />;
         if (line.kind === "error") {

@@ -134,6 +134,7 @@ describe("import from anywhere (step 27)", () => {
 describe.each([
   ["the new Highrise starters (step 29)", ["radio", "teleport", "casino", "vip", "follow", "tipgoal", "quests", "leveling", "giveaway"]],
   ["the Discord starters (step 31)", ["moderation", "economy", "tickets", "leveling", "welcome", "polls", "roles", "music"].map((x) => `discord-${x}`)],
+  ["the Telegram starter (step 33)", ["telegram-group"]],
 ])("%s", (_name, STARTERS) => {
   const made: string[] = [];
   afterAll(async () => { if (up) for (const id of made) await api.call("projects.delete", { id }); });
@@ -148,9 +149,9 @@ describe.each([
     await Promise.all(made.map((id) => api.call("projects.runReport", { id })));
     const cards = await Promise.all(made.map((id) => waitFor("the report card", () => api.query<{ running: boolean; report: { reds: number; sections: { title: string; lines: { mark: string; text: string }[] }[] } | null }>("projects.report", { id }).then((x) => x.data),
       (d) => !!d && !d.running && !!d.report, 420_000, 5000))); // many at once: stay under the API's rate limit
-    // The owner's own token is the one red a new Discord bot may have: nothing else.
+    // The owner's own token is the one red a new Discord or Telegram bot may have: nothing else.
     const reds = Object.fromEntries(cards.map((c, i) => [STARTERS[i], c.report!.sections.flatMap((s) => s.lines.filter((l) => l.mark === "bad").map((l) => `${s.title}: ${l.text}`))
-      .filter((r) => r !== "Secrets: DISCORD_TOKEN not set")]));
+      .filter((r) => r !== "Secrets: DISCORD_TOKEN not set" && r !== "Secrets: TELEGRAM_TOKEN not set")]));
     expect(reds).toEqual(Object.fromEntries(STARTERS.map((id) => [id, []])));
   }, 480_000);
 });

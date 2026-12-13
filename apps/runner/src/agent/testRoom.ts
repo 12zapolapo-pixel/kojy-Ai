@@ -24,9 +24,10 @@ import { roomTests } from "@kojyai/db/schema";
 import { RUNNER_REPLY_PREFIX, isStartCommand, projectDir } from "@kojyai/shared/projects";
 import { createLogger } from "../logger.js";
 import { grantDir, sandboxUid, spawnAs } from "../sandbox.js";
-import { DISCORDTEST, LAUNCHER } from "../supervisor.js";
+import { DISCORDTEST, LAUNCHER, TELEGRAMTEST } from "../supervisor.js";
 import { normalizeEvents, startLiveRoom, type LiveRoom, type RoomEvent } from "./mockRoom.js";
-import { cleanDiscordSteps, pythonTarget, type DiscordStep, type ToolContext } from "./tools.js";
+import { cleanDiscordSteps, cleanTelegramSteps, projectCodeFiles, pythonTarget, type DiscordStep, type ToolContext } from "./tools.js";
+import { platformOf } from "./report.js";
 
 const log = createLogger("testroom");
 export const TEST_ROOM_IDLE_MS = 10 * 60_000;
@@ -50,7 +51,7 @@ export interface TestRoomLine {
 
 interface Session {
   id: string;
-  platform: "highrise" | "discord";
+  platform: "highrise" | "discord" | "telegram";
   /** What the owner did, in order (for replay and save). */
   done: Array<RoomEvent | DiscordStep>;
   lastActive: number;
@@ -113,8 +114,8 @@ export class TestRooms {
       }
       case "send": {
         if (!s) return { ok: false, message: "The test room isn't running. Start it first." };
-        const event = s.platform === "highrise" ? normalizeEvents([p.event])[0] : cleanDiscordSteps([p.event])[0];
-        if (!event || (s.platform === "discord" && Object.keys(event).length <= 1)) return { ok: false, message: "That isn't something the test room can do." };
+        const event = s.platform === "highrise" ? normalizeEvents([p.event])[0] : s.platform === "telegram" ? cleanTelegramSteps([p.event])[0] : cleanDiscordSteps([p.event])[0];
+        if (!event || (s.platform !== "highrise" && Object.keys(event).length <= 1)) return { ok: false, message: "That isn't something the test room can do." };
         s.lastActive = Date.now();
         s.done.push(event);
         s.send(event);
@@ -149,8 +150,8 @@ export class TestRooms {
     if (!ctx) return { ok: false, message: "Bot not found." };
     const entry = ctx.project.entrypoint;
     if (!entry) return { ok: false, message: "Set what starts the bot first (Kojy can do it)." };
-    const platform: Session["platform"] = isStartCommand(entry) ? "discord" : "highrise";
-    if (platform === "discord" && !pythonTarget(entry)) return { ok: false, message: "The test room runs Highrise bots and Python Discord bots for now." };
+    const platform: Session["platform"] = !isStartCommand(entry) ? "highrise" : platformOf(entry, projectCodeFiles(uuid)) === "telegram" ? "telegram" : "discord";
+    if (platform !== "highrise" && !pythonTarget(entry)) return { ok: false, message: "The test room runs Highrise bots and Python Discord and Telegram bots for now." };
 
     await this.redis.del(testRoomKey(uuid)).catch(() => undefined);
     const id = randomUUID();
@@ -185,12 +186,13 @@ export class TestRooms {
       });
     } else {
       // Never the real token: the fake Discord doesn't need one, and the bot must not log in a second time.
-      Object.assign(env, { DISCORD_TOKEN: "kojy-test-token", DISCORD_BOT_TOKEN: "kojy-test-token", KOJY_DISCORD_TEST: JSON.stringify({ steps: [], serve: true }), PYTHONUNBUFFERED: "1" });
+      if (platform === "telegram") Object.assign(env, { TELEGRAM_TOKEN: "123456:kojy-test-token", TELEGRAM_BOT_TOKEN: "123456:kojy-test-token", BOT_TOKEN: "123456:kojy-test-token", KOJY_TELEGRAM_TEST: JSON.stringify({ steps: [], serve: true }), PYTHONUNBUFFERED: "1" });
+      else Object.assign(env, { DISCORD_TOKEN: "kojy-test-token", DISCORD_BOT_TOKEN: "kojy-test-token", KOJY_DISCORD_TEST: JSON.stringify({ steps: [], serve: true }), PYTHONUNBUFFERED: "1" });
       delete env.KOJY_ENTRY;
       const work = mkdtempSync(path.join(tmpdir(), "kojy-discord-room-"));
       cpSync(dir, work, { recursive: true, filter: (src) => !/[/\\](\.git|node_modules|__pycache__)$/.test(src) });
       grantDir(work, uid);
-      const { child, kill } = spawnAs(uid, python, [DISCORDTEST, ...pythonTarget(entry)!], { cwd: work, env: { ...env, HOME: work }, stdio: ["pipe", "pipe", "pipe"] });
+      const { child, kill } = spawnAs(uid, python, [platform === "telegram" ? TELEGRAMTEST : DISCORDTEST, ...pythonTarget(entry)!], { cwd: work, env: { ...env, HOME: work }, stdio: ["pipe", "pipe", "pipe"] });
       let buf = "";
       child.stdout?.on("data", (chunk: Buffer) => {
         buf += chunk.toString("utf8");

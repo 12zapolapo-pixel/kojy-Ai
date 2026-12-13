@@ -54,6 +54,8 @@ export const CODECHECK = path.join(path.dirname(new URL(import.meta.url).pathnam
 /** test_discord's fake Discord (discordtest.py). */
 /** Step 32: the Discord hook (kojy_hooks/sitecustomize.py) Python loads at start for start-command bots. */
 export const KOJY_HOOKS = path.join(path.dirname(new URL(import.meta.url).pathname), "kojy_hooks");
+/** test_telegram's fake Telegram (telegramtest.py, step 33). */
+export const TELEGRAMTEST = path.join(path.dirname(new URL(import.meta.url).pathname), "telegramtest.py");
 export const DISCORDTEST = path.join(path.dirname(new URL(import.meta.url).pathname), "discordtest.py");
 /** profile_code and benchmark (perftools.py). */
 export const PERFTOOLS = path.join(path.dirname(new URL(import.meta.url).pathname), "perftools.py");

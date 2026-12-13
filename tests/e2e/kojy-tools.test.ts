@@ -16,7 +16,15 @@ const test = up ? it : it.skip;
 
 let api: ApiClient;
 let cleanup = async () => undefined as void;
-const bots: Record<"highrise" | "discord", string> = { highrise: "", discord: "" };
+const bots: Record<"highrise" | "discord" | "telegram", string> = { highrise: "", discord: "", telegram: "" };
+const TELEGRAM_BOT = `import os
+from telegram.ext import Application, CommandHandler
+async def start(update, context):
+    await update.message.reply_text("hello from telegram")
+app = Application.builder().token(os.environ["TELEGRAM_TOKEN"]).build()
+app.add_handler(CommandHandler("start", start))
+app.run_polling()
+`;
 
 interface Step {
   tool: string;
@@ -150,6 +158,11 @@ const GROUPS: Group[] = [
       { tool: "request_secrets", args: { secrets: [{ name: "DISCORD_TOKEN", description: "Your bot's token, from the Discord developer portal → Bot → Reset Token." }] }, ok: null },
     ],
   },
+  {
+    name: "Telegram", bot: "telegram", steps: [
+      { tool: "test_telegram", args: { steps: [{ command: "/start" }], expect: ["hello from telegram"] }, match: /fake Telegram: no errors/ },
+    ],
+  },
 ];
 
 beforeAll(async () => {
@@ -172,6 +185,12 @@ beforeAll(async () => {
   await api.call("projects.writeFile", { id: bots.discord, path: "main.py", content: DISCORD_BOT });
   await api.call("projects.writeFile", { id: bots.discord, path: "requirements.txt", content: "discord.py\n" });
   await api.call("projects.update", { id: bots.discord, entrypoint: "run: python main.py" });
+  const tg = await api.call<{ id: string }>("projects.create", { name: "E2E Telegram" });
+  if (tg.error) throw new Error(tg.error.message);
+  bots.telegram = tg.data.id;
+  await api.call("projects.writeFile", { id: bots.telegram, path: "main.py", content: TELEGRAM_BOT });
+  await api.call("projects.writeFile", { id: bots.telegram, path: "requirements.txt", content: "python-telegram-bot>=21,<23\n" });
+  await api.call("projects.update", { id: bots.telegram, entrypoint: "run: python main.py" });
 });
 afterAll(async () => { if (up) await cleanup(); });
 

@@ -191,7 +191,7 @@ export async function runStudioTool(name: string, args: Record<string, unknown>,
         await ctx.db.insert(projectMessages).values({
           thread: `project:${row!.id}`, projectId: row!.id, role: "user", kind: "text",
           content: template
-            ? `This bot was created from the ${template.name} template. What I want: ${description}\n\nChange the template to match (plan first if it's a big change), test it ${template.platform === "discord" ? "in the fake Discord (test_discord)" : "in the fake room"}, then ask me for the secrets it needs.`
+            ? `This bot was created from the ${template.name} template. What I want: ${description}\n\nChange the template to match (plan first if it's a big change), test it ${template.platform === "discord" ? "in the fake Discord (test_discord)" : template.platform === "telegram" ? "in the fake Telegram (test_telegram)" : "in the fake room"}, then ask me for the secrets it needs.`
             : `Build a new Highrise bot called "${name}": ${description}\n\nStart small: write a working first version (Python, highrise-bot-sdk), set the entrypoint, check it and test it in the fake room. Then ask me for the secrets it needs (at least HIGHRISE_ROOM_ID and HIGHRISE_BOT_TOKEN).`,
         });
         ctx.startBotChat(uuid);

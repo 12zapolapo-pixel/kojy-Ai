@@ -19,7 +19,7 @@ import {
   pickMemories, normalizeNote, lineDiff, listSnapshots, restoreSnapshot,
 } from "@kojyai/shared/projects";
 import type { Supervisor } from "../supervisor.js";
-import { BOTCHECK, CODECHECK, DISCORDTEST, LAUNCHER } from "../supervisor.js";
+import { BOTCHECK, CODECHECK, DISCORDTEST, LAUNCHER, TELEGRAMTEST } from "../supervisor.js";
 import { RADIO_MODULE, radioHowTo } from "./radioTool.js";
 import { testAllCommands } from "./commandTests.js";
 import { runReport } from "./report.js";
@@ -120,6 +120,16 @@ export const TOOL_SPECS: ToolSpec[] = [
       expect: { type: "array", items: { type: "string" }, description: "texts the replies/actions must contain, e.g. [\"Welcome\"]" },
       seconds: { type: "integer" },
     }),
+  fn("test_telegram", "Test a Telegram bot (python-telegram-bot v20+) in a fake group, no token needed: shows its replies and buttons, what it did (bans, deleted messages…), and errors with tracebacks. Use it after every change to a Telegram bot.",
+    {
+      steps: { type: "array", description: "up to 12, in order, e.g. [{command:'/start'}, {command:'/menu'}, {click:'Rules'}, {command:'/warn spam', reply_to:'bob'}, {message:'hi', user:'bob', admin:false}, {member_join:'carol'}]",
+        items: { type: "object", properties: {
+          command: str("'/warn spamming'"), message: str("plain message"), click: str("button on the bot's last message"),
+          member_join: str("name"), reply_to: str("the command replies to this user's message"), chat: str("'private' for a private chat (default: the test group)"),
+          user: str("default tester"), admin: { type: "boolean", description: "false = plain member (default: group admin)" },
+        } } },
+      expect: { type: "array", items: { type: "string" }, description: "texts the replies or actions must contain" },
+    }, ["steps"]),
   fn("test_discord", "Test a Discord bot (discord.py) in a fake server, no token needed: shows its replies, what it did (roles, kicks…), cogs that failed to load, and errors with tracebacks. Use it after every change to a Discord bot.",
     {
       steps: { type: "array", description: "up to 12, in order, e.g. [{slash:'poll'}, {click:'Yes', user:'amy'}, {message:'hi'}, {member_join:'bob'}]",
@@ -272,7 +282,26 @@ export function pythonTarget(entrypoint: string): string[] | null {
 export interface DiscordEvent { kind: string; step?: number; where?: string; content?: string; embeds?: string[]; ephemeral?: boolean; error?: string; note?: string; known?: string[]; slash?: string[]; prefix?: string[]; view?: string; buttons?: string[]; file?: boolean; cogs?: string[]; failed_cogs?: string[] }
 
 /** One test_discord step, as discordtest.py takes it. */
-export interface DiscordStep { slash?: string; command?: string; message?: string; click?: string; value?: string; modal?: Record<string, string>; member_join?: string; reaction?: string; args?: object; user: string; admin?: boolean }
+export interface DiscordStep { slash?: string; command?: string; message?: string; click?: string; value?: string; modal?: Record<string, string>; member_join?: string; reaction?: string; args?: object; user: string; admin?: boolean;
+  /** Telegram only: the command replies to this user's message; a private chat instead of the test group. */
+  reply_to?: string; chat?: "private" }
+
+/** test_telegram's steps (telegramtest.py): commands, messages, button clicks and joins. */
+export function cleanTelegramSteps(raw: unknown): DiscordStep[] {
+  return (Array.isArray(raw) ? raw : []).slice(0, 12).map((x) => {
+    const o = (x ?? {}) as Args;
+    const step: DiscordStep = { user: (s(o.user) || "tester").slice(0, 32) };
+    const cmd = s(o.command);
+    if (cmd) step.command = (cmd.startsWith("/") ? cmd : `/${cmd}`).slice(0, 2000);
+    if (s(o.message)) step.message = s(o.message).slice(0, 2000);
+    if (s(o.click)) step.click = s(o.click).slice(0, 100);
+    if (s(o.member_join)) step.member_join = s(o.member_join).slice(0, 32);
+    if (s(o.reply_to)) step.reply_to = s(o.reply_to).slice(0, 32);
+    if (o.chat === "private") step.chat = "private";
+    if (o.admin === false) step.admin = false;
+    return step;
+  }).filter((x) => x.command || x.message || x.click || x.member_join);
+}
 
 /** The steps the AI gave, cleaned up (unknown keys dropped, sizes capped). */
 export function cleanDiscordSteps(raw: unknown): DiscordStep[] {
@@ -299,7 +328,7 @@ export function cleanDiscordSteps(raw: unknown): DiscordStep[] {
 function discordStepLabel(st: DiscordStep): string {
   const what = st.slash ? `/${st.slash}` : st.command ? st.command : st.message ? `message "${st.message}"` : st.click ? `click "${st.click}"${st.value ? ` (${st.value})` : ""}`
     : st.modal ? "submit the form" : st.member_join ? `${st.member_join} joins` : st.reaction ? `react ${st.reaction}` : "?";
-  return st.member_join ? `${what}:` : `${what} (as ${st.user}${st.admin === false ? ", a plain member" : ""}):`;
+  return st.member_join ? `${what}:` : `${what} (as ${st.user}${st.admin === false ? ", a plain member" : ""}${st.reply_to ? `, replying to ${st.reply_to}` : ""}${st.chat === "private" ? ", in a private chat" : ""}):`;
 }
 
 /** run_command and run_python follow the Shell's rule: refused without the sandbox, unless it was turned off on purpose. */
@@ -356,20 +385,21 @@ async function discordTest(ctx: ToolContext, args: Args): Promise<ToolResult> {
 }
 
 /** Runs steps against the fake Discord in a copy of the project: its events and the raw output. */
-export async function runDiscordSteps(ctx: ToolContext, target: string[], steps: DiscordStep[], timeoutMs: number): Promise<{ events: DiscordEvent[]; raw: string }> {
+export async function runDiscordSteps(ctx: ToolContext, target: string[], steps: DiscordStep[], timeoutMs: number, platform: "discord" | "telegram" = "discord"): Promise<{ events: DiscordEvent[]; raw: string }> {
   const uuid = ctx.project.uuid;
   const dir = projectDir(uuid);
   const python = await ctx.supervisor.ensureVenv(uuid, dir, ctx.project.id);
   const env = await ctx.supervisor.botEnv(ctx.project, python, dir);
   // Never the real token: the fake Discord doesn't need one, and the bot must not log in a second time.
-  Object.assign(env, { DISCORD_TOKEN: "kojy-test-token", DISCORD_BOT_TOKEN: "kojy-test-token", KOJY_DISCORD_TEST: JSON.stringify({ steps }) });
+  if (platform === "telegram") Object.assign(env, { TELEGRAM_TOKEN: "123456:kojy-test-token", TELEGRAM_BOT_TOKEN: "123456:kojy-test-token", BOT_TOKEN: "123456:kojy-test-token", KOJY_TELEGRAM_TEST: JSON.stringify({ steps }) });
+  else Object.assign(env, { DISCORD_TOKEN: "kojy-test-token", DISCORD_BOT_TOKEN: "kojy-test-token", KOJY_DISCORD_TEST: JSON.stringify({ steps }) });
   delete env.KOJY_ENTRY;
   const uid = sandboxUid(ctx.project.id);
-  const work = mkdtempSync(path.join(tmpdir(), "kojy-discord-"));
+  const work = mkdtempSync(path.join(tmpdir(), `kojy-${platform}-`));
   try {
     cpSync(dir, work, { recursive: true, filter: (src) => !/[/\\](\.git|node_modules|__pycache__)$/.test(src) });
     grantDir(work, uid);
-    const r = await runCapture(uid, python, [DISCORDTEST, ...target], work, { ...env, HOME: work }, timeoutMs);
+    const r = await runCapture(uid, python, [platform === "telegram" ? TELEGRAMTEST : DISCORDTEST, ...target], work, { ...env, HOME: work }, timeoutMs);
     const events = r.out.split("\n").filter((l) => l.startsWith("KOJY_EVENT ")).map((l) => { try { return JSON.parse(l.slice(11)) as DiscordEvent; } catch { return null; } }).filter((e): e is DiscordEvent => !!e);
     return { events, raw: r.out };
   } finally {
@@ -378,7 +408,7 @@ export async function runDiscordSteps(ctx: ToolContext, target: string[], steps:
 }
 
 /** The test's events as a readable report, with a verdict. */
-export function judgeDiscord(steps: DiscordStep[], events: DiscordEvent[], raw: string, expect: string[]): ToolResult {
+export function judgeDiscord(steps: DiscordStep[], events: DiscordEvent[], raw: string, expect: string[], place: "Discord" | "Telegram" = "Discord"): ToolResult {
   const ready = events.find((e) => e.kind === "ready");
   const cogFailures = events.filter((e) => e.kind === "cog_failed").map((e) => `Cog ${e.where} failed to load (its commands are missing):\n${e.error ?? ""}`);
   const startErrors = [...cogFailures, ...events.filter((e) => e.kind === "error" && (e.step ?? -1) < 0).map((e) => e.error ?? "")];
@@ -407,14 +437,14 @@ export function judgeDiscord(steps: DiscordStep[], events: DiscordEvent[], raw: 
   const verdict = !ready ? "The bot never got as far as its commands." : errors ? "The bot ran, but there were errors." : missing.length ? "The bot ran without errors, but didn't say everything expected." : "The bot ran without errors.";
   const output = [
     verdict,
-    ready ? `Commands it has: slash ${ready.slash?.map((x) => `/${x}`).join(", ") || "none"}; prefix ${ready.prefix?.join(", ") || "none"}${ready.cogs?.length ? `\nCogs loaded: ${ready.cogs.join(", ")}` : ""}` : "",
+    ready ? (place === "Telegram" ? `Commands it has: ${ready.prefix?.join(", ") || "none"}` : `Commands it has: slash ${ready.slash?.map((x) => `/${x}`).join(", ") || "none"}; prefix ${ready.prefix?.join(", ") || "none"}`) + `${ready.cogs?.length ? `\nCogs loaded: ${ready.cogs.join(", ")}` : ""}` : "",
     startErrors.length ? `While starting:\n${startErrors.join("\n")}` : "",
     lines.join("\n"),
     missing.length ? `Expected but not seen:\n${missing.map((m) => `- ${m}`).join("\n")}` : "",
     !ready ? `Console (last lines):\n${raw.split("\n").filter((l) => !l.startsWith("KOJY_EVENT")).slice(-25).join("\n")}` : "",
   ].filter(Boolean).join("\n\n");
   const failedCogs = cogFailures.length ? `, ${cogFailures.length} cog${cogFailures.length > 1 ? "s" : ""} failed to load` : "";
-  return { ok, output: clip(output, 8000), summary: `Tested in a fake Discord: ${ok ? "no errors" : !ready ? "didn't start" : errors ? `${errors} error${errors > 1 ? "s" : ""}${failedCogs}` : `${missing.length} expectation${missing.length > 1 ? "s" : ""} not met`}, ${said.length} replies` };
+  return { ok, output: clip(output, 8000), summary: `Tested in a fake ${place}: ${ok ? "no errors" : !ready ? "didn't start" : errors ? `${errors} error${errors > 1 ? "s" : ""}${failedCogs}` : `${missing.length} expectation${missing.length > 1 ? "s" : ""} not met`}, ${said.length} replies` };
 }
 
 const clip = (s: string, max = 6000) => (s.length > max ? `${s.slice(0, max)}\n… (${s.length - max} more characters)` : s);
@@ -877,6 +907,15 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
 
       case "test_discord":
         return await discordTest(ctx, args);
+
+      case "test_telegram": {
+        const target = pythonTarget(ctx.project.entrypoint);
+        if (!target) return { ok: false, output: "test_telegram runs Telegram bots started with a command like run: python main.py (set_entrypoint).", summary: "Can't test: not a Python program" };
+        const steps = cleanTelegramSteps(args.steps);
+        if (!steps.length) return { ok: false, output: "Give steps: [{command:'/start'}], [{click:'Rules'}], [{message:'hi'}], [{member_join:'amy'}]…", summary: "Can't test: no steps" };
+        const { events, raw } = await runDiscordSteps(ctx, target, steps, 45_000, "telegram");
+        return judgeDiscord(steps, events, raw, cleanExpect(args.expect), "Telegram");
+      }
 
       case "connect_radio": {
         const rel = "kojy_radio.py";

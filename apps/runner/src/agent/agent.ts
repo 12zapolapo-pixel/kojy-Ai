@@ -523,7 +523,7 @@ export class Agent {
     let aiUnavailable = false;
     // Every chat can look back at its own work log and earlier messages. An
     // automatic fix gets only the tools fixing code takes (smaller requests).
-    const allTools = automated ? automaticTools([...scope.tools, ...MEMORY_TOOL_SPECS]) : [...scope.tools, ...MEMORY_TOOL_SPECS];
+    const allTools = automated ? automaticTools([...scope.tools, ...MEMORY_TOOL_SPECS], platformOf(scope.entrypoint?.() ?? null, projectCodeFiles(uuid))) : [...scope.tools, ...MEMORY_TOOL_SPECS];
     // A bot's chat sends only the tools this request needs (toolsets.ts); AGENT_ALL_TOOLS=1 sends all of them.
     const smartTools = !automated && scope.tools === TOOL_SPECS && process.env.AGENT_ALL_TOOLS !== "1";
     const loaded = new Set<string>();
@@ -1593,7 +1593,7 @@ export function toolsForStep(all: ToolSpec[], history: ChatMessage[], loaded: Se
   const asked = history.filter((m) => m.role === "user" && typeof m.content === "string" && !m.content.startsWith("[app]")).slice(-2).map((m) => m.content as string).join("\n");
   const used = history.flatMap((m) => (m.role === "assistant" ? (m.tool_calls ?? []).map((c) => c.function.name) : []));
   // A Highrise bot never needs the fake Discord, nor a Discord bot the fake Highrise room (unless asked for).
-  const skip = kind === "highrise" ? ["test_discord"] : kind === "program" ? ["test_in_room"] : [];
+  const skip = kind === "highrise" ? ["test_discord", "test_telegram"] : kind === "program" ? ["test_in_room"] : [];
   return selectTools(all, groupsFor(asked), used, skip, loaded);
 }
 
