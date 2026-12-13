@@ -37,6 +37,9 @@
     "./projects": {
       "import": "./src/projects/index.ts"
     },
+    "./emotes": {
+      "import": "./src/projects/emoteCatalog.ts"
+    },
     "./highrise": {
       "import": "./src/highrise/index.ts"
     },

@@ -28,7 +28,8 @@ Actions (await, on self.highrise): chat(msg) · send_whisper(user_id, msg) · se
 · send_message(conversation_id, text) · get_messages(conversation_id) · set_outfit(items) · get_inventory()
 self.webapi has REST lookups (get_user(user_id), get_room(room_id), get_item(item_id)).
 Responses can be an Error object (check isinstance(resp, Error) from highrise.models). Chat messages max ~255 chars.
-Started by the platform as "module.path:ClassName" with HIGHRISE_ROOM_ID / HIGHRISE_BOT_TOKEN from Secrets; never hard-code tokens, use os.environ.`;
+Started by the platform as "module.path:ClassName" with HIGHRISE_ROOM_ID / HIGHRISE_BOT_TOKEN from Secrets; never hard-code tokens, use os.environ.
+Spots: the room owner types "!spot NAME" in the room and KojyAI saves data/spots.json {"NAME": {"x","y","z","facing"}}; read it (each time) for teleports to named spots.`;
 
 /**
  * V-03: wraps bot output (crash tracebacks, error lines) that is pasted into

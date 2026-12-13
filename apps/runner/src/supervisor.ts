@@ -18,7 +18,7 @@
  */
 
 import type { ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync, renameSync, appendFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -150,6 +150,21 @@ interface Running {
   startedAt: number;
   stopping: boolean;
   project: RunProject;
+}
+
+/** Step 28: the room panel's live chat. */
+export interface RoomLine { at: number; kind: "said" | "join" | "leave" | "tip"; who: string | null; text: string | null }
+export interface RoomReply { ok: boolean; msg?: string; users?: { id: string; n: string; p: { x: number; y: number; z: number; facing: string } | null }[]; spots?: Record<string, unknown>; room?: string }
+interface RoomFeedEvent { k: string; n?: string | null; t?: string; a?: number }
+const ROOM_FEED_SIZE = 80;
+export function roomLine(e: RoomFeedEvent, now = Date.now()): RoomLine | null {
+  const who = typeof e.n === "string" ? e.n.slice(0, 64) : null;
+  switch (e.k) {
+    case "said": return typeof e.t === "string" ? { at: now, kind: "said", who, text: e.t.slice(0, 300) } : null;
+    case "join": case "leave": return { at: now, kind: e.k, who, text: null };
+    case "tip": return { at: now, kind: "tip", who, text: typeof e.a === "number" ? `${e.a}g` : null };
+    default: return null;
+  }
 }
 
 const ACTIVITY_KINDS = new Set(["chat", "whisper", "reply", "join", "leave", "tip", "emote"]);
@@ -344,9 +359,11 @@ export class Supervisor {
       // command bash replaces itself with it, so stop/restart signal the program.
       const { child, kill: signal } = isStartCommand(project.entrypoint)
         ? spawnAs(uid, "/bin/bash", ["-c", startCommand(project.entrypoint)], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe", "pipe"] })
-        : spawnAs(uid, python, [LAUNCHER], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe", "pipe"] });
+        // fd 4 (launcher only): the website's room panel sends the bot commands there (step 28).
+        : spawnAs(uid, python, [LAUNCHER], { cwd: dir, env: { ...env, KOJY_ROOM_FD: "4" }, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
       const run: Running = { child, signal, startedAt: Date.now(), stopping: false, project: { id: project.id, orgId: project.orgId, ownerId: project.ownerId, name: project.name } };
       this.reports.delete(uuid);
+      this.roomFeeds.delete(uuid);
       this.readActivity(uuid, run);
       this.tails.set(uuid, []);
       this.procs.set(uuid, run);
@@ -458,6 +475,40 @@ export class Supervisor {
     });
   }
 
+  // ── the room panel (step 28) ───────────────────────────────────────────────
+
+  private roomFeeds = new Map<string, RoomLine[]>();
+  private roomReplies = new Map<string, (r: RoomReply) => void>();
+
+  private feed(uuid: string, e: RoomFeedEvent): void {
+    const line = roomLine(e);
+    if (!line) return;
+    const list = this.roomFeeds.get(uuid) ?? [];
+    list.push(line);
+    if (list.length > ROOM_FEED_SIZE) list.splice(0, list.length - ROOM_FEED_SIZE);
+    this.roomFeeds.set(uuid, list);
+  }
+
+  /** The room's live chat since the bot started (newest last). */
+  roomFeed(uuid: string): RoomLine[] {
+    return this.roomFeeds.get(uuid) ?? [];
+  }
+
+  /** Sends a room panel command to the running bot's launcher and waits for its answer. */
+  roomCommand(uuid: string, cmd: Record<string, unknown>, timeoutMs = 12_000): Promise<RoomReply> {
+    const run = this.procs.get(uuid);
+    const pipe = run?.child.stdio[4] as NodeJS.WritableStream | null | undefined;
+    if (!run || run.stopping) return Promise.resolve({ ok: false, msg: "The bot isn't running." });
+    if (!pipe) return Promise.resolve({ ok: false, msg: "The room panel works for Highrise bots that KojyAI starts (module:Class), not start commands or bot hosts." });
+    const req = randomUUID();
+    return new Promise((resolve) => {
+      const done = (r: RoomReply) => { clearTimeout(timer); this.roomReplies.delete(req); resolve(r); };
+      const timer = setTimeout(() => done({ ok: false, msg: "The bot didn't answer (an older launcher, or it's busy). Restart it and try again." }), timeoutMs);
+      this.roomReplies.set(req, done);
+      pipe.write(`${JSON.stringify({ ...cmd, req })}\n`, (err) => { if (err) done({ ok: false, msg: "Couldn't reach the bot." }); });
+    });
+  }
+
   private readActivity(uuid: string, run: Running): void {
     const stream = run.child.stdio[3] as NodeJS.ReadableStream | undefined;
     if (!stream) return;
@@ -470,7 +521,9 @@ export class Supervisor {
         try {
           const e = JSON.parse(line) as { k?: string; id?: string | null; n?: string | null; a?: number; d?: string };
           if (e.k && ACTIVITY_KINDS.has(e.k)) this.record(run.project, e.k, e.id, e.n, { amount: e.a ?? null, detail: e.d ?? null });
-          else if (e.k === "crash" || e.k === "error" || e.k === "presence") this.onReport(uuid, run.project, e);
+          if (e.k === "said" || e.k === "join" || e.k === "leave" || e.k === "tip") this.feed(uuid, e as RoomFeedEvent);
+          else if (e.k === "room_reply") this.roomReplies.get(String((e as { req?: unknown }).req))?.(e as unknown as RoomReply);
+          if (e.k === "crash" || e.k === "error" || e.k === "presence") this.onReport(uuid, run.project, e);
         } catch { /* not ours */ }
       }
     });

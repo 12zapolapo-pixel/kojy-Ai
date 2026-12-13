@@ -138,6 +138,14 @@ async function saveSecret(db: any, projectId: number, key: string, value: string
 const secretKey = z.string().trim().regex(/^[A-Za-z_][A-Za-z0-9_]{0,99}$/, "Letters, numbers and _ only")
   .refine((k) => !RESERVED_KEYS.test(k), "That name is set by KojyAI and can't be a secret.");
 
+/** The runner's answer for the room panel (apps/runner/src/roomPanel.ts). */
+export interface RoomAnswer {
+  ok: boolean; msg?: string; running: boolean; room?: string;
+  feed: { at: number; kind: "said" | "join" | "leave" | "tip"; who: string | null; text: string | null }[];
+  users?: { id: string; n: string; p: { x: number; y: number; z: number; facing: string } | null }[];
+  spots?: Record<string, { x: number; y: number; z: number; facing: string }>;
+}
+
 export const projectsRouter = router({
   list: permittedProc("bots:read").query(async ({ ctx }) => {
     const orgId = await resolveOrgId(ctx);
@@ -607,6 +615,29 @@ export const projectsRouter = router({
       } else await redis.hdel("ai_jobs", input.job);
       return { ok: true };
     }),
+  /** Step 28: the live room panel — the chat since the bot started, and (look) who's in the room and the saved spots. */
+  room: permittedProc("bots:read").input(projectId.extend({ look: z.boolean().optional() })).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    return askRunner<RoomAnswer>(project.uuid, "room", { op: input.look ? "look" : "feed" }, 20_000);
+  }),
+
+  /** Step 28: say, whisper, emote or walk — the bot does it in the real room. */
+  roomAct: permittedProc("bots:update")
+    .input(projectId.extend({
+      op: z.enum(["say", "whisper", "emote", "walk"]),
+      text: z.string().max(500).optional(), user: z.string().max(64).optional(),
+      emote: z.string().max(60).optional(), spot: z.string().max(31).optional(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const project = await loadProject(ctx, input.id);
+      const limit = await checkRateLimit(getRedis(), String(ctx.user.id), { windowMs: 60_000, maxHits: 30, keyPrefix: "rl:room-act" });
+      if (!limit.allowed) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "That's a lot at once — wait a few seconds." });
+      const { id: _id, ...cmd } = input;
+      const r = await askRunner<RoomAnswer>(project.uuid, "room", cmd, 20_000);
+      if (!r.ok) throw new TRPCError({ code: "BAD_REQUEST", message: r.msg ?? "The bot couldn't do that." });
+      return r;
+    }),
+
   /** Settings → AI's Test button: one tiny request to each model (keys stay on the server). */
   aiTest: adminProc.mutation(async ({ ctx }) => {
     const limit = await checkRateLimit(getRedis(), String(ctx.user.id), { windowMs: 3_600_000, maxHits: 10, keyPrefix: "rl:ai-test" });

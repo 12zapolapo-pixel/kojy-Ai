@@ -22,14 +22,15 @@ import { ShellTab } from "../projects/ShellTab";
 import { GitTab } from "../projects/GitTab";
 import { ChecksTab } from "../projects/ChecksTab";
 import { AboutTab } from "../projects/AboutTab";
+import { RoomTab, isLauncherBot } from "../projects/RoomTab";
 import { TestRoomTab } from "../projects/TestRoomTab";
 import { StatusBadge } from "../projects/StatusBadge";
 import { NewBot } from "./NewBot";
 
 type BotItem = RouterOutputs["studio"]["bots"][number];
-type Panel = "console" | "about" | "checks" | "test" | "code" | "shell" | "git" | "data" | "secrets" | "settings";
+type Panel = "console" | "room" | "about" | "checks" | "test" | "code" | "shell" | "git" | "data" | "secrets" | "settings";
 const PANELS: { id: Panel; label: string }[] = [
-  { id: "console", label: "Console" }, { id: "about", label: "About" }, { id: "checks", label: "Checks" }, { id: "test", label: "Test room" }, { id: "code", label: "Code" }, { id: "shell", label: "Shell" }, { id: "git", label: "Git" },
+  { id: "console", label: "Console" }, { id: "room", label: "Room" }, { id: "about", label: "About" }, { id: "checks", label: "Checks" }, { id: "test", label: "Test room" }, { id: "code", label: "Code" }, { id: "shell", label: "Shell" }, { id: "git", label: "Git" },
   { id: "data", label: "Data" }, { id: "secrets", label: "Secrets" }, { id: "settings", label: "Settings" },
 ];
 
@@ -119,7 +120,7 @@ function PythonBot({ id }: { id: string }) {
         chat={<ChatTab key={p.id} project={p} onPanel={showPanel} />}
         panelTabs={
           <div className="flex gap-5 px-5 border-b border-line overflow-x-auto">
-            {PANELS.map((t) => (
+            {PANELS.filter((t) => t.id !== "room" || isLauncherBot(p.entrypoint)).map((t) => (
               <button key={t.id} onClick={() => setPanel(t.id)} aria-pressed={panel === t.id}
                 className={clsx("h-12 text-[14.5px] font-semibold border-b-2 -mb-px whitespace-nowrap transition-colors", panel === t.id ? "border-co text-ink" : "border-transparent text-ink-2 hover:text-ink")}>
                 {t.label}
@@ -136,6 +137,7 @@ function PythonBot({ id }: { id: string }) {
             )}
             {panel === "console" ? <ConsoleTab key={`c-${p.id}`} project={p} onAskKojy={askKojy} />
             : panel === "test" ? <TestRoomTab key={`x-${p.id}`} projectId={p.id} />
+            : panel === "room" ? <RoomTab key={`rm-${p.id}`} projectId={p.id} running={p.status === "running"} />
             : panel === "about" ? <AboutTab key={`a-${p.id}`} projectId={p.id} />
             : panel === "checks" ? <ChecksTab key={`r-${p.id}`} projectId={p.id} />
             : panel === "code" ? <CodeTab key={`k-${p.id}`} project={p} />
