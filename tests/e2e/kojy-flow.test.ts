@@ -233,3 +233,44 @@ describe("the Discord panel (step 32)", () => {
     expect(sync.error?.message).toContain("isn't connected to Discord yet");
   }, 180_000);
 });
+
+describe("Node.js bots (step 34)", () => {
+  const ids: string[] = [];
+  afterAll(async () => { if (up) for (const id of ids) { await api.call("projects.stop", { id }); await api.call("projects.delete", { id }); } });
+  const logsOf = (id: string) => api.query<{ lines: { line: string }[] }>("projects.getLogs", { id }).then((r) => (r.data?.lines ?? []).map((l) => l.line));
+
+  test("installs its npm packages, runs, and is restarted after a crash", async () => {
+    const r = await api.call<{ id: string }>("projects.create", { name: "E2E node bot" });
+    expect(r.error).toBeUndefined();
+    const id = r.data.id;
+    ids.push(id);
+    await api.call("projects.writeFile", { id, path: "package.json", content: JSON.stringify({ name: "e2e-node", version: "1.0.0", private: true, dependencies: { ms: "^2.1.3" } }) });
+    // First run: crashes on purpose; the restart finds the marker and stays up.
+    await api.call("projects.writeFile", { id, path: "index.js", content: `const fs = require("fs");
+const ms = require("ms");
+fs.mkdirSync("data", { recursive: true });
+if (!fs.existsSync("data/crashed-once")) { fs.writeFileSync("data/crashed-once", "1"); console.log("crashing on purpose"); throw new Error("first run crash"); }
+console.log("node bot up, an hour is " + ms("1h") + " ms, secret " + (process.env.E2E_SECRET ? "set" : "missing"));
+setInterval(() => {}, 1000);
+` });
+    await api.call("projects.setSecret", { id, key: "E2E_SECRET", value: "x" });
+    expect((await api.call("projects.update", { id, entrypoint: "run: node index.js" })).error).toBeUndefined();
+    expect((await api.call("projects.start", { id })).error).toBeUndefined();
+    const lines = await waitFor("the bot up after its crash", () => logsOf(id), (l) => l.some((x) => x.includes("node bot up")), 240_000, 2000);
+    expect(lines.some((x) => x.includes("Installing Node.js packages"))).toBe(true);
+    expect(lines.some((x) => x.includes("crashing on purpose"))).toBe(true);
+    expect(lines.find((x) => x.includes("node bot up"))).toContain("an hour is 3600000 ms, secret set");
+    const p = await waitFor("running", () => api.query<{ status: string; restartCount: number }>("projects.get", { id }).then((x) => x.data), (d) => d.status === "running", 30_000);
+    expect(p.restartCount).toBeGreaterThanOrEqual(1);
+  }, 300_000);
+
+  test("the discord.js starter installs discord.js and asks for its token", async () => {
+    const r = await api.call<{ id: string }>("projects.create", { name: "E2E discord.js", templateId: "node-discordjs" });
+    expect(r.error).toBeUndefined();
+    ids.push(r.data.id);
+    expect((await api.call("projects.start", { id: r.data.id })).error).toBeUndefined();
+    // require("discord.js") runs first: reaching the token check means it installed and loaded.
+    const lines = await waitFor("the token message", () => logsOf(r.data.id), (l) => l.some((x) => x.includes("Set DISCORD_TOKEN in Secrets")), 300_000, 3000);
+    expect(lines.some((x) => x.includes("Cannot find module"))).toBe(false);
+  }, 360_000);
+});

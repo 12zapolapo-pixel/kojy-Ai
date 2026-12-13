@@ -127,11 +127,11 @@ type ProjectRow = typeof botProjects.$inferSelect;
 type Status = ProjectRow["status"];
 
 /**
- * Host settings passed through to bots and pip (proxies, CA bundles). Nothing
+ * Host settings passed through to bots, pip and npm (proxies, CA bundles). Nothing
  * else from the runner's own environment is: it holds DATABASE_URL and
  * ENCRYPTION_KEY, and pip runs third-party install scripts.
  */
-const PASSTHROUGH = /^(HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|PIP_\w+|TZ)$/;
+const PASSTHROUGH = /^(HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|PIP_\w+|NODE_EXTRA_CA_CERTS|npm_config_(?:https?_proxy|proxy|noproxy|cafile|registry|strict_ssl)|TZ)$/;
 
 function baseEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" };
@@ -175,6 +175,18 @@ const ACTIVITY_KINDS = new Set(["chat", "whisper", "reply", "join", "leave", "ti
 
 /** What a running Discord bot last told the hook (step 32). */
 export interface DiscordLive { servers: number | null; members: number | null; seenAt: number | null; syncs: { scope: string; commands: number; at: number }[] }
+
+/** A failed npm install in plain words (null: show npm's own output). */
+export function explainNpmFailure(output: string): { message: string } | null {
+  const notFound = /404 Not Found - GET \S+?\/((?:@|%40)[\w.-]+(?:\/|%2f)[\w.-]+|[\w.-]+) - Not found/i.exec(output) ?? /npm (?:ERR!|error) 404\s+'((?:@[\w.-]+\/)?[\w.-]+)@[^']*' is not in this registry/i.exec(output);
+  if (notFound) return { message: `The npm package ${decodeURIComponent(notFound[1]!)} doesn't exist: check its name in package.json.` };
+  const target = /No matching version found for ([^\s.]+(?:\.[^\s.]+)*)/i.exec(output);
+  if (target) return { message: `No version of ${target[1]} matches package.json: change the version there.` };
+  if (/npm (?:ERR!|error) code EUSAGE[\s\S]*package-lock\.json/i.test(output) || /npm ci[\s\S]*in sync/i.test(output)) return { message: "package-lock.json doesn't match package.json: delete package-lock.json (Kojy can) and start again." };
+  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN/.test(output)) return { message: "Couldn't reach the npm registry from the server. Try again in a minute." };
+  if (/node-gyp|gyp ERR!/.test(output)) return { message: "A package needs to be compiled (node-gyp) and that failed: prefer a package with prebuilt binaries." };
+  return null;
+}
 
 export class Supervisor {
   private procs = new Map<string, Running>();
@@ -356,6 +368,10 @@ export class Supervisor {
       }
       await this.setStatus(uuid, "installing", "Installing Python packages…");
       const python = await this.ensureVenv(uuid, dir, project.id, project.entrypoint);
+      if (isStartCommand(project.entrypoint) && existsSync(path.join(dir, "package.json"))) {
+        await this.setStatus(uuid, "installing", "Installing Node.js packages…");
+        await this.ensureNodeModules(uuid, dir, project.id);
+      }
 
       const env = await this.botEnv(project, python, dir);
       const uid = sandboxUid(project.id); // ensureVenv already granted it the folders
@@ -1243,6 +1259,27 @@ export class Supervisor {
   }
 
   /**
+   * Step 34: a Node.js bot's packages (package.json), installed by the bot's
+   * own user into its folder's node_modules: npm ci with a lockfile, npm
+   * install without. Again only when package.json or the lockfile changed.
+   */
+  async ensureNodeModules(uuid: string, dir: string, projectId: number): Promise<void> {
+    const uid = sandboxUid(projectId);
+    const read = (f: string) => { try { return readFileSync(path.join(dir, f), "utf8"); } catch { return ""; } };
+    const lock = read("package-lock.json");
+    const hash = createHash("sha256").update(read("package.json") + "\n" + lock).digest("hex");
+    const marker = path.join(dir, "node_modules", ".kojy-packages");
+    if (existsSync(marker) && readFileSync(marker, "utf8") === hash) return;
+    const venv = path.join(VENVS_DIR, uuid);
+    mkdirSync(venv, { recursive: true });
+    grantDirOnce(venv, uid);
+    grantDir(dir, uid);
+    this.console(uuid, "system", lock ? "Installing Node.js packages (npm ci, from package-lock.json)…" : "Installing Node.js packages (npm install)…");
+    await this.exec(uuid, uid, "npm", lock ? ["ci", "--omit=dev"] : ["install", "--omit=dev", "--no-package-lock"], dir, explainNpmFailure);
+    writeFileSync(marker, hash);
+  }
+
+  /**
    * Whether this server reaches the package index the way bots' pip will
    * (same proxy and certificate settings). For the Status page.
    */
@@ -1284,7 +1321,8 @@ export class Supervisor {
       // Per-project pip cache: a shared one would let one project's install
       // plant files another project's install picks up.
       const venv = path.join(VENVS_DIR, uuid);
-      const env = { ...baseEnv(), HOME: venv, PIP_CACHE_DIR: path.join(venv, ".pip-cache") };
+      // npm too (Node.js bots, step 34): its own cache, no update nagging.
+      const env = { ...baseEnv(), HOME: venv, PIP_CACHE_DIR: path.join(venv, ".pip-cache"), npm_config_cache: path.join(venv, ".npm"), npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false" };
       const { child } = spawnAs(uid, cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
       this.pipe(uuid, child);
       // The last of the output, for explaining a failure.

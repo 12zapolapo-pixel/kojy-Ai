@@ -178,7 +178,7 @@ def menu(message): pass
   it("every starter bot: its real commands, owner-only ones and usage", () => {
     const root = path.resolve(__dirname, "../../../packages/shared/templates");
     const all: Record<string, string[]> = {};
-    for (const t of readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== "discord" && d.name !== "telegram")) {
+    for (const t of readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && !["discord", "telegram", "node"].includes(d.name))) {
       const list = commands(path.join(root, t.name));
       expect(list.platform, t.name).toBe("highrise");
       all[t.name] = list.commands.map((c) => `${c.usage ?? c.name}${c.restricted ? " (owner)" : ""}`);
@@ -194,7 +194,7 @@ def menu(message): pass
 
   it("every Discord starter: slash commands found, platform discord", () => {
     const found: Record<string, string[]> = {};
-    for (const t of BOT_TEMPLATES.filter((x) => x.platform === "discord")) {
+    for (const t of BOT_TEMPLATES.filter((x) => x.platform === "discord" && x.id.startsWith("discord-"))) {
       const list = commands(bot(t.files));
       expect(list.platform, t.id).toBe("discord");
       expect(list.commands.length, t.id).toBeGreaterThan(1);
