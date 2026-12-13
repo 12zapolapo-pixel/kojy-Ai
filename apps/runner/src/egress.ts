@@ -86,6 +86,22 @@ export function resolvers(text: string): string[] {
 }
 
 /**
+ * Rules that let bots ask one resolver for addresses. Inside Docker the
+ * resolver is 127.0.0.11, and Docker rewrites port 53 to a random port
+ * before this firewall sees the packet, so the rewritten lookup is matched
+ * by where it was first sent (conntrack's original destination) as well.
+ * Without that, every bot's DNS failed ("Temporary failure in name resolution").
+ */
+export function dnsRules(ns: string): string[][] {
+  const out: string[][] = [];
+  for (const proto of ["udp", "tcp"]) {
+    out.push(["-d", ns, "-p", proto, "--dport", "53", "-j", "ACCEPT"]);
+    out.push(["-p", proto, "-m", "conntrack", "--ctorigdst", ns, "--ctorigdstport", "53", "-j", "ACCEPT"]);
+  }
+  return out;
+}
+
+/**
  * host:port of the services bots are given on purpose, which may sit on a
  * private address: the Lavalink music server, the server's outgoing HTTP
  * proxy, and a private package mirror (PIP_INDEX_URL / npm registry).
@@ -147,9 +163,7 @@ export function initEgress(sandboxOn: boolean): { enabled: boolean; mode: string
       if (!run(bin, ["-C", "OUTPUT", ...owner, "-j", MAIN]).ok) run(bin, ["-I", "OUTPUT", "1", ...owner, "-j", MAIN]);
     }
     ipt(["-A", MAIN, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"]);
-    for (const ns of resolvers(safeRead("/etc/resolv.conf"))) {
-      for (const proto of ["udp", "tcp"]) ipt(["-A", MAIN, "-d", ns, "-p", proto, "--dport", "53", "-j", "ACCEPT"], false);
-    }
+    for (const ns of resolvers(safeRead("/etc/resolv.conf"))) for (const rule of dnsRules(ns)) ipt(["-A", MAIN, ...rule], false);
     ipt(["-A", MAIN, "-j", SELF]);
     for (const a of parseAllow(process.env.RUNNER_EGRESS_ALLOW ?? "")) {
       ipt(["-A", MAIN, "-d", a.ip, ...(a.port ? ["-p", "tcp", "--dport", String(a.port)] : []), "-j", "ACCEPT"], false);

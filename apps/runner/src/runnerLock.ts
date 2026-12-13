@@ -7,6 +7,7 @@
  * A second runner waits; when the first stops (or dies and its lock expires)
  * it takes over within LOCK_TTL_MS + POLL_MS. A runner that finds its lock
  * taken by another stops its bots and exits, so two never run side by side.
+ * One whose lock merely expired (it was too busy to renew) takes it back.
  */
 
 import { randomBytes } from "node:crypto";
@@ -79,15 +80,42 @@ export class RunnerLock {
     }
   }
 
-  /** Keeps the lock alive; `lost` is called once if another runner has it now. */
-  keepAlive(lost: (holder: RunnerIdentity | null) => void): void {
+  /**
+   * One renewal step. "kept": still ours. "retaken": it had expired with no
+   * other runner holding it (this one was too busy to renew in time, e.g. a
+   * slow disk under memory pressure) and this runner took it back. "lost":
+   * another runner holds it now. "unknown": Redis didn't answer.
+   */
+  async keep(): Promise<{ state: "kept" | "retaken" | "unknown" } | { state: "lost"; holder: RunnerIdentity | null }> {
+    const ok = await this.renew();
+    if (ok === true) return { state: "kept" };
+    if (ok === null) return { state: "unknown" };
+    try {
+      if (await this.tryAcquire()) return { state: "retaken" };
+    } catch {
+      return { state: "unknown" };
+    }
+    return { state: "lost", holder: await this.holder().catch(() => null) };
+  }
+
+  /**
+   * Keeps the lock alive; `lost` is called once if another runner has it now.
+   * `retaken` (optional) is told when an expired lock was taken back.
+   */
+  keepAlive(lost: (holder: RunnerIdentity | null) => void, retaken?: () => void): void {
     if (this.timer) return;
-    this.timer = setInterval(() => void this.renew().then(async (ok) => {
-      if (ok !== false) return;
-      this.stopRenewing();
-      this.held = false;
-      lost(await this.holder().catch(() => null));
-    }), this.opts.renewMs);
+    let busy = false;
+    this.timer = setInterval(() => {
+      if (busy) return;
+      busy = true;
+      void this.keep().then((r) => {
+        if (r.state === "retaken") retaken?.();
+        if (r.state !== "lost") return;
+        this.stopRenewing();
+        this.held = false;
+        lost(r.holder);
+      }).finally(() => { busy = false; });
+    }, this.opts.renewMs);
     this.timer.unref();
   }
 

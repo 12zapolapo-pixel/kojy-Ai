@@ -17,7 +17,7 @@ import { verifyBotControlMessage } from "@kojyai/shared/crypto";
 import { createLogger } from "./logger.js";
 import { configureErrorReporting, flushErrors, installCrashReporting } from "@kojyai/shared/error-reporting";
 import { Supervisor, PROJECTS_DIR, VENVS_DIR } from "./supervisor.js";
-import { RunnerLock, describeRunner } from "./runnerLock.js";
+import { RunnerLock, describeRunner, type RunnerIdentity } from "./runnerLock.js";
 import { FOLDER_KEY, PACKAGE_SITE_RECHECK_KEY, folderId, folderMismatch, type FolderAnnouncement } from "@kojyai/shared/projects";
 import type { PackageSiteStatus } from "./pipErrors.js";
 import { initSandbox, sandboxReport } from "./sandbox.js";
@@ -110,6 +110,15 @@ async function main(): Promise<void> {
   await redis.del(`runner:standby:${lock.me.id}`).catch(() => undefined);
   if (!got) return;
   log.info(`This is the active runner: ${describeRunner(lock.me)}`);
+  // Renew the lock from now on, not after start-up: starting the bots can take
+  // longer than the lock lasts on a small server, and a lock that expired
+  // during start-up looked like "another runner took over" (restart loop).
+  // Until shutdown() exists below, losing the lock just exits.
+  let onLockLost = (holder: RunnerIdentity | null): void => {
+    log.fatal(`Another runner took over (${holder ? describeRunner(holder) : "unknown"}) — stopping this one.`);
+    process.exit(1);
+  };
+  lock.keepAlive((holder) => onLockLost(holder), () => log.warn("The runner lock expired while this runner was busy (no other runner had it) — took it back."));
 
   // Checked again: the website may have moved while this runner waited.
   const folder = await checkFolder(redis, false);
@@ -245,10 +254,10 @@ async function main(): Promise<void> {
   process.on("SIGINT",  () => void shutdown("SIGINT"));
   // Another runner has the lock now (this one was frozen or cut off for longer
   // than the lock lasts): stop at once, so two never run the same bots.
-  lock.keepAlive((holder) => {
+  onLockLost = (holder) => {
     log.fatal(`Another runner took over (${holder ? describeRunner(holder) : "unknown"}) — stopping this one.`);
     void shutdown("lost the runner lock", 1);
-  });
+  };
 }
 
 main().catch((err) => {
