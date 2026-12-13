@@ -7,9 +7,8 @@
  * lines come back), so it works without a WebSocket.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import Editor from "@monaco-editor/react";
 import { trpc, trpcClient, type RouterOutputs } from "../../lib/trpc";
 import { StatusBadge } from "./StatusBadge";
 import { ProblemsButton } from "./Problems";
@@ -27,10 +26,13 @@ import { useDark } from "../../lib/theme";
 import { VersionsSection } from "./VersionsSection";
 import { ResourcesBar } from "./ResourcesBar";
 import { CopiesSection } from "./CopiesSection";
-import { BotStats } from "../analytics/AnalyticsPage";
+// Step 42: the charts load only when the Stats panel opens.
+const BotStats = lazy(() => import("../analytics/AnalyticsPage").then((m) => ({ default: m.BotStats })));
 import { TestRoomTab } from "./TestRoomTab";
 import { RoomChip } from "./RoomChip";
-import { languageFor } from "./monaco";
+import { languageFor } from "./languages";
+
+const CodeEditor = lazy(() => import("./CodeEditor"));
 import { DataTab } from "./DataTab";
 import { ChatTab } from "./ChatTab";
 import { HostSection } from "./HostSection";
@@ -75,7 +77,7 @@ export default function ProjectPage() {
       <div className="flex-1 min-h-0">
         {tab === "chat" && <ChatTab project={p} />}
         {tab === "room" && <RoomTab projectId={p.id} running={p.status === "running"} />}
-        {tab === "stats" && <><HistorySection projectId={p.id} /><BotStats projectId={p.id} /></>}
+        {tab === "stats" && <><HistorySection projectId={p.id} /><Suspense fallback={null}><BotStats projectId={p.id} /></Suspense></>}
         {tab === "discord" && <DiscordTab projectId={p.id} running={p.status === "running"} />}
         {tab === "about" && <AboutTab projectId={p.id} />}
         {tab === "checks" && <ChecksTab projectId={p.id} />}
@@ -252,9 +254,9 @@ export function CodeTab({ project, initialFile }: { project: Project; initialFil
               : (
                 <div className="flex-1 min-h-0"
                   onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); if (dirty) save.mutate({ id: project.id, path: open, content: draft ?? "" }); } }}>
-                  <Editor key={open} theme={dark ? "vs-dark" : "vs"} language={languageFor(open)} value={draft ?? file.data?.content ?? ""}
-                    onChange={(v) => setDraft(v ?? "")}
-                    options={{ minimap: { enabled: false }, fontSize: 13, scrollBeyondLastLine: false, tabSize: 4, automaticLayout: true }} />
+                  <Suspense fallback={<p className="p-4 text-sm text-ink-3">Opening the editor…</p>}>
+                    <CodeEditor path={open} dark={dark} language={languageFor(open)} value={draft ?? file.data?.content ?? ""} onChange={setDraft} />
+                  </Suspense>
                 </div>
               )}
           </>

@@ -66,17 +66,8 @@ export default defineConfig(({ mode }) => ({
           // State management
           "vendor-state": ["zustand", "@tanstack/react-query", "@trpc/client", "@trpc/react-query"],
 
-          // Three.js — large, isolated
-          "three":        ["three"],
-
-          // React Flow — graph visualizations
-          "reactflow":    ["reactflow"],
-
-          // Charts
-          "charts":       ["recharts"],
-
-          // Animation
-          "motion":       ["framer-motion"],
+          // (Charts load with the Analytics page only: no chunk of their own,
+          // which pulled them in with the Studio through shared helpers.)
 
           // Utilities
           "vendor-utils": ["clsx", "superjson", "zod", "nanoid"],

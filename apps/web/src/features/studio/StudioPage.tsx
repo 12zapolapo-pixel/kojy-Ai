@@ -11,7 +11,7 @@
  * "show me the logs" opens the Console.
  */
 
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import clsx from "clsx";
 import { trpc, trpcClient, type RouterOutputs } from "../../lib/trpc";
@@ -24,7 +24,8 @@ import { ChecksTab } from "../projects/ChecksTab";
 import { AboutTab } from "../projects/AboutTab";
 import { RoomTab, isLauncherBot } from "../projects/RoomTab";
 import { DiscordTab, useIsDiscord } from "../projects/DiscordTab";
-import { BotStats } from "../analytics/AnalyticsPage";
+// Step 42: the charts load only when the Stats panel opens.
+const BotStats = lazy(() => import("../analytics/AnalyticsPage").then((m) => ({ default: m.BotStats })));
 import { HistorySection } from "../projects/HistorySection";
 import { TestRoomTab } from "../projects/TestRoomTab";
 import { StatusBadge } from "../projects/StatusBadge";
@@ -147,7 +148,7 @@ function PythonBot({ id }: { id: string }) {
             : panel === "test" ? <TestRoomTab key={`x-${p.id}`} projectId={p.id} />
             : panel === "discord" ? <DiscordTab key={`dc-${p.id}`} projectId={p.id} running={p.status === "running"} />
             : panel === "room" ? <RoomTab key={`rm-${p.id}`} projectId={p.id} running={p.status === "running"} />
-            : panel === "stats" ? <div key={`st-${p.id}`} className="h-full overflow-y-auto p-5"><HistorySection projectId={p.id} />{isLauncherBot(p.entrypoint) && <BotStats projectId={p.id} />}</div>
+            : panel === "stats" ? <div key={`st-${p.id}`} className="h-full overflow-y-auto p-5"><HistorySection projectId={p.id} />{isLauncherBot(p.entrypoint) && <Suspense fallback={null}><BotStats projectId={p.id} /></Suspense>}</div>
             : panel === "about" ? <AboutTab key={`a-${p.id}`} projectId={p.id} />
             : panel === "checks" ? <ChecksTab key={`r-${p.id}`} projectId={p.id} />
             : panel === "code" ? <CodeTab key={`k-${p.id}`} project={p} initialFile={params.get("file")} />

@@ -24,6 +24,7 @@ jobs:
       - run: pnpm lint # errors fail the build; warnings (loose typing) are shown only
       - run: pnpm test
       - run: pnpm build
+      - run: pnpm check:bundle # the website stays light (step 42)
 
   integration:
     name: Integration tests (Postgres + Redis)

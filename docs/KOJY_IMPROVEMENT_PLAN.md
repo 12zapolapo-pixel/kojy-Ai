@@ -9,6 +9,11 @@ Written after testing KojyAI three ways (December 2026):
 - **on real bots**: the Crii Discord bot (15 cogs) that Kojy built, and the owner's Highrise
   bot, which runs without problems.
 
+> **Status: all 42 steps are built**, each with its own tests, on the branch
+> `claude/exciting-hawking-s5nizi`. What was kept back from step 42: the classic JS bots
+> (and the Intelligence and Delegation APIs they use) stay, because existing bots may run on
+> them; and most of the remaining lint warnings are loose typing (`any`, `!`), not bugs.
+
 ## The plan in one paragraph
 
 Today Kojy writes a bot and you find out whether it works by trying it yourself. Your AI keys

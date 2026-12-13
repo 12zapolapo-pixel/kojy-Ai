@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "turbo run dev",
+    "dev:setup": "bash scripts/dev-setup.sh",
     "start": "turbo run start",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
@@ -20,7 +21,8 @@
     "db:migrate": "pnpm --filter @kojyai/db db:migrate",
     "db:studio": "pnpm --filter @kojyai/db db:studio",
     "db:seed": "pnpm --filter @kojyai/api db:seed",
-    "db:generate": "pnpm --filter @kojyai/db db:generate"
+    "db:generate": "pnpm --filter @kojyai/db db:generate",
+    "check:bundle": "node scripts/check-bundle.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.5.0",

@@ -36,7 +36,6 @@ COPY packages/db/package.json         packages/db/
 COPY packages/engine/package.json     packages/engine/
 COPY packages/security/package.json   packages/security/
 COPY packages/shared/package.json     packages/shared/
-COPY packages/simulation/package.json packages/simulation/
 COPY packages/ui/package.json         packages/ui/
 RUN pnpm install --frozen-lockfile
 

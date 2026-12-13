@@ -29,7 +29,6 @@
 
 import { TeamSwitcher } from "../features/settings/TeamSettings";
 import { useState, useEffect } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuthStore } from "../state/authStore";
 import { useNotificationStore } from "../state/notificationStore";
@@ -72,18 +71,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="relative flex-1 flex flex-col min-w-0 overflow-hidden">
         <MobileTopBar onSearch={() => setCommandOpen(true)} />
         <main className="relative flex-1 overflow-hidden">
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={location.pathname.startsWith("/studio") ? "/studio" : location.pathname}
-              className="h-full"
-              initial={motionOk ? { opacity: 0, y: 8 } : false}
-              animate={{ opacity: 1, y: 0 }}
-              exit={motionOk ? { opacity: 0 } : { opacity: 1 }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            >
-              {children}
-            </motion.div>
-          </AnimatePresence>
+          {/* Step 42: a CSS fade-in when the page changes (framer-motion was 114 KB for this alone). */}
+          <div key={location.pathname.startsWith("/studio") ? "/studio" : location.pathname} className={clsx("h-full", motionOk && "page-in")}>
+            {children}
+          </div>
         </main>
         <MobileBottomNav />
       </div>
