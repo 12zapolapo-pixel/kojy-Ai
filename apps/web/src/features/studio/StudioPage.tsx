@@ -12,7 +12,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import clsx from "clsx";
 import { trpc, trpcClient, type RouterOutputs } from "../../lib/trpc";
 import { ChatTab } from "../projects/ChatTab";
@@ -25,6 +25,7 @@ import { AboutTab } from "../projects/AboutTab";
 import { RoomTab, isLauncherBot } from "../projects/RoomTab";
 import { DiscordTab, useIsDiscord } from "../projects/DiscordTab";
 import { BotStats } from "../analytics/AnalyticsPage";
+import { HistorySection } from "../projects/HistorySection";
 import { TestRoomTab } from "../projects/TestRoomTab";
 import { StatusBadge } from "../projects/StatusBadge";
 import { NewBot } from "./NewBot";
@@ -88,7 +89,10 @@ function Split({ chat, panel, panelTabs, active, chatFocus }: {
 function PythonBot({ id }: { id: string }) {
   const navigate = useNavigate();
   const project = trpc.projects.get.useQuery({ id }, { refetchInterval: 4000 });
-  const [panel, setPanel] = useState<Panel>("console");
+  // Step 39: Ctrl+K results open a panel (and a file) with ?panel=code&file=…
+  const [params] = useSearchParams();
+  const [panel, setPanel] = useState<Panel>(() => (PANELS.some((x) => x.id === params.get("panel")) ? params.get("panel") as Panel : "console"));
+  useEffect(() => { const want = params.get("panel"); if (want && PANELS.some((x) => x.id === want)) setPanel(want as Panel); }, [params]);
   // The shell stays open (hidden) while other panels are shown, once opened.
   const [shellOpened, setShellOpened] = useState(false);
   useEffect(() => { if (panel === "shell") setShellOpened(true); }, [panel]);
@@ -124,7 +128,7 @@ function PythonBot({ id }: { id: string }) {
         chat={<ChatTab key={p.id} project={p} onPanel={showPanel} />}
         panelTabs={
           <div className="flex gap-5 px-5 border-b border-line overflow-x-auto">
-            {PANELS.filter((t) => (t.id === "discord" ? isDiscord : (t.id !== "room" && t.id !== "stats") || isLauncherBot(p.entrypoint))).map((t) => (
+            {PANELS.filter((t) => (t.id === "discord" ? isDiscord : t.id !== "room" || isLauncherBot(p.entrypoint))).map((t) => (
               <button key={t.id} onClick={() => setPanel(t.id)} aria-pressed={panel === t.id}
                 className={clsx("h-12 text-[14.5px] font-semibold border-b-2 -mb-px whitespace-nowrap transition-colors", panel === t.id ? "border-co text-ink" : "border-transparent text-ink-2 hover:text-ink")}>
                 {t.label}
@@ -143,10 +147,10 @@ function PythonBot({ id }: { id: string }) {
             : panel === "test" ? <TestRoomTab key={`x-${p.id}`} projectId={p.id} />
             : panel === "discord" ? <DiscordTab key={`dc-${p.id}`} projectId={p.id} running={p.status === "running"} />
             : panel === "room" ? <RoomTab key={`rm-${p.id}`} projectId={p.id} running={p.status === "running"} />
-            : panel === "stats" ? <BotStats key={`st-${p.id}`} projectId={p.id} />
+            : panel === "stats" ? <div key={`st-${p.id}`} className="h-full overflow-y-auto p-5"><HistorySection projectId={p.id} />{isLauncherBot(p.entrypoint) && <BotStats projectId={p.id} />}</div>
             : panel === "about" ? <AboutTab key={`a-${p.id}`} projectId={p.id} />
             : panel === "checks" ? <ChecksTab key={`r-${p.id}`} projectId={p.id} />
-            : panel === "code" ? <CodeTab key={`k-${p.id}`} project={p} />
+            : panel === "code" ? <CodeTab key={`k-${p.id}`} project={p} initialFile={params.get("file")} />
             : panel === "git" ? <GitTab key={`g-${p.id}`} projectId={p.id} />
             : panel === "data" ? <DataTab key={`d-${p.id}`} projectId={p.id} />
             : panel === "secrets" ? <SecretsTab key={`s-${p.id}`} project={p} />

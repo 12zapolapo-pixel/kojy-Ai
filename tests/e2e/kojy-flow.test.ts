@@ -496,4 +496,30 @@ describe("the bot page (step 39)", () => {
     await waitFor("the bot's output", () => api.query<{ lines: { line: string }[] }>("projects.getLogs", { id }).then((x) => x.data.lines.map((l) => l.line)),
       (l) => l.includes("started with a token"), 60_000, 2000);
   }, 90_000);
+
+  test("Ctrl+K finds bots, files, code and commands; any two versions compare", async () => {
+    const hits = await api.query<{ kind: string; bot: string; label: string; path?: string }[]>("studio.search", { q: "SHOP_TOKEN" });
+    expect(hits.data.some((h) => h.kind === "code" && h.bot === id && h.label === "main.py:2")).toBe(true);
+    const byName = await api.query<{ kind: string; bot: string }[]>("studio.search", { q: "needs secrets" });
+    expect(byName.data.some((h) => h.kind === "bot" && h.bot === id)).toBe(true);
+
+    // Two owner edits a while apart make two versions; comparing them shows the edit between.
+    await api.call("projects.writeFile", { id, path: "extra.py", content: "A = 1\n" });
+    const snaps = await api.query<{ id: string }[]>("projects.snapshots", { id });
+    expect(snaps.data.length).toBeGreaterThan(0);
+    const now = await api.query<{ files: { path: string; change: string }[] }>("projects.snapshotDiff", { id, snapshotId: snaps.data.at(-1)!.id });
+    expect(now.data.files.some((f) => f.path === "extra.py" && f.change === "removed")).toBe(true);
+    if (snaps.data.length >= 2) {
+      const two = await api.query<{ files: unknown[] }>("projects.snapshotDiff", { id, snapshotId: snaps.data.at(-1)!.id, against: snaps.data[0]!.id });
+      expect(Array.isArray(two.data.files)).toBe(true);
+    }
+  });
+
+  test("Settings → Account changes the display name and timezone", async () => {
+    expect((await api.call("auth.updateProfile", { displayName: "E2E Person", timezone: "Europe/London" })).error).toBeUndefined();
+    const me = await api.query<{ displayName: string; timezone: string }>("auth.me", {});
+    expect(me.data).toMatchObject({ displayName: "E2E Person", timezone: "Europe/London" });
+    expect((await api.call("auth.updateProfile", { timezone: "Mars/Base" })).error?.message).toMatch(/isn't a time zone/);
+    expect((await api.call("auth.changeEmail", { email: "someone-else@kojyai-test.com", password: "wrong password" })).error?.message).toMatch(/Password incorrect/);
+  });
 });

@@ -761,6 +761,48 @@ export const authRouter = router({
 
   // ── Change Password ────────────────────────────────────────────────────────
 
+  /** Step 39: change your username, display name and timezone. */
+  updateProfile: protectedProc
+    .input(z.object({
+      username:    z.string().trim().min(3).max(100).regex(/^[a-zA-Z0-9_-]+$/, "Letters, numbers, dashes and underscores only").optional(),
+      displayName: z.string().trim().max(150).nullable().optional(),
+      timezone:    z.string().trim().max(50).optional(),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      if (input.timezone) {
+        try { new Intl.DateTimeFormat("en-US", { timeZone: input.timezone }); }
+        catch { throw new TRPCError({ code: "BAD_REQUEST", message: `"${input.timezone}" isn't a time zone. Use a name like Europe/London.` }); }
+      }
+      if (input.username) {
+        const [taken] = await ctx.db.select({ id: schema.users.id }).from(schema.users)
+          .where(and(sql`lower(${schema.users.username}) = ${input.username.toLowerCase()}`, sql`${schema.users.id} <> ${ctx.user.id}`)).limit(1);
+        if (taken) throw new TRPCError({ code: "CONFLICT", message: "That username is taken." });
+      }
+      await ctx.db.update(schema.users).set({
+        ...(input.username !== undefined && { username: input.username }),
+        ...(input.displayName !== undefined && { displayName: input.displayName || null }),
+        ...(input.timezone !== undefined && { timezone: input.timezone }),
+      }).where(eq(schema.users.id, ctx.user.id));
+      return { success: true };
+    }),
+
+  /** Step 39: change your email (your password confirms it's you). */
+  changeEmail: protectedProc
+    .input(z.object({ email: z.string().trim().email().max(255), password: z.string().min(1).max(200) }))
+    .mutation(async ({ input, ctx }) => {
+      const [user] = await ctx.db.select({ passwordHash: schema.users.passwordHash, email: schema.users.email }).from(schema.users).where(eq(schema.users.id, ctx.user.id)).limit(1);
+      if (!user) throw new TRPCError({ code: "NOT_FOUND" });
+      if (!(await bcrypt.compare(input.password, user.passwordHash))) throw new TRPCError({ code: "UNAUTHORIZED", message: "Password incorrect." });
+      const email = input.email.toLowerCase();
+      if (email === user.email) return { success: true };
+      const [taken] = await ctx.db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, email)).limit(1);
+      // The same answer as success would tell strangers which addresses have accounts; this one is for a signed-in user, who must know why.
+      if (taken) throw new TRPCError({ code: "CONFLICT", message: "Another account uses that email." });
+      await ctx.db.update(schema.users).set({ email }).where(eq(schema.users.id, ctx.user.id));
+      log.info({ userId: ctx.user.id }, "Email changed");
+      return { success: true };
+    }),
+
   changePassword: protectedProc
     .input(ChangePassInput)
     .mutation(async ({ input, ctx }) => {

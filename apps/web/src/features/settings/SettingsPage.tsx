@@ -21,6 +21,7 @@ import { trpc, trpcClient } from "../../lib/trpc";
 import { useAuthStore } from "../../state/authStore";
 import clsx from "clsx";
 import { AiSettings } from "./AiSettings";
+import { getTheme, setTheme, type Theme } from "../../lib/theme";
 
 type Tab = "account" | "billing" | "security" | "ai" | "data";
 
@@ -74,20 +75,69 @@ export default function SettingsPage() {
 // ─── Account ──────────────────────────────────────────────────────────────────
 
 function AccountSettings({ user }: { user: any }) {
+  // Step 39: the details can be changed here, and the theme chosen.
+  const setUser = useAuthStore((st) => st.setUser);
+  const [username, setUsername] = useState<string>(user?.username ?? "");
+  const [displayName, setDisplayName] = useState<string>(user?.displayName ?? "");
+  const [timezone, setTimezone] = useState<string>(user?.timezone ?? "UTC");
+  const [email, setEmail] = useState<string>(user?.email ?? "");
+  const [password, setPassword] = useState("");
+  const [theme, setThemeState] = useState<Theme>(getTheme());
+  const zones = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.("timeZone") ?? ["UTC"];
+  const refresh = async () => { const me = await trpcClient.auth.me.query(); setUser({ ...user, ...me }); };
+  const profile = useMutation({
+    mutationFn: () => trpcClient.auth.updateProfile.mutate({ username: username.trim(), displayName: displayName.trim() || null, timezone }),
+    onSuccess: () => void refresh(),
+  });
+  const changeEmail = useMutation({
+    mutationFn: () => trpcClient.auth.changeEmail.mutate({ email: email.trim(), password }),
+    onSuccess: () => { setPassword(""); void refresh(); },
+  });
+  const tzId = useId();
+
   return (
-    <Card title="Account" sub="Your details in KojyAI.">
-      <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-        <Detail label="Email" value={user?.email} />
-        <Detail label="Username" value={user?.username} />
-        <Detail label="Display name" value={user?.displayName || "Not set"} muted={!user?.displayName} />
-        <Detail label="Plan" value={user?.tier ? String(user.tier).replace(/^\w/, (c: string) => c.toUpperCase()) : undefined} />
-        <Detail label="Language" value={user?.locale} />
-        <Detail label="Timezone" value={user?.timezone} />
-      </dl>
-      <p className="mt-5 pt-4 border-t border-line text-[13.5px] text-ink-2">
-        Changing these here isn’t available yet. Your password lives under Security.
-      </p>
-    </Card>
+    <>
+      <Card title="Account" sub="Your details in KojyAI.">
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); profile.mutate(); }}>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Username" value={username} onChange={setUsername} autoComplete="username" />
+            <Field label="Display name" value={displayName} onChange={setDisplayName} help="Shown instead of your username, if set." />
+          </div>
+          <div>
+            <label htmlFor={tzId} className="block mb-1.5 text-sm font-semibold text-ink">Timezone</label>
+            <select id={tzId} value={timezone} onChange={(e) => setTimezone(e.target.value)} className={inputCls}>
+              {(zones.includes(timezone) ? zones : [timezone, ...zones]).map((z) => <option key={z} value={z}>{z}</option>)}
+            </select>
+          </div>
+          {profile.isError && <p className={errorBox} role="alert">{(profile.error as Error).message}</p>}
+          {profile.isSuccess && <p className={noteBox} role="status">Saved.</p>}
+          <button type="submit" className={primaryBtn} disabled={profile.isPending || username.trim().length < 3}>{profile.isPending ? "Saving…" : "Save"}</button>
+        </form>
+        <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2 pt-4 border-t border-line">
+          <Detail label="Plan" value={user?.tier ? String(user.tier).replace(/^\w/, (c: string) => c.toUpperCase()) : undefined} />
+          <Detail label="Language" value={user?.locale} />
+        </dl>
+      </Card>
+
+      <Card title="Email" sub="Where KojyAI sends sign-in codes and alerts.">
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); changeEmail.mutate(); }}>
+          <Field label="Email" type="email" value={email} onChange={setEmail} autoComplete="email" />
+          <Field label="Your password" type="password" value={password} onChange={setPassword} autoComplete="current-password" help="To confirm it's you." />
+          {changeEmail.isError && <p className={errorBox} role="alert">{(changeEmail.error as Error).message}</p>}
+          {changeEmail.isSuccess && <p className={noteBox} role="status">Email changed.</p>}
+          <button type="submit" className={lineBtn} disabled={changeEmail.isPending || !password || email.trim() === user?.email}>{changeEmail.isPending ? "Changing…" : "Change email"}</button>
+        </form>
+      </Card>
+
+      <Card title="Appearance" sub="Kept in this browser.">
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Theme">
+          {([["light", "Light"], ["dark", "Dark"], ["system", "Same as my device"]] as const).map(([t, label]) => (
+            <button key={t} type="button" role="radio" aria-checked={theme === t} onClick={() => { setTheme(t); setThemeState(t); }}
+              className={clsx("h-10 px-4 rounded-[10px] border text-[14.5px] font-semibold", theme === t ? "bg-co text-white border-co" : "border-line-strong text-ink")}>{label}</button>
+          ))}
+        </div>
+      </Card>
+    </>
   );
 }
 

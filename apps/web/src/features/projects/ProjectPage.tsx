@@ -21,6 +21,9 @@ import { WebAddressSection } from "./WebAddressSection";
 import { JobsSection } from "./JobsSection";
 import { AlertsSection } from "./AlertsSection";
 import { HistorySection } from "./HistorySection";
+import { useShortcut } from "../../lib/shortcuts";
+import { useDark } from "../../lib/theme";
+import { VersionsSection } from "./VersionsSection";
 import { ResourcesBar } from "./ResourcesBar";
 import { CopiesSection } from "./CopiesSection";
 import { BotStats } from "../analytics/AnalyticsPage";
@@ -103,7 +106,7 @@ function NeedsSecrets({ projectId, names, onDone }: { projectId: string; names: 
   const save = async () => {
     setSaving(true); setErr(null);
     try {
-      for (const n of names) if (values[n]?.trim()) await trpcClient.projects.setSecret.mutate({ id: projectId, key: n, value: values[n]!.trim() });
+      for (const n of names) if (values[n]?.trim()) await trpcClient.projects.setSecret.mutate({ id: projectId, key: n, value: values[n].trim() });
       void utils.projects.get.invalidate({ id: projectId });
       onDone(true);
     } catch (e) { setErr((e as Error).message); } finally { setSaving(false); }
@@ -140,6 +143,8 @@ export function Header({ project }: { project: Project }) {
   const error = start.error ?? stop.error ?? restart.error;
   const wantsRunning = project.desiredState === "running";
   const busy = start.isPending || stop.isPending || restart.isPending;
+  useShortcut("R", () => { if (!busy) { if (wantsRunning) restart.mutate({ id: project.id }); else start.mutate({ id: project.id, checkSecrets: true }); } });
+  useShortcut("S", () => { if (!busy && wantsRunning) stop.mutate({ id: project.id }); });
 
   return (
     <div className="px-6 py-3.5 flex flex-wrap items-center gap-x-3.5 gap-y-2 bg-white border-b border-line">
@@ -155,8 +160,8 @@ export function Header({ project }: { project: Project }) {
       <ProblemsButton projectId={project.id} />
       <div className="ml-auto flex gap-2">
         {!wantsRunning
-          ? <button className={primaryBtn} disabled={busy} onClick={() => start.mutate({ id: project.id, checkSecrets: true })}><RunIcon d="M7 5l12 7-12 7z" />Run</button>
-          : <button className={ghostBtn} disabled={busy} onClick={() => stop.mutate({ id: project.id })}><RunIcon d="M6 6h12v12H6z" />Stop</button>}
+          ? <button className={primaryBtn} disabled={busy} title="Run (Shift+R)" onClick={() => start.mutate({ id: project.id, checkSecrets: true })}><RunIcon d="M7 5l12 7-12 7z" />Run</button>
+          : <button className={ghostBtn} disabled={busy} title="Stop (Shift+S)" onClick={() => stop.mutate({ id: project.id })}><RunIcon d="M6 6h12v12H6z" />Stop</button>}
         <button className={ghostBtn} disabled={busy} onClick={() => restart.mutate({ id: project.id })}><RunIcon d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4" />Restart</button>
       </div>
       {error && <p className="basis-full text-xs text-red-700">{error.message}</p>}
@@ -172,10 +177,12 @@ export function Header({ project }: { project: Project }) {
 
 // ── code: file tree + editor ─────────────────────────────────────────────────
 
-export function CodeTab({ project }: { project: Project }) {
+export function CodeTab({ project, initialFile }: { project: Project; initialFile?: string | null }) {
   const utils = trpc.useUtils();
+  const dark = useDark();
   const files = trpc.projects.listFiles.useQuery({ id: project.id });
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(initialFile ?? null);
+  useEffect(() => { if (initialFile) setOpen(initialFile); }, [initialFile]);
   const [draft, setDraft] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const file = trpc.projects.readFile.useQuery({ id: project.id, path: open ?? "" }, { enabled: !!open, refetchOnWindowFocus: false });
@@ -244,7 +251,7 @@ export function CodeTab({ project }: { project: Project }) {
               : (
                 <div className="flex-1 min-h-0"
                   onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); if (dirty) save.mutate({ id: project.id, path: open, content: draft ?? "" }); } }}>
-                  <Editor key={open} theme="vs" language={languageFor(open)} value={draft ?? file.data?.content ?? ""}
+                  <Editor key={open} theme={dark ? "vs-dark" : "vs"} language={languageFor(open)} value={draft ?? file.data?.content ?? ""}
                     onChange={(v) => setDraft(v ?? "")}
                     options={{ minimap: { enabled: false }, fontSize: 13, scrollBeyondLastLine: false, tabSize: 4, automaticLayout: true }} />
                 </div>
@@ -365,7 +372,9 @@ export function ConsoleTab({ project, onAskKojy }: { project: Project; onAskKojy
       <div ref={box} role="region" aria-label="Console output"
         onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
         className="flex-1 min-h-0 overflow-y-auto bg-ink/[0.04] border border-line rounded-lg p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
-        {lines.length === 0 && <span className="text-ink-3">No output yet. Press Run to start the bot.</span>}
+        {lines.length === 0 && (project.status === "error" && project.statusMessage
+          ? <span className="text-red-700">✖ {project.statusMessage}</span>
+          : <span className="text-ink-3">No output yet. Press Run to start the bot.</span>)}
         {lines.length > 0 && shown.length === 0 && <span className="text-ink-3">Nothing matches.</span>}
         {shown.map((l, i) => {
           const ex = l.stream === "stderr" ? EXCEPTION.exec(l.line)?.[1] : undefined;
@@ -725,6 +734,8 @@ export function SettingsTab({ project }: { project: Project }) {
         <JobsSection projectId={project.id} />
 
         <AlertsSection project={project} />
+
+        <VersionsSection projectId={project.id} />
 
         <HostSection project={project} />
 

@@ -10,6 +10,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { ReportCard } from "./ChecksTab";
 import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
+import { useShortcut } from "../../lib/shortcuts";
 import { trpc, trpcClient, type RouterOutputs } from "../../lib/trpc";
 import { AiUsageCircle } from "./AiUsage";
 import { useWsStore } from "../../state/wsStore";
@@ -476,6 +477,8 @@ function ChatToolbar({ project, working, onCleared, onIdeas }: { project: Projec
   const autoFixOn = autoFix.isPending ? autoFix.variables?.autoFix ?? project.autoFix : project.autoFix;
   const checkupOn = checkup.isPending ? checkup.variables?.dailyCheckup ?? project.dailyCheckup : project.dailyCheckup;
   const clear = trpc.projects.chatClear.useMutation({ onSuccess: onCleared });
+  const newChat = () => { if (!working && !clear.isPending && window.confirm("Start a new chat? Kojy keeps what it learned about this bot and the work history.")) clear.mutate({ id: project.id }); };
+  useShortcut("N", newChat);
 
   return (
     <div className="px-4 py-2 border-b border-line flex flex-wrap items-center gap-3 text-xs relative">
@@ -494,8 +497,7 @@ function ChatToolbar({ project, working, onCleared, onIdeas }: { project: Projec
         <button className="text-ink-3 hover:text-ink" onClick={() => setPanel((p) => (p === "search" ? null : "search"))} aria-expanded={panel === "search"}>🔍 Search</button>
         <button className="text-ink-3 hover:text-ink" onClick={() => setPanel((p) => (p === "memory" ? null : "memory"))} aria-expanded={panel === "memory"}>🧠 What Kojy knows</button>
         <button className="text-ink-3 hover:text-ink disabled:opacity-40" disabled={working} onClick={() => setShowUndo((v) => !v)}>↶ Undo AI changes</button>
-        <button className="text-ink-3 hover:text-ink disabled:opacity-40" disabled={working || clear.isPending}
-          onClick={() => { if (window.confirm("Start a new chat? Kojy keeps what it learned about this bot and the work history.")) clear.mutate({ id: project.id }); }}>New chat</button>
+        <button className="text-ink-3 hover:text-ink disabled:opacity-40" disabled={working || clear.isPending} title="New chat (Shift+N)" onClick={newChat}>New chat</button>
       </div>
       {panel === "search" && <ChatSearch projectId={project.id} onClose={() => setPanel(null)} />}
       {panel === "memory" && <MemoryPanel projectId={project.id} onClose={() => setPanel(null)} />}

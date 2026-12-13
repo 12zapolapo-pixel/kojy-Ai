@@ -380,24 +380,38 @@ export function restoreSnapshot(uuid: string, id: string): number {
  * snapshot brings it back, "removed" = restoring deletes it (it was added
  * since), "modified" = with the diff from now to the snapshot's version.
  */
-export function compareSnapshot(uuid: string, id: string, maxFiles = 30): { files: FileDiff[]; more: number } {
-  if (!/^\d+$/.test(id)) throw new ProjectFileError("Invalid snapshot id");
-  const file = path.join(SNAPSHOT_DIR, uuid, `${id}.zip`);
-  if (!existsSync(file)) throw new ProjectFileError("That snapshot no longer exists");
-  const snap = unzipSync(readFileSync(file));
-  delete snap[".kojy-snapshot.json"];
-  const root = ensureProjectDir(uuid);
-  const current = new Set(listFiles(uuid).filter((f) => !f.isDir && !isPersistentData(f.path) && f.size <= 5 * 1024 * 1024).map((f) => f.path));
+/**
+ * What changed between a snapshot and the code now — or, step 39, between two
+ * snapshots (`against`: the newer one). "added" = in the snapshot, not now.
+ */
+export function compareSnapshot(uuid: string, id: string, maxFiles = 30, against?: string): { files: FileDiff[]; more: number } {
+  const load = (sid: string): Record<string, Uint8Array> => {
+    if (!/^\d+$/.test(sid)) throw new ProjectFileError("Invalid snapshot id");
+    const file = path.join(SNAPSHOT_DIR, uuid, `${sid}.zip`);
+    if (!existsSync(file)) throw new ProjectFileError("That snapshot no longer exists");
+    const z = unzipSync(readFileSync(file));
+    delete z[".kojy-snapshot.json"];
+    return z;
+  };
+  const snap = load(id);
+  let now: Map<string, Uint8Array>;
+  if (against) {
+    now = new Map(Object.entries(load(against)));
+  } else {
+    const root = ensureProjectDir(uuid);
+    now = new Map(listFiles(uuid).filter((f) => !f.isDir && !isPersistentData(f.path) && f.size <= 5 * 1024 * 1024)
+      .map((f) => [f.path, readFileSync(path.join(root, f.path))] as const));
+  }
   const text = (b: Uint8Array): string | null => (b.length > MAX_EDIT_BYTES || b.includes(0) ? null : strFromU8(b));
   const out: FileDiff[] = [];
-  for (const rel of [...new Set([...current, ...Object.keys(snap)])].sort()) {
+  for (const rel of [...new Set([...now.keys(), ...Object.keys(snap)])].sort()) {
     const then = snap[rel];
-    if (!current.has(rel)) {
+    const nowBytes = now.get(rel);
+    if (!nowBytes) {
       const t = then ? text(then) : null;
       out.push({ path: rel, change: "added", added: t ? t.split("\n").length : 0, removed: 0, diff: null });
       continue;
     }
-    const nowBytes = readFileSync(path.join(root, rel));
     if (!then) { out.push({ path: rel, change: "removed", added: 0, removed: (text(nowBytes) ?? "").split("\n").length, diff: null }); continue; }
     if (Buffer.from(nowBytes).equals(Buffer.from(then))) continue;
     const a = text(nowBytes), b = text(then);

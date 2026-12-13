@@ -1,5 +1,7 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  // Step 39: dark mode — the palette is CSS variables (styles/globals.css), switched by html.dark.
+  darkMode: "class",
   content: [
     "./index.html",
     "./src/**/*.{ts,tsx}",
@@ -11,23 +13,23 @@ export default {
       // ── Open Room palette (light, one cobalt accent) ──────────────────────
       colors: {
         // Ink: text and quiet fills
-        ink: { DEFAULT: "#0F1222", 2: "#4B5065", 3: "#6B7085" },
+        ink: { DEFAULT: "rgb(var(--c-ink) / <alpha-value>)", 2: "rgb(var(--c-ink-2) / <alpha-value>)", 3: "rgb(var(--c-ink-3) / <alpha-value>)" },
         // Cobalt: the one accent — primary actions, selection, running
-        co: { DEFAULT: "#3B5BFD", press: "#2F4EF0", ink: "#2A44D6", deep: "#1F35B0", tint: "#E9EDFF" },
+        co: { DEFAULT: "#3B5BFD", press: "#2F4EF0", ink: "rgb(var(--c-co-ink) / <alpha-value>)", deep: "rgb(var(--c-co-deep) / <alpha-value>)", tint: "rgb(var(--c-co-tint) / <alpha-value>)" },
         // Hairlines
-        line: { DEFAULT: "#E2E4EA", strong: "#D9DCE4" },
+        line: { DEFAULT: "rgb(var(--c-line) / <alpha-value>)", strong: "rgb(var(--c-line-strong) / <alpha-value>)" },
         // Grounds
-        canvas: "#F7F8FB",
-        ground: "#F5F6F8",
+        canvas: "rgb(var(--c-canvas) / <alpha-value>)",
+        ground: "rgb(var(--c-ground) / <alpha-value>)",
         // Success (kept apart from the accent)
         ok: { DEFAULT: "#0E7A4F", dot: "#1F9D57" },
 
         // Legacy names, re-pointed so older classes stay on-palette
-        "void":     "#F5F6F8",
-        "base":     "#F5F6F8",
-        "surface":  "#FFFFFF",
-        "elevated": "#FFFFFF",
-        "overlay":  "#FFFFFF",
+        "void":     "rgb(var(--c-ground) / <alpha-value>)",
+        "base":     "rgb(var(--c-ground) / <alpha-value>)",
+        "surface":  "rgb(var(--c-surface) / <alpha-value>)",
+        "elevated": "rgb(var(--c-surface) / <alpha-value>)",
+        "overlay":  "rgb(var(--c-surface) / <alpha-value>)",
         primary: {
           50:  "#F3F5FF", 100: "#E9EDFF", 200: "#C9D3FF", 300: "#96A8FF", 400: "#5F7BFE",
           500: "#3B5BFD", 600: "#2F4EF0", 700: "#2A44D6", 800: "#1F35B0", 900: "#17288A",

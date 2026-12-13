@@ -5,6 +5,13 @@
 /* ─── CSS Custom Properties ───────────────────────────────────────────────── */
 /* Open Room: light ground, white surfaces, deep ink, one cobalt accent. */
 :root {
+  /* Step 39: the palette (R G B), light by default; html.dark switches it. */
+  --c-ink: 15 18 34; --c-ink-2: 75 80 101; --c-ink-3: 107 112 133;
+  --c-co-ink: 42 68 214; --c-co-deep: 31 53 176; --c-co-tint: 233 237 255;
+  --c-line: 226 228 234; --c-line-strong: 217 220 228;
+  --c-canvas: 247 248 251; --c-ground: 245 246 248; --c-surface: 255 255 255;
+  color-scheme: light;
+
   --color-void:     #F5F6F8;
   --color-base:     #F5F6F8;
   --color-surface:  #FFFFFF;
@@ -44,9 +51,28 @@ html {
   tab-size: 2;
 }
 
+html.dark {
+  --c-ink: 232 234 242; --c-ink-2: 176 181 200; --c-ink-3: 138 144 166;
+  --c-co-ink: 150 168 255; --c-co-deep: 190 202 255; --c-co-tint: 36 44 86;
+  --c-line: 44 48 64; --c-line-strong: 58 63 82;
+  --c-canvas: 20 22 31; --c-ground: 16 18 26; --c-surface: 26 29 40;
+  --color-void: #10121A; --color-base: #10121A; --color-surface: #1A1D28; --color-elevated: #1A1D28; --color-overlay: #1A1D28;
+  --color-text-primary: #E8EAF2;
+  color-scheme: dark;
+}
+/* Light-only utility colors, re-pointed in dark mode. */
+html.dark .bg-white { background-color: rgb(var(--c-surface)); }
+html.dark .bg-amber-50 { background-color: rgb(120 80 0 / 0.18); }
+html.dark .bg-red-50, html.dark .bg-\[\#FDF3F3\] { background-color: rgb(160 30 30 / 0.18); }
+html.dark .bg-green-50 { background-color: rgb(20 120 60 / 0.18); }
+html.dark .text-amber-900, html.dark .text-amber-800 { color: #F5C66B; }
+html.dark .text-red-700, html.dark .text-\[\#B42323\] { color: #FF8A8A; }
+html.dark .text-green-800, html.dark .text-green-900 { color: #6EE7A8; }
+html.dark .border-amber-200 { border-color: rgb(160 110 0 / 0.5); }
+
 body {
   margin: 0;
-  background: #F5F6F8;
+  background: rgb(var(--c-ground));
   color: var(--color-text-primary);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;

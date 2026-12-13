@@ -9,7 +9,7 @@
  */
 
 import { z } from "zod";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, isNull } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { router, permittedProc } from "../../trpc.js";
 import { schema } from "../../db/client.js";
@@ -18,7 +18,7 @@ import { getRedis, getRedisPublisher } from "../../utils/redis.js";
 import { signBotControlMessage } from "@kojyai/shared/crypto";
 import { listThread, addToThread, addOwnerMessage, attachmentsInput, agentProgress } from "../projects/chat.js";
 import { roomState, type RoomState } from "../projects/room.js";
-import { pickMemories } from "@kojyai/shared/projects";
+import { pickMemories, listFiles, readProjectFile } from "@kojyai/shared/projects";
 
 const { botProjects, bots, projectMessages, agentMemories } = schema;
 const studioKey = (orgId: number) => `studio-${orgId}`;
@@ -49,6 +49,48 @@ const jsId = z.object({ id: z.string().min(1).max(128) });
 
 export const studioRouter = router({
   /** Every bot, Python and JavaScript, for the Studio's left column. */
+  /**
+   * Step 39: Ctrl+K searches everything: bot names, file names, what's in the
+   * code (commands included: "!daily" finds the bot that answers it) and chats.
+   */
+  search: permittedProc("bots:read").input(z.object({ q: z.string().trim().min(2).max(100) })).query(async ({ ctx, input }) => {
+    const orgId = await resolveOrgId(ctx);
+    const projects = await ctx.db.select({ id: botProjects.id, uuid: botProjects.uuid, name: botProjects.name }).from(botProjects).where(eq(botProjects.orgId, orgId)).limit(100);
+    const q = input.q.toLowerCase();
+    type Hit = { kind: "bot" | "file" | "code" | "chat"; bot: string; botName: string; label: string; detail: string; path?: string };
+    const hits: Hit[] = [];
+    for (const p of projects) if (p.name.toLowerCase().includes(q)) hits.push({ kind: "bot", bot: p.uuid, botName: p.name, label: p.name, detail: "Bot" });
+    let budget = 4 * 1024 * 1024; // bytes of code read per search
+    for (const p of projects) {
+      let files: ReturnType<typeof listFiles> = [];
+      try { files = listFiles(p.uuid); } catch { continue; }
+      for (const f of files) {
+        if (f.isDir || f.path.startsWith("node_modules/") || f.path.startsWith("data/")) continue;
+        if (f.path.toLowerCase().includes(q)) hits.push({ kind: "file", bot: p.uuid, botName: p.name, label: f.path, detail: p.name, path: f.path });
+        if (hits.length >= 60 || budget <= 0 || f.size > 256 * 1024 || !/\.(py|js|mjs|cjs|ts|json|txt|md|toml|ya?ml)$/.test(f.path)) continue;
+        budget -= f.size;
+        let text = "";
+        try { text = readProjectFile(p.uuid, f.path).content; } catch { continue; }
+        const lines = text.split("\n");
+        const at = lines.findIndex((l) => l.toLowerCase().includes(q));
+        if (at >= 0) hits.push({ kind: "code", bot: p.uuid, botName: p.name, label: `${f.path}:${at + 1}`, detail: lines[at]!.trim().slice(0, 120), path: f.path });
+      }
+    }
+    if (projects.length) {
+      const like = `%${input.q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+      const chats = await ctx.db.select({ projectId: projectMessages.projectId, content: projectMessages.content }).from(projectMessages)
+        .where(and(inArray(projectMessages.projectId, projects.map((p) => p.id)), ilike(projectMessages.content, like)))
+        .orderBy(desc(projectMessages.id)).limit(10);
+      for (const c of chats) {
+        const p = projects.find((x) => x.id === c.projectId);
+        if (!p) continue;
+        const i = c.content.toLowerCase().indexOf(q);
+        hits.push({ kind: "chat", bot: p.uuid, botName: p.name, label: `Chat: ${p.name}`, detail: c.content.slice(Math.max(0, i - 40), i + 80).replace(/\s+/g, " ") });
+      }
+    }
+    return hits.slice(0, 40);
+  }),
+
   bots: permittedProc("bots:read").query(async ({ ctx }) => {
     const orgId = await resolveOrgId(ctx);
     const [py, js] = await Promise.all([

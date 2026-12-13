@@ -1086,10 +1086,11 @@ export const projectsRouter = router({
   }),
 
   /** What restoring a snapshot would change (shown before the owner confirms). */
-  snapshotDiff: permittedProc("bots:read").input(projectId.extend({ snapshotId: z.string().regex(/^\d+$/) }))
+  snapshotDiff: permittedProc("bots:read").input(projectId.extend({ snapshotId: z.string().regex(/^\d+$/), against: z.string().regex(/^\d+$/).optional() }))
     .query(async ({ ctx, input }) => {
       const project = await loadProject(ctx, input.id);
-      return files(() => compareSnapshot(project.uuid, input.snapshotId));
+      // Step 39: compare any two saved versions (against = the newer one), or one with the code now.
+      return files(() => compareSnapshot(project.uuid, input.snapshotId, 30, input.against));
     }),
 
   restoreSnapshot: permittedProc("bots:update").input(projectId.extend({ snapshotId: z.string().regex(/^\d+$/) }))
