@@ -581,11 +581,14 @@ function BackupsSection({ project }: { project: Project }) {
   );
 }
 
+const isStartCommandText = (e: string | null) => /^\s*run:/i.test(e ?? "");
+
 export function SettingsTab({ project }: { project: Project }) {
   const navigate = useNavigate();
   const utils = trpc.useUtils();
   const [name, setName] = useState(project.name);
   const [entry, setEntry] = useState(project.entrypoint);
+  const [pyVersion, setPyVersion] = useState<string>(project.pythonVersion ?? "");
   // Kojy or a chat upload can change these; follow them unless the owner is typing.
   useEffect(() => { setEntry(project.entrypoint); }, [project.entrypoint]);
   useEffect(() => { setName(project.name); }, [project.name]);
@@ -628,7 +631,7 @@ export function SettingsTab({ project }: { project: Project }) {
           {uploadMsg && <p className="text-xs text-co-ink">{uploadMsg}</p>}
         </section>
 
-        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); update.mutate({ id: project.id, name: name.trim(), entrypoint: entry.trim() }); }}>
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); update.mutate({ id: project.id, name: name.trim(), entrypoint: entry.trim(), pythonVersion: (pyVersion || null) as "3.11" | "3.12" | "3.13" | null }); }}>
           <h2 className="text-sm font-medium text-ink">Settings</h2>
           <label className="block">
             <span className="text-xs text-ink-3">Name</span>
@@ -642,9 +645,18 @@ export function SettingsTab({ project }: { project: Project }) {
                 onClick={async () => { const r = await detect.refetch(); if (r.data?.entrypoint) setEntry(r.data.entrypoint); }}>Detect</button>
             </div>
           </label>
+          {(isStartCommandText(entry) || pyVersion) && (
+            <label className="block">
+              <span className="text-xs text-ink-3">Python version (Highrise bots stay on 3.11). Changing it reinstalls the bot's packages at the next start.</span>
+              <select className={input} value={pyVersion} onChange={(e) => setPyVersion(e.target.value)}>
+                <option value="">The server's default</option>
+                {["3.11", "3.12", "3.13"].map((v) => <option key={v} value={v}>Python {v}</option>)}
+              </select>
+            </label>
+          )}
           {detect.data && !detect.data.entrypoint && <p className="text-xs text-amber-700">No class based on BaseBot was found. For a program that isn't a Highrise bot, use a start command like <span className="font-mono">run: python main.py</span>.</p>}
           {update.isError && <p className="text-xs text-red-700">{update.error.message}</p>}
-          {update.isSuccess && <p className="text-xs text-co-ink">Saved. Restart the bot to use a new entrypoint.</p>}
+          {update.isSuccess && <p className="text-xs text-co-ink">Saved. Restart the bot to use a new entrypoint or Python version.</p>}
           <button className={primaryBtn} disabled={update.isPending || !name.trim()}>{update.isPending ? "Saving…" : "Save"}</button>
         </form>
 

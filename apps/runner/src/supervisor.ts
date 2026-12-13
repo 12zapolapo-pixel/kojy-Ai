@@ -17,7 +17,7 @@
  * Kojy's fixes, but the process lives on the host.
  */
 
-import type { ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync, renameSync, appendFileSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -39,7 +39,7 @@ import { IncidentLedger, ROOM_TROUBLE, classifyExit, parseReport, reportToTail, 
 import { askHighrise, highriseMessage, ownersRefusal, refusalAdvice, refusalKind, type HighriseAnswer } from "./roomDoctor.js";
 import { PresenceTracker, SILENT_MS, parsePresence, type PresenceEvent } from "./presence.js";
 import { lastException } from "./agent/autoFix.js";
-import { isStartCommand, restoreKnownGood, saveKnownGood, startCommand, PROJECTS_DIR, VENVS_DIR } from "@kojyai/shared/projects";
+import { isStartCommand, pythonFor, restoreKnownGood, saveKnownGood, startCommand, PROJECTS_DIR, VENVS_DIR } from "@kojyai/shared/projects";
 
 const log = createLogger("supervisor");
 
@@ -1230,13 +1230,27 @@ export class Supervisor {
     }
     // The project's own user creates the venv and runs pip (setup.py scripts
     // run there), so it needs its folder; requirements.txt lives in `dir`.
+    // Step 34: the Python the owner picked; a venv made with another one is made again.
+    const version = await this.pythonVersionOf(uuid);
+    const want = version ?? "default";
+    const pyMarker = path.join(venv, ".kojy-python");
+    const had = existsSync(pyMarker) ? readFileSync(pyMarker, "utf8") : "default";
+    if (existsSync(python) && had !== want && !this.procs.has(uuid)) {
+      this.console(uuid, "system", `Rebuilding the Python environment for ${version ? `Python ${version}` : "the server's Python"}…`);
+      rmSync(venv, { recursive: true, force: true });
+    }
     const uid = sandboxUid(projectId);
     mkdirSync(venv, { recursive: true });
     grantDirOnce(venv, uid);
     grantDir(dir, uid);
     if (!existsSync(python)) {
-      this.console(uuid, "system", "Creating Python environment…");
-      await this.exec(uuid, uid, PYTHON_BIN, ["-m", "venv", venv], dir);
+      const bin = pythonFor(version, PYTHON_BIN);
+      if (version && spawnSync(bin, ["--version"], { stdio: "ignore" }).status !== 0) {
+        throw new Error(`Python ${version} isn't installed on this server: pick another version in Settings.`);
+      }
+      this.console(uuid, "system", `Creating Python environment${version ? ` (Python ${version})` : ""}…`);
+      await this.exec(uuid, uid, bin, ["-m", "venv", venv], dir);
+      writeFileSync(pyMarker, want);
     }
     const reqFile = path.join(dir, "requirements.txt");
     const reqText = existsSync(reqFile) ? readFileSync(reqFile, "utf8") : "";
@@ -1285,6 +1299,14 @@ export class Supervisor {
    */
   checkPackageSite(): Promise<PackageSiteStatus> {
     return checkPackageSite(PYTHON_BIN, { ...baseEnv(), HOME: os.tmpdir() });
+  }
+
+  /** The Python version the owner picked (null: the server's default). */
+  private async pythonVersionOf(uuid: string): Promise<string | null> {
+    try {
+      const [row] = await this.db.select({ v: botProjects.pythonVersion }).from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
+      return row?.v ?? null;
+    } catch { return null; }
   }
 
   /** The bot's entrypoint, from the database (null when it has none or isn't found). */

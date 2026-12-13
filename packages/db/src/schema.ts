@@ -875,6 +875,8 @@ export const botProjects = pgTable("bot_projects", {
   roomListsBot:  boolean("room_lists_bot").default(false).notNull(),
   // Step 30: a copy of another bot running in another room (that bot's id). Code changes can go to every copy at once.
   copyOf:        integer("copy_of"),
+  // Step 34: the Python the bot runs on ("3.11", "3.12", "3.13"); null = the server's default.
+  pythonVersion: varchar("python_version", { length: 5 }),
   createdAt:     createdAt(),
   updatedAt:     updatedAt(),
 }, (t) => ({

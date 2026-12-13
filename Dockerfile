@@ -105,6 +105,12 @@ RUN apt-get update \
 # ruff (Kojy's check_code, lint_code, format_code) and mypy (type_check), pinned, in their own small environment.
 RUN python3 -m venv /opt/kojy-tools && /opt/kojy-tools/bin/pip install --no-cache-dir ruff==0.8.4 mypy==1.13.0 \
  && ln -s /opt/kojy-tools/bin/ruff /usr/local/bin/ruff && ln -s /opt/kojy-tools/bin/mypy /usr/local/bin/mypy
+# Step 34: Python 3.12 and 3.13 for bots that choose them in Settings (standalone builds, via uv).
+ARG EXTRA_PYTHONS="3.12 3.13"
+RUN /opt/kojy-tools/bin/pip install --no-cache-dir uv==0.13.15 \
+ && UV_PYTHON_INSTALL_DIR=/opt/pythons /opt/kojy-tools/bin/uv python install $EXTRA_PYTHONS \
+ && for v in $EXTRA_PYTHONS; do ln -sf "$(ls -d /opt/pythons/cpython-$v.*/bin/python$v | head -1)" /usr/local/bin/python$v; done \
+ && chmod -R a+rX /opt/pythons && /opt/kojy-tools/bin/pip uninstall -y uv
 # V-01 bot sandbox: each project's Python code runs as its own user (see
 # apps/runner/src/sandbox.ts). The helper is setpriv with only the two
 # capabilities needed to switch user, executable by the "node" group alone —
@@ -148,6 +154,12 @@ RUN apt-get update \
 # ruff (Kojy's check_code, lint_code, format_code) and mypy (type_check), pinned, in their own small environment.
 RUN python3 -m venv /opt/kojy-tools && /opt/kojy-tools/bin/pip install --no-cache-dir ruff==0.8.4 mypy==1.13.0 \
  && ln -s /opt/kojy-tools/bin/ruff /usr/local/bin/ruff && ln -s /opt/kojy-tools/bin/mypy /usr/local/bin/mypy
+# Step 34: Python 3.12 and 3.13 for bots that choose them in Settings (standalone builds, via uv).
+ARG EXTRA_PYTHONS="3.12 3.13"
+RUN /opt/kojy-tools/bin/pip install --no-cache-dir uv==0.13.15 \
+ && UV_PYTHON_INSTALL_DIR=/opt/pythons /opt/kojy-tools/bin/uv python install $EXTRA_PYTHONS \
+ && for v in $EXTRA_PYTHONS; do ln -sf "$(ls -d /opt/pythons/cpython-$v.*/bin/python$v | head -1)" /usr/local/bin/python$v; done \
+ && chmod -R a+rX /opt/pythons && /opt/kojy-tools/bin/pip uninstall -y uv
 COPY --from=caddy:2 /usr/bin/caddy /usr/bin/caddy
 # V-01 bot sandbox: each project's Python code runs as its own user (see
 # apps/runner/src/sandbox.ts). The helper is setpriv with only the two

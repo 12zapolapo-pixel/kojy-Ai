@@ -274,3 +274,29 @@ setInterval(() => {}, 1000);
     expect(lines.some((x) => x.includes("Cannot find module"))).toBe(false);
   }, 360_000);
 });
+
+describe("choosing the Python version (step 34)", () => {
+  let id = "";
+  afterAll(async () => { if (up && id) { await api.call("projects.stop", { id }); await api.call("projects.delete", { id }); } });
+  const logsOf = () => api.query<{ lines: { line: string }[] }>("projects.getLogs", { id }).then((r) => (r.data?.lines ?? []).map((l) => l.line));
+
+  test("a bot runs on the Python it picks, and its environment is rebuilt when that changes", async () => {
+    const r = await api.call<{ id: string }>("projects.create", { name: "E2E python version" });
+    id = r.data.id;
+    await api.call("projects.writeFile", { id, path: "main.py", content: "import sys, time\nprint('running on python', '%d.%d' % sys.version_info[:2], flush=True)\ntime.sleep(600)\n" });
+    expect((await api.call("projects.update", { id, entrypoint: "run: python main.py", pythonVersion: "3.12" })).error).toBeUndefined();
+    expect((await api.query<{ pythonVersion: string }>("projects.get", { id })).data.pythonVersion).toBe("3.12");
+    await api.call("projects.start", { id });
+    await waitFor("python 3.12", logsOf, (l) => l.some((x) => x.includes("running on python 3.12")), 120_000, 2000);
+
+    await api.call("projects.stop", { id });
+    expect((await api.call("projects.update", { id, pythonVersion: "3.13" })).error).toBeUndefined();
+    await api.call("projects.start", { id });
+    const lines = await waitFor("python 3.13", logsOf, (l) => l.some((x) => x.includes("running on python 3.13")), 120_000, 2000);
+    expect(lines.some((x) => x.includes("Rebuilding the Python environment for Python 3.13"))).toBe(true);
+
+    // A Highrise bot stays on 3.11.
+    const hr = await api.call("projects.update", { id, entrypoint: "bot:MyBot", pythonVersion: "3.12" });
+    expect(hr.error?.message).toContain("Highrise bots run on Python 3.11");
+  }, 300_000);
+});
