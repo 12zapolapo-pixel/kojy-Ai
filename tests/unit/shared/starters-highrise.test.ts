@@ -114,7 +114,7 @@ describe("the nine new Highrise starters (step 29)", () => {
       expect(t!.files["bot.py"]).toContain("!help");
       expect(t!.files["bot.py"]).not.toContain("#COMMON#");
     }
-    expect(BOT_TEMPLATES.length).toBe(18);
+    expect(BOT_TEMPLATES.filter((t) => t.platform === "highrise").length).toBe(18);
   });
 
   test("DJ / Radio queues, shows what's playing, and only the owner skips", () => {

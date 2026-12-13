@@ -16,12 +16,12 @@ let cleanup = async () => undefined as void;
 let id = "";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function waitFor<T>(what: string, get: () => Promise<T>, ok: (v: T) => boolean, ms = 90_000): Promise<T> {
+async function waitFor<T>(what: string, get: () => Promise<T>, ok: (v: T) => boolean, ms = 90_000, every = 1000): Promise<T> {
   const until = Date.now() + ms;
   let last: T = await get();
   while (!ok(last)) {
     if (Date.now() > until) throw new Error(`Timed out waiting for ${what}: ${JSON.stringify(last).slice(0, 400)}`);
-    await sleep(1000);
+    await sleep(every);
     last = await get();
   }
   return last;
@@ -131,8 +131,10 @@ describe("import from anywhere (step 27)", () => {
   });
 });
 
-describe("the new Highrise starters (step 29)", () => {
-  const STARTERS = ["radio", "teleport", "casino", "vip", "follow", "tipgoal", "quests", "leveling", "giveaway"];
+describe.each([
+  ["the new Highrise starters (step 29)", ["radio", "teleport", "casino", "vip", "follow", "tipgoal", "quests", "leveling", "giveaway"]],
+  ["the Discord starters (step 31)", ["moderation", "economy", "tickets", "leveling", "welcome", "polls", "roles", "music"].map((x) => `discord-${x}`)],
+])("%s", (_name, STARTERS) => {
   const made: string[] = [];
   afterAll(async () => { if (up) for (const id of made) await api.call("projects.delete", { id }); });
 
@@ -145,11 +147,11 @@ describe("the new Highrise starters (step 29)", () => {
     // All at once: each installs its packages and tries its commands in the fake room.
     await Promise.all(made.map((id) => api.call("projects.runReport", { id })));
     const cards = await Promise.all(made.map((id) => waitFor("the report card", () => api.query<{ running: boolean; report: { reds: number; sections: { title: string; lines: { mark: string; text: string }[] }[] } | null }>("projects.report", { id }).then((x) => x.data),
-      (d) => !!d && !d.running && !!d.report, 420_000)));
-    cards.forEach((c, i) => {
-      const reds = c.report!.sections.flatMap((s) => s.lines.filter((l) => l.mark === "bad").map((l) => `${s.title}: ${l.text}`));
-      expect(reds, STARTERS[i]).toEqual([]);
-    });
+      (d) => !!d && !d.running && !!d.report, 420_000, 5000))); // many at once: stay under the API's rate limit
+    // The owner's own token is the one red a new Discord bot may have: nothing else.
+    const reds = Object.fromEntries(cards.map((c, i) => [STARTERS[i], c.report!.sections.flatMap((s) => s.lines.filter((l) => l.mark === "bad").map((l) => `${s.title}: ${l.text}`))
+      .filter((r) => r !== "Secrets: DISCORD_TOKEN not set")]));
+    expect(reds).toEqual(Object.fromEntries(STARTERS.map((id) => [id, []])));
   }, 480_000);
 });
 

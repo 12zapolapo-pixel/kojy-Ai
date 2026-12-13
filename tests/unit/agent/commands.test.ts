@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { BOT_TEMPLATES } from "../../../packages/shared/src/projects/templates.js";
 import { commandLine, describeCommands, type BotCommands } from "../../../packages/shared/src/projects/commands.js";
 
 const CODEINTEL = path.resolve(__dirname, "../../../apps/runner/src/codeintel.py");
@@ -177,7 +178,7 @@ def menu(message): pass
   it("every starter bot: its real commands, owner-only ones and usage", () => {
     const root = path.resolve(__dirname, "../../../packages/shared/templates");
     const all: Record<string, string[]> = {};
-    for (const t of readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory())) {
+    for (const t of readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== "discord")) {
       const list = commands(path.join(root, t.name));
       expect(list.platform, t.name).toBe("highrise");
       all[t.name] = list.commands.map((c) => `${c.usage ?? c.name}${c.restricted ? " (owner)" : ""}`);
@@ -189,6 +190,19 @@ def menu(message): pass
     expect(all.radio).toEqual(["!play <song or style>", "!np", "!queue", "!skip", "!radio", "!help"]);
     expect(all.giveaway).toEqual(["!giveaway <minutes> <prize> (owner)", "!join", "!entries", "!draw (owner)", "!cancel (owner)", "!help"]);
     expect(Object.keys(all)).toHaveLength(18);
+  });
+
+  it("every Discord starter: slash commands found, platform discord", () => {
+    const found: Record<string, string[]> = {};
+    for (const t of BOT_TEMPLATES.filter((x) => x.platform === "discord")) {
+      const list = commands(bot(t.files));
+      expect(list.platform, t.id).toBe("discord");
+      expect(list.commands.length, t.id).toBeGreaterThan(1);
+      found[t.id] = list.commands.map((c) => c.name);
+    }
+    expect(Object.keys(found)).toHaveLength(8);
+    expect(found["discord-music"]).toEqual(expect.arrayContaining(["/join", "/leave", "/play", "/np", "/queue", "/skip"]));
+    expect(found["discord-tickets"].length).toBeGreaterThan(1);
   });
 
   it("broken files are skipped, not fatal; no commands is an empty list", () => {

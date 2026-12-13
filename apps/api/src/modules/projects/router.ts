@@ -170,7 +170,7 @@ export const projectsRouter = router({
 
   /** Starter bots for the Studio's "New bot" page. */
   templates: permittedProc("bots:read").query(() =>
-    BOT_TEMPLATES.map((t) => ({ id: t.id, name: t.name, emoji: t.emoji, description: t.description }))),
+    BOT_TEMPLATES.map((t) => ({ id: t.id, platform: t.platform, name: t.name, emoji: t.emoji, description: t.description }))),
 
   /**
    * New Python bot. Optionally from a template (ready to run once its secrets
@@ -220,7 +220,7 @@ export const projectsRouter = router({
         await control(uuid, "agent").catch(() => undefined);
       } else if (template || asks) {
         const intro = template
-          ? `This bot was created from the ${template.name} template (${template.description}).${asks ? ` I'd like these changes: ${asks}` : ""} Briefly tell me what it does, ${asks ? "make the changes (plan first if they're big), " : ""}test it in the fake room (try: ${template.tryChat.join(", ")}), then ask me for the secrets it needs.`
+          ? `This bot was created from the ${template.name} template (${template.description}).${asks ? ` I'd like these changes: ${asks}` : ""} Briefly tell me what it does, ${asks ? "make the changes (plan first if they're big), " : ""}${template.platform === "discord" ? `test it in the fake Discord with test_discord (try: ${template.tryChat.join(", ")})` : `test it in the fake room (try: ${template.tryChat.join(", ")})`}, then ask me for the secrets it needs.`
           : `Build a new Highrise bot called "${input.name}": ${asks}\n\nStart small: write a working first version (Python, highrise-bot-sdk), set the entrypoint, check it and test it in the fake room. Then ask me for the secrets it needs (at least HIGHRISE_ROOM_ID and HIGHRISE_BOT_TOKEN).`;
         await addToThread(ctx.db, `project:${row!.id}`, row!.id, "user", "text", intro);
         await control(uuid, "agent").catch(() => undefined); // no runner/Redis: the chat waits

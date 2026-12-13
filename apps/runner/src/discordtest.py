@@ -423,7 +423,17 @@ def is_hybrid(cmd) -> bool:
     return isinstance(cmd, HybridAppCommand)
 
 
+_OPTION_TYPES = {"integer": int, "number": float, "boolean": bool}
+
+
 def _annotation(cmd, name: str):
+    """The parameter's type; for Range[int, ...] and other transformers, the one discord.py worked out."""
+    try:
+        for p in getattr(cmd, "parameters", None) or []:
+            if p.name == name and getattr(p.type, "name", None) in _OPTION_TYPES:
+                return _OPTION_TYPES[p.type.name]
+    except Exception:
+        pass
     try:
         return inspect.signature(cmd.callback).parameters[name].annotation
     except (KeyError, ValueError, TypeError):
