@@ -13,20 +13,22 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { and, count, desc, eq, gte, lt, notInArray } from "drizzle-orm";
-import { botActivity, botIncidents, botReports } from "@kojyai/db/schema";
+import { and, asc, count, desc, eq, gte, lt, notInArray } from "drizzle-orm";
+import { botActivity, botIncidents, botProjects, botReports, projectMessages } from "@kojyai/db/schema";
 import {
-  codeFingerprint, finishReport, isStartCommand, kojyReds, makeSection, projectDir,
-  type BotReport, type CommandTestReport, type ReportLine, type ReportSection, type ReportTrigger,
+  codeFingerprint, finishReport, isStartCommand, kojyReds, listFiles, makeSection, projectDir,
+  type BotCommands, type BotReport, type CommandTestReport, type ReportLine, type ReportSection, type ReportTrigger,
 } from "@kojyai/shared/projects";
 import { VENVS_DIR, INSTALL_CHECK_FILE } from "../supervisor.js";
 import type { InstallCheck } from "../baseRequirements.js";
 import { createLogger } from "../logger.js";
 import { testAllCommands } from "./commandTests.js";
 import { diagnoseDiscord, type CodeFile, type DiscordDiagnosis } from "./discord.js";
-import { helpOnlyCommands, unreadSettings } from "./halfBuilt.js";
+import { helpOnlyCommands, missingFromHelp, unreadSettings } from "./halfBuilt.js";
 import { packageVulns, safeVersion, type PackageVulns } from "./pkgSecurity.js";
 import { listCommands } from "./commands.js";
+import { aboutMarkdown, writeAbout } from "./about.js";
+import { projectMap } from "./projectMap.js";
 import { processTree, rssOf } from "./perfTools.js";
 import { discordSecrets, loadSecrets, projectCodeFiles, type ToolContext, type ToolResult } from "./tools.js";
 
@@ -161,6 +163,8 @@ export function unfinishedSection(files: CodeFile[], commands?: { names: string[
   if (unread.length) lines.push({ mark: "warn", text: `settings never read: ${unread.slice(0, 8).join(", ")}${unread.length > 8 ? ` and ${unread.length - 8} more` : ""}`, fixBy: "kojy" });
   const helpOnly = commands ? helpOnlyCommands(files, commands.names, commands.prefix) : [];
   if (helpOnly.length) lines.push({ mark: "warn", text: `the help lists commands the bot doesn't have: ${helpOnly.slice(0, 8).join(", ")}`, fixBy: "kojy" });
+  const unlisted = commands ? missingFromHelp(files, commands.names, commands.prefix) : [];
+  if (unlisted.length) lines.push({ mark: "warn", text: `the help leaves out: ${unlisted.slice(0, 8).join(", ")}${unlisted.length > 8 ? ` and ${unlisted.length - 8} more` : ""}`, fixBy: "kojy" });
   for (const f of files) {
     f.text.split("\n").forEach((l, i) => {
       if (/^\s*raise NotImplementedError\b/.test(l) && lines.length < 10) lines.push({ mark: "warn", text: "left unfinished (raise NotImplementedError)", where: `${f.path}:${i + 1}`, fixBy: "kojy" });
@@ -235,10 +239,12 @@ export async function buildReport(ctx: ToolContext, trigger: ReportTrigger, runT
   const secrets = await loadSecrets(ctx.db, ctx.project.id);
   const { token, guildId } = discordSecrets(secrets);
 
+  let envOutput = "";
   // check_code installs the packages first: the commands wait for it; the rest runs alongside.
   const code = runTool("check_code", {}, ctx);
   const secretsP = safely("secrets", async () => {
     const env = await runTool("find_env_vars", {}, ctx);
+    envOutput = env.output;
     const used = [...env.output.matchAll(/^([A-Z][A-Z0-9_]*): set\b/gm)].map((m) => m[1]!)
       .filter((n) => !(platform === "discord" && DISCORD_SECRET.test(n)));
     const tested = used.length ? await runTool("test_secrets", { names: used }, ctx) : null;
@@ -262,7 +268,19 @@ export async function buildReport(ctx: ToolContext, trigger: ReportTrigger, runT
     : await safely("commands", async () => commandsSection(await testAllCommands(ctx)));
 
   const sections = [packages, codeSec, ...(discordP ? [await discordP] : []), await secretsP, commands, unfinished, await healthP];
+  // Step 26: the About page (README.md) from the same facts.
+  await refreshAbout(ctx, platform, files, listed, envOutput).catch((err: unknown) => log.warn({ err, uuid }, "Could not update README.md"));
   return finishReport({ at: Date.now(), ms: Date.now() - started, trigger, platform, sections, code: codeStamp(uuid) }, previous);
+}
+
+async function refreshAbout(ctx: ToolContext, platform: BotReport["platform"], files: CodeFile[], commands: BotCommands | null, envOutput: string): Promise<void> {
+  const [first] = await ctx.db.select({ content: projectMessages.content }).from(projectMessages)
+    .where(and(eq(projectMessages.thread, `project:${ctx.project.id}`), eq(projectMessages.role, "user"), eq(projectMessages.kind, "text")))
+    .orderBy(asc(projectMessages.id)).limit(1);
+  const firstRequest = first?.content && !/^SCRIPT\b/.test(first.content) ? first.content : null;
+  const dataFiles = listFiles(ctx.project.uuid).filter((f) => !f.isDir && /^data\//.test(f.path)).map((f) => f.path);
+  const name = (await ctx.db.select({ name: botProjects.name }).from(botProjects).where(eq(botProjects.id, ctx.project.id)).limit(1))[0]?.name ?? "Bot";
+  writeAbout(projectDir(ctx.project.uuid), aboutMarkdown({ name, entrypoint: ctx.project.entrypoint, platform, firstRequest, files, commands, envOutput, dataFiles, map: projectMap(ctx.project.uuid) }));
 }
 
 async function health(ctx: ToolContext): Promise<ReportSection> {

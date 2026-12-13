@@ -285,6 +285,16 @@ export function ChatTab({ project, jsBot, onPanel }: {
       pollNow.current();
     } catch (e) { setError((e as Error).message); }
   };
+  /** Step 26: ideas built on what the bot already has (half-built bits from the last check first). */
+  const ideas = async (id: string) => {
+    const r = await utils.projects.report.fetch({ id }).catch(() => null);
+    const started = r?.report?.sections.find((x) => x.id === "unfinished")?.lines.filter((l) => l.mark !== "ok").map((l) => `- ${l.text}`) ?? [];
+    void send([
+      "Give me 5 ideas for new features for this bot, built on what it already has (its commands, data and settings), not generic ones.",
+      ...(started.length ? ["Its last check found these started but not finished; turn them into ideas first:", ...started.slice(0, 6)] : []),
+      "Keep each to one line saying what it would use, then ask which one to build.",
+    ].join("\n"));
+  };
   /** Puts text in the message box (e.g. "Change the plan: ") and focuses it. */
   const draft = (t: string) => { setText(t); setTimeout(() => { const el = textArea.current; if (el) { el.focus(); el.setSelectionRange(t.length, t.length); } }, 0); };
   const openBot = (kind: string, id: string) => navigate(`/studio/${kind === "javascript" ? "j" : "p"}/${id}`);
@@ -294,7 +304,7 @@ export function ChatTab({ project, jsBot, onPanel }: {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => { e.preventDefault(); if (!jsBot) void attach([...e.dataTransfer.files]); }}>
       {project ? <ChatToolbar project={project} working={working} onCleared={cleared}
-        onIdeas={() => void send("Give me 5 ideas for new features that would make this bot more fun for my room. Keep each to one line, then ask which one to build.")} /> : <StudioToolbar working={working} onCleared={cleared} jsBot={jsBot} />}
+        onIdeas={() => void ideas(project.id)} /> : <StudioToolbar working={working} onCleared={cleared} jsBot={jsBot} />}
 
       {project && <BuildProgress messages={messages} working={working} />}
       <div ref={box} className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3">
@@ -653,7 +663,7 @@ function RichText({ text }: { text: string }) {
   );
 }
 
-function MarkdownBlocks({ text }: { text: string }) {
+export function MarkdownBlocks({ text }: { text: string }) {
   const blocks: React.ReactNode[] = [];
   let list: { ordered: boolean; items: string[] } | null = null;
   let para: string[] = [];
