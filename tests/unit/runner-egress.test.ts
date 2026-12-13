@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { BLOCKED_V4, egressReport, initEgress, parseAllow, refusedCounts, resolvers } from "../../apps/runner/src/egress.js";
+import { BLOCKED_V4, dnsRules, egressReport, initEgress, parseAllow, refusedCounts, resolvers } from "../../apps/runner/src/egress.js";
 import { limitArgs, BOT_LIMITS } from "../../apps/runner/src/sandbox.js";
 import { projectOfUid, refusalIncreases } from "../../apps/runner/src/egressWatch.js";
 
 describe("egress firewall helpers (security S0)", () => {
+  it("lets DNS through to a resolver, also after Docker rewrites its port", () => {
+    const rules = dnsRules("127.0.0.11").map((r) => r.join(" "));
+    expect(rules).toContain("-d 127.0.0.11 -p udp --dport 53 -j ACCEPT");
+    expect(rules).toContain("-p udp -m conntrack --ctorigdst 127.0.0.11 --ctorigdstport 53 -j ACCEPT");
+    expect(rules).toContain("-p tcp -m conntrack --ctorigdst 127.0.0.11 --ctorigdstport 53 -j ACCEPT");
+    // Only lookups first sent to the resolver's port 53: nothing else on loopback.
+    expect(rules.every((r) => r.includes("127.0.0.11") && r.includes("53"))).toBe(true);
+  });
+
   it("reads IPv4 resolvers from resolv.conf", () => {
     expect(resolvers("# x\nnameserver 10.0.0.2\nnameserver fe80::1\n  nameserver 1.1.1.1\nsearch local\n")).toEqual(["10.0.0.2", "1.1.1.1"]);
   });
