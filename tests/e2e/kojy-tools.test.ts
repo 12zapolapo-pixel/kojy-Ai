@@ -103,6 +103,7 @@ const GROUPS: Group[] = [
       { tool: "inspect_package", args: { target: "highrise.BaseBot" }, match: /BaseBot/ },
       { tool: "add_package", args: { name: "six" }, ok: null, match: /six/ },
       { tool: "update_packages", ok: null, match: /up to date|newest version|Updated|old versions|didn't install/ },
+      { tool: "connect_radio", match: /kojy_radio\.play.*room settings → Radio/s },
       { tool: "fetch_url", args: { url: "https://pypi.org/pypi/six/json" }, ok: null },
       { tool: "http_request", args: { url: "https://pypi.org/pypi/six/json" }, ok: null },
       { tool: "web_search", args: { query: "python sqlite3 module" }, ok: null, match: /Searched|search/i },

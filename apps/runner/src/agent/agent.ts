@@ -1644,6 +1644,7 @@ function describeCall(name: string, args: Record<string, unknown>): string {
     case "test_commands": return "Trying every command…";
     case "safe_refactor": return "Testing every command before and after…";
     case "update_packages": return "Trying newer package versions, testing before and after…";
+    case "connect_radio": return "Connecting the bot to KojyAI's radio…";
     case "report_card": return "Checking everything (report card)…";
     case "outline_file": return `Outlining${p}…`;
     case "find_symbol": return `Finding ${typeof args.name === "string" ? args.name.slice(0, 40) : "a name"} in the code…`;

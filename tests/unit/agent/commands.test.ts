@@ -186,7 +186,9 @@ def menu(message): pass
     expect(all.moderation).toEqual(["!help", "!addword <word> (owner)", "!delword <word> (owner)", "!words (owner)", "!clearwarnings <name> (owner)"]);
     expect(all.voice).toEqual(["!help", "!voice (owner)", "!invite <name> (owner)", "!remove <name> (owner)"]);
     expect(all.host).toContain("!announce <text> (owner)");
-    expect(Object.keys(all)).toHaveLength(9);
+    expect(all.radio).toEqual(["!play <song or style>", "!np", "!queue", "!skip", "!radio", "!help"]);
+    expect(all.giveaway).toEqual(["!giveaway <minutes> <prize> (owner)", "!join", "!entries", "!draw (owner)", "!cancel (owner)", "!help"]);
+    expect(Object.keys(all)).toHaveLength(18);
   });
 
   it("broken files are skipped, not fatal; no commands is an empty list", () => {

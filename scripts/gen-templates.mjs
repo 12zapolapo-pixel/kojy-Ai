@@ -17,6 +17,15 @@ const META = {
   economy:    { name: "Economy",         emoji: "💰", cls: "EconomyBot",    desc: "Coins for chatting, !daily bonus, !give, !top.", tryChat: ["hi", "!daily", "!balance"] },
   trivia:     { name: "Trivia",          emoji: "❓", cls: "TriviaBot",     desc: "!trivia questions, points and a leaderboard.", tryChat: ["!trivia", "!leaderboard"] },
   voice:      { name: "Voice Manager",   emoji: "🎙️", cls: "VoiceBot",      desc: "Owner can check voice chat and invite or remove speakers.", tryChat: ["!help"] },
+  radio:      { name: "DJ / Radio",      emoji: "📻", cls: "RadioBot",      desc: "People pick the music on KojyAI's radio: !play, !np, !queue, !skip.", tryChat: ["!help", "!np"] },
+  teleport:   { name: "Teleport",        emoji: "📍", cls: "TeleportBot",   desc: "Named spots, !tp <spot>, owner-only areas. Needs moderator rights.", tryChat: ["!spots", "!help"] },
+  casino:     { name: "Casino Games",    emoji: "🎰", cls: "CasinoBot",     desc: "Slots, blackjack and coin flip for points (never real gold).", tryChat: ["!points", "!slots 10", "!flip heads 5"] },
+  vip:        { name: "VIP Gate",        emoji: "⭐", cls: "VipBot",        desc: "A VIP list and a VIP-only area. Needs moderator rights.", tryChat: ["!vip", "!viplist"], join: true },
+  follow:     { name: "Follow Me",       emoji: "👣", cls: "FollowBot",     desc: "The bot follows someone around the room: !follow, !stop, !come.", tryChat: ["!follow", "!stop"] },
+  tipgoal:    { name: "Tip Goals",       emoji: "🎯", cls: "TipGoalBot",    desc: "A goal bar in chat, top tippers and thank-you emotes.", tryChat: ["!goal", "!toptips"] },
+  quests:     { name: "Quests",          emoji: "📜", cls: "QuestBot",      desc: "Three daily tasks with rewards: !quests, !claim.", tryChat: ["hello", "!quests", "!qpoints"] },
+  leveling:   { name: "Leveling",        emoji: "🆙", cls: "LevelBot",      desc: "XP for chatting, level-ups and a leaderboard.", tryChat: ["hello", "!level", "!leaderboard"] },
+  giveaway:   { name: "Giveaway",        emoji: "🎁", cls: "GiveawayBot",   desc: "Join with !join, a timed draw, the winner announced.", tryChat: ["!join", "!entries"] },
 };
 
 const templates = Object.entries(META).map(([id, m]) => {

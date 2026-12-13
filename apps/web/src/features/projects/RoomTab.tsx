@@ -4,7 +4,7 @@
  * there), and the emote list with Copy ID.
  * OWNERSHIP: apps/web/src/features/projects
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { EMOTE_CATALOG } from "@kojyai/shared/emotes";
 import { trpc } from "../../lib/trpc";
@@ -25,7 +25,14 @@ export function RoomTab({ projectId, running }: { projectId: string; running: bo
   const [emoteFilter, setEmoteFilter] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
 
-  if (!running) return <p className="p-6 text-sm text-ink-3">Start the bot to see its room live: the chat, who's there, and a box to talk as the bot.</p>;
+  if (!running) {
+    return (
+      <div className="h-full overflow-y-auto p-4 space-y-4 max-w-2xl">
+        <p className="text-sm text-ink-3">Start the bot to see its room live: the chat, who's there, and a box to talk as the bot.</p>
+        <RadioSection projectId={projectId} />
+      </div>
+    );
+  }
   const lines = feed.data?.feed ?? [];
   const users = look.data?.users ?? [];
   const spots = Object.entries(look.data?.spots ?? {});
@@ -59,6 +66,7 @@ export function RoomTab({ projectId, running }: { projectId: string; running: bo
       </section>
 
       <aside className="space-y-4">
+        <RadioSection projectId={projectId} compact />
         <section className="border border-line rounded-xl bg-white">
           <header className="px-3 py-2 border-b border-line text-sm font-semibold text-ink">In the room {look.data?.users ? `(${users.length})` : ""}</header>
           {look.error && <p className="p-3 text-xs text-ink-3">{look.error.message}</p>}
@@ -104,5 +112,56 @@ export function RoomTab({ projectId, running }: { projectId: string; running: bo
         </section>
       </aside>
     </div>
+  );
+}
+
+interface Song { title: string; artist: string; requestedBy?: string | null }
+interface RadioNow { playing: Song | null; queue: Song[]; listeners: number }
+
+/** Step 29: the bot's KojyAI radio station — the link for the room, what's playing, the queue, and how to set it up. */
+function RadioSection({ projectId, compact = false }: { projectId: string; compact?: boolean }) {
+  const api = (import.meta.env.VITE_API_URL as string | undefined) ?? "/api";
+  const base = /^https?:/.test(api) ? api : `${window.location.origin}${api}`;
+  const link = `${base}/radio/${projectId}.pls`;
+  const [now, setNow] = useState<RadioNow | null | "off">(null);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const load = async () => {
+      let v: RadioNow | "off" = "off";
+      try { const r = await fetch(`${api}/radio/${projectId}/now`); if (r.ok) v = await r.json() as RadioNow; } catch { /* off */ }
+      if (live) setNow(v);
+    };
+    void load();
+    const t = setInterval(() => void load(), 15_000);
+    return () => { live = false; clearInterval(t); };
+  }, [api, projectId]);
+  const song = (t: Song) => `${t.title} — ${t.artist}`;
+  return (
+    <section className="border border-line rounded-xl bg-white">
+      <header className="px-3 py-2 border-b border-line text-sm font-semibold text-ink">📻 Radio</header>
+      <div className="p-3 space-y-2 text-sm">
+        <div className="flex gap-1">
+          <input readOnly value={link} className={`${field} font-mono text-xs`} aria-label="Radio link for the room" onFocus={(e) => e.currentTarget.select()} />
+          <button className={small} onClick={() => { void navigator.clipboard.writeText(link); setCopied(true); }}>{copied ? "Copied" : "Copy"}</button>
+        </div>
+        {now === "off" ? (
+          <p className="text-xs text-amber-700">The radio isn't set up yet: add <span className="font-mono">JAMENDO_CLIENT_ID</span> in Secrets (free at developer.jamendo.com).</p>
+        ) : now ? (
+          <>
+            <p className="text-ink-2">{now.playing ? <>🎶 {song(now.playing)}{now.playing.requestedBy ? <span className="text-ink-3"> · asked by {now.playing.requestedBy}</span> : null}</> : "Nothing playing — it starts when someone listens."}</p>
+            {now.queue.length > 0 && <ol className="text-xs text-ink-3 list-decimal pl-5">{now.queue.slice(0, compact ? 3 : 8).map((t, i) => <li key={i}>{song(t)}</li>)}</ol>}
+            <p className="text-[11px] text-ink-3">{now.listeners} listening</p>
+          </>
+        ) : <p className="text-xs text-ink-3">Loading…</p>}
+        {!compact && (
+          <ol className="text-xs text-ink-2 list-decimal pl-5 space-y-0.5">
+            <li>Add <span className="font-mono">JAMENDO_CLIENT_ID</span> in Secrets (once).</li>
+            <li>In Highrise: room settings → Radio → paste the link above.</li>
+            <li>Ask Kojy to “add !play and !np” (or start from the DJ / Radio starter) so people can pick songs.</li>
+          </ol>
+        )}
+      </div>
+    </section>
   );
 }

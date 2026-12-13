@@ -60,6 +60,11 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; words
     tools: ["find_emotes"],
     words: /\b(emotes?|danc\w*|wave|waving|animations?|poses?|kiss\w*|hugs?|clap\w*)\b/,
   },
+  radio: {
+    about: "KojyAI's radio (music for the room): connect_radio",
+    tools: ["connect_radio"],
+    words: /\b(radio|music|songs?|dj|playlist|stream|spotify|jamendo|np|now playing)\b|!play\b/,
+  },
   web: {
     about: "the web and packages: web_search, http_request, add_package, update_packages",
     tools: ["web_search", "http_request", "add_package", "update_packages"],

@@ -130,3 +130,25 @@ describe("import from anywhere (step 27)", () => {
     expect((await api.query<unknown[]>("projects.codeTokens", { id: rid })).data).toEqual([]);
   });
 });
+
+describe("the new Highrise starters (step 29)", () => {
+  const STARTERS = ["radio", "teleport", "casino", "vip", "follow", "tipgoal", "quests", "leveling", "giveaway"];
+  const made: string[] = [];
+  afterAll(async () => { if (up) for (const id of made) await api.call("projects.delete", { id }); });
+
+  test("each one's report card is green on day one", async () => {
+    for (const templateId of STARTERS) {
+      const r = await api.call<{ id: string }>("projects.create", { name: `E2E ${templateId}`, templateId });
+      expect(r.error, templateId).toBeUndefined();
+      made.push(r.data.id);
+    }
+    // All at once: each installs its packages and tries its commands in the fake room.
+    await Promise.all(made.map((id) => api.call("projects.runReport", { id })));
+    const cards = await Promise.all(made.map((id) => waitFor("the report card", () => api.query<{ running: boolean; report: { reds: number; sections: { title: string; lines: { mark: string; text: string }[] }[] } | null }>("projects.report", { id }).then((x) => x.data),
+      (d) => !!d && !d.running && !!d.report, 420_000)));
+    cards.forEach((c, i) => {
+      const reds = c.report!.sections.flatMap((s) => s.lines.filter((l) => l.mark === "bad").map((l) => `${s.title}: ${l.text}`));
+      expect(reds, STARTERS[i]).toEqual([]);
+    });
+  }, 480_000);
+});

@@ -20,6 +20,7 @@ import {
 } from "@kojyai/shared/projects";
 import type { Supervisor } from "../supervisor.js";
 import { BOTCHECK, CODECHECK, DISCORDTEST, LAUNCHER } from "../supervisor.js";
+import { RADIO_MODULE, radioHowTo } from "./radioTool.js";
 import { testAllCommands } from "./commandTests.js";
 import { runReport } from "./report.js";
 import { CommandListError } from "./commands.js";
@@ -134,6 +135,7 @@ export const TOOL_SPECS: ToolSpec[] = [
     }, ["steps"]),
   fn("test_commands", "Try every command the bot has (or the ones named), each once with sample options, in a copy of the bot in the fake room or fake Discord: which answer, which fail with an error (and the error), which don't answer. Use it after a bigger change, an upload or an import. To check what a command should say, save_test it with expect.",
     { names: { type: "array", items: { type: "string" }, description: "optional: only these commands, e.g. [\"!daily\", \"/pay\"]" } }),
+  fn("connect_radio", "Give the bot KojyAI's radio (music for a Highrise room, or a stream): writes kojy_radio.py with play/now_playing/queue/skip, and says how to wire !play, !np, !queue, !skip and put the station in the room.", {}),
   fn("update_packages", "Move the bot's packages to the newest versions requirements.txt allows, safely: tests every command before and after, keeps the new versions only if nothing broke (otherwise puts the exact old ones back), then saves them as the bot's locked versions. Restart the bot afterwards to use them.", {}),
   fn("safe_refactor", "For a big restructure (split a large file into modules or cogs, move code between files, rename across files): step=start before changing anything tests every command and saves the code; step=finish afterwards tests them again and, if any command that worked no longer does, puts ALL the code back as it was.",
     { step: { type: "string", enum: ["start", "finish"], description: "start before the change, finish after it" } }, ["step"]),
@@ -875,6 +877,18 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
 
       case "test_discord":
         return await discordTest(ctx, args);
+
+      case "connect_radio": {
+        const rel = "kojy_radio.py";
+        const file = resolveInside(uuid, rel);
+        const before = existsSync(file) ? readFileSync(file, "utf8") : "";
+        ensureSnapshot(ctx);
+        writeFileSync(file, RADIO_MODULE);
+        ctx.changedFiles.add(rel);
+        const site = process.env.FRONTEND_URL?.trim().replace(/\/$/, "") || null;
+        const highrise = !!ctx.project.entrypoint && !isStartCommand(ctx.project.entrypoint);
+        return { ok: true, output: radioHowTo(highrise, site, uuid), summary: before ? "Updated kojy_radio.py" : "Connected the bot to KojyAI's radio", diff: changeDiff(before, RADIO_MODULE) };
+      }
 
       case "update_packages": {
         const { uuid, id } = ctx.project;
