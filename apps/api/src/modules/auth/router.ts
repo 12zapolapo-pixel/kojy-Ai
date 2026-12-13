@@ -153,6 +153,21 @@ async function newCode(db: Database, userId: number, email: string, purpose: Cod
 
 // ─── Router ───────────────────────────────────────────────────────────────────
 
+/**
+ * Step 38: a session for a user who just proved who they are (created the
+ * server's owner account, or entered their email code), so they're signed
+ * in right away instead of typing their password again.
+ */
+async function openSession(ctx: { db: any; ip: string; req: { headers: Headers } }, userId: number) {
+  const [user] = await ctx.db.select().from(schema.users).where(eq(schema.users.id, userId)).limit(1);
+  if (!user || user.status !== "active") return null;
+  const sessionId = nanoid(128);
+  const expiresAt = new Date(Date.now() + SESSION_EXPIRY_DAYS * 24 * 3600 * 1000);
+  await ctx.db.insert(schema.sessions).values({ id: sessionId, userId, expiresAt, ip: ctx.ip, userAgent: ctx.req.headers.get("user-agent") ?? "" });
+  await ctx.db.update(schema.users).set({ lastLoginAt: new Date(), lastLoginIp: ctx.ip }).where(eq(schema.users.id, userId));
+  return { sessionId, expiresAt: expiresAt.toISOString(), user: { id: user.uuid, email: user.email, username: user.username, role: user.role, tier: user.tier } };
+}
+
 export const authRouter = router({
 
   // ── Register ───────────────────────────────────────────────────────────────
@@ -272,7 +287,7 @@ export const authRouter = router({
       log.info({ userId: result.userId, orgId: result.orgId, owner: result.isOwner }, "User registered");
 
       if (result.isOwner) {
-        return { success: true, verified: true, message: "Owner account created — you can log in now." };
+        return { success: true, verified: true, message: "Owner account created.", session: await openSession(ctx, result.userId) };
       }
 
       const code = await newCode(ctx.db, result.userId, email.toLowerCase(), "verify_email");
@@ -582,7 +597,8 @@ export const authRouter = router({
           .where(eq(schema.users.id, user.id));
       }
 
-      return { success: true };
+      // Step 38: a confirmed email signs the person in.
+      return { success: true, session: purpose === "verify_email" ? await openSession(ctx, user.id) : null };
     }),
 
   // ── Request Password Reset ────────────────────────────────────────────────

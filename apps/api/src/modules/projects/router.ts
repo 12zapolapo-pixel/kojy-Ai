@@ -22,10 +22,10 @@ import { getRedis, getRedisPublisher } from "../../utils/redis.js";
 import { roomState, runnerAlive } from "./room.js";
 import { checkRateLimit, RATE_LIMITS } from "@kojyai/security";
 import { emitAuditLog } from "../../events/audit.js";
-import { encryptApiKey, signBotControlMessage } from "@kojyai/shared/crypto";
+import { encryptApiKey, decryptApiKey, signBotControlMessage } from "@kojyai/shared/crypto";
 import {
   ProjectFileError, MAX_UPLOAD_BYTES, ensureProjectDir, removeProjectDir, listFiles, readProjectFile,
-  writeProjectFile, deleteProjectPath, extractZip, detectEntrypoint, readLogs, cleanRelPath, removeSnapshots, listSnapshots, restoreSnapshot, BOT_TEMPLATES,
+  writeProjectFile, deleteProjectPath, extractZip, detectEntrypoint, readLogs, searchLogs, allLogs, cleanRelPath, removeSnapshots, listSnapshots, restoreSnapshot, BOT_TEMPLATES,
   snapshotUnlessRecent, compareSnapshot, isPersistentData, applyImportFixes, codeFileMap, GIT_WATCH_KEY, copyCode, ROOM_SECRETS, findTokens, moveTokenOut,
   botArchive, listBotBackups, readBotBackup, restoreBotBackup, removeBotBackups,
 } from "@kojyai/shared/projects";
@@ -34,7 +34,7 @@ import { listDatabases, describeDatabase, readTable } from "./data.js";
 import { listThread, addToThread, addOwnerMessage, attachmentsInput, agentProgress, noteOwnerEdit } from "./chat.js";
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
-import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, hashWebPassword, parseCron, nextRun, isTimeZone, type BotCommands, type BotReport } from "@kojyai/shared/projects";
+import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, hashWebPassword, parseCron, nextRun, isTimeZone, alertText, deliverAlert, starterCommands, missingSecrets, discordWebhookProblem, telegramProblem, timeZoneProblem, type AlertKind, type BotCommands, type BotReport } from "@kojyai/shared/projects";
 import { askRunner, inspectBot, reportAfterUpload, testRoom } from "./runner.js";
 import { HostApiError, botHostProvider } from "@kojyai/shared/bothost";
 
@@ -120,13 +120,27 @@ const publicProject = (p: typeof botProjects.$inferSelect) => ({
   id: p.uuid, name: p.name, entrypoint: p.entrypoint, desiredState: p.desiredState, status: p.status,
   // Whether it's really in its room (not just running), from the runner's latest room check.
   room: roomState(p), roomName: p.roomName, presenceNote: p.presenceNote, presenceAt: p.presenceAt,
-  statusMessage: p.statusMessage, lastExitCode: p.lastExitCode, restartCount: p.restartCount, pythonVersion: p.pythonVersion, memoryLimitMb: p.memoryLimitMb, web: { on: p.webEnabled, locked: !!p.webPassword, path: botWebPath(p.uuid), port: botWebPort(p.id) },
+  statusMessage: p.statusMessage, lastExitCode: p.lastExitCode, restartCount: p.restartCount, pythonVersion: p.pythonVersion, memoryLimitMb: p.memoryLimitMb, alertsEnabled: p.alertsEnabled, web: { on: p.webEnabled, locked: !!p.webPassword, path: botWebPath(p.uuid), port: botWebPort(p.id) },
   lastStartedAt: p.lastStartedAt, agentState: p.agentState, autoFix: p.autoFix, dailyCheckup: p.dailyCheckup, lastCheckupAt: p.lastCheckupAt, createdAt: p.createdAt, updatedAt: p.updatedAt,
   // Where it runs: no hostId = KojyAI's server; a hostId without a server = waiting for a free one.
   hostId: p.hostId, hostServer: p.hostServer,
 });
 
 /** Where the bot ran before a move, for the runner to stop it there. */
+/** Step 39: the secrets the bot's code can't start without that aren't set. */
+async function neededSecrets(ctx: { db: any }, project: typeof botProjects.$inferSelect): Promise<string[]> {
+  try {
+    const set = new Set((await ctx.db.select({ key: projectSecrets.key }).from(projectSecrets).where(eq(projectSecrets.projectId, project.id)) as { key: string }[]).map((r) => r.key));
+    const files = listFiles(project.uuid)
+      .filter((f) => !f.isDir && f.size < 512 * 1024 && /\.(py|m?js|cjs)$|(^|\/)\.env\.example$/.test(f.path) && !f.path.startsWith("node_modules/"))
+      .slice(0, 300)
+      .map((f) => ({ path: f.path, text: readProjectFile(project.uuid, f.path).content }));
+    return missingSecrets(!isStartCmd(project.entrypoint ?? ""), files, set);
+  } catch {
+    return []; // never stops a start on its own
+  }
+}
+
 const placement = (p: typeof botProjects.$inferSelect) => (p.hostId && p.hostServer ? { hostId: p.hostId, server: p.hostServer } : null);
 
 async function saveSecret(db: any, projectId: number, key: string, value: string) {
@@ -194,7 +208,7 @@ export const projectsRouter = router({
 
   /** Starter bots for the Studio's "New bot" page. */
   templates: permittedProc("bots:read").query(() =>
-    BOT_TEMPLATES.map((t) => ({ id: t.id, platform: t.platform, name: t.name, emoji: t.emoji, description: t.description }))),
+    BOT_TEMPLATES.map((t) => ({ id: t.id, platform: t.platform, name: t.name, emoji: t.emoji, description: t.description, commands: starterCommands(t) }))),
 
   /**
    * New Python bot. Optionally from a template (ready to run once its secrets
@@ -260,6 +274,8 @@ export const projectsRouter = router({
       pythonVersion: z.enum(PYTHON_VERSIONS).nullable().optional(),
       // Step 35: the bot's memory limit (MB).
       memoryLimitMb: z.number().int().min(128).max(Number(process.env.KOJY_MAX_BOT_MEMORY_MB ?? 4096)).optional(),
+      // Step 36: send this bot's problems to the owner's alert channels.
+      alertsEnabled: z.boolean().optional(),
     }))
     .mutation(async ({ ctx, input }) => {
       const project = await loadProject(ctx, input.id);
@@ -268,7 +284,7 @@ export const projectsRouter = router({
         throw new TRPCError({ code: "BAD_REQUEST", message: "Highrise bots run on Python 3.11 (what the Highrise SDK needs)." });
       }
       const [row] = await ctx.db.update(botProjects)
-        .set({ ...(input.name !== undefined && { name: input.name }), ...(input.entrypoint !== undefined && { entrypoint: input.entrypoint }), ...(input.pythonVersion !== undefined && { pythonVersion: input.pythonVersion }), ...(input.memoryLimitMb !== undefined && { memoryLimitMb: input.memoryLimitMb }) })
+        .set({ ...(input.name !== undefined && { name: input.name }), ...(input.entrypoint !== undefined && { entrypoint: input.entrypoint }), ...(input.pythonVersion !== undefined && { pythonVersion: input.pythonVersion }), ...(input.memoryLimitMb !== undefined && { memoryLimitMb: input.memoryLimitMb }), ...(input.alertsEnabled !== undefined && { alertsEnabled: input.alertsEnabled }) })
         .where(eq(botProjects.id, project.id)).returning();
       return publicProject(row!);
     }),
@@ -278,6 +294,102 @@ export const projectsRouter = router({
     const project = await loadProject(ctx, input.id);
     const r = await askRunner<{ running: boolean; samples: { at: number; mb: number; cpu: number }[]; diskMb: number; diskWarnMb: number }>(project.uuid, "resources", {}, 15_000);
     return { ...r, limitMb: project.memoryLimitMb };
+  }),
+
+  /** Step 36: the bot's recent alerts (newest first). */
+  alerts: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const rows = await ctx.db.select().from(schema.botAlerts).where(eq(schema.botAlerts.projectId, project.id)).orderBy(desc(schema.botAlerts.openedAt)).limit(20);
+    return rows.map((a) => ({ id: a.id, kind: a.kind, ...alertText(a.kind as AlertKind, project.name, a.detail), openedAt: a.openedAt, closedAt: a.closedAt, sentAt: a.sentAt, sentTo: a.sentTo, error: a.error }));
+  }),
+
+  /** Step 37: 30 days of uptime (from "down" alerts) and a timeline of problems, fixes and alerts. */
+  history: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const now = Date.now(), DAY = 86_400_000;
+    const from = Math.max(now - 30 * DAY, project.createdAt.getTime());
+    const downs = await ctx.db.select({ openedAt: schema.botAlerts.openedAt, closedAt: schema.botAlerts.closedAt }).from(schema.botAlerts)
+      .where(and(eq(schema.botAlerts.projectId, project.id), eq(schema.botAlerts.kind, "down"), or(isNull(schema.botAlerts.closedAt), gte(schema.botAlerts.closedAt, new Date(from)))));
+    // A "down" alert opens a minute after the bot stopped: that minute counts.
+    const spans = downs.map((d) => [d.openedAt.getTime() - 60_000, d.closedAt?.getTime() ?? now] as const);
+    const downIn = (a: number, b: number) => spans.reduce((t, [s, e]) => t + Math.max(0, Math.min(e, b) - Math.max(s, a)), 0);
+    const days: { day: string; uptime: number | null }[] = [];
+    const today = Math.floor(now / DAY) * DAY;
+    for (let d = today - 29 * DAY; d <= today; d += DAY) {
+      const a = Math.max(d, from), b = Math.min(d + DAY, now);
+      days.push({ day: new Date(d).toISOString().slice(0, 10), uptime: b > a ? +(100 - (downIn(a, b) / (b - a)) * 100).toFixed(2) : null });
+    }
+    const total = now - from;
+    const incidents = await ctx.db.select({ summary: schema.botIncidents.summary, category: schema.botIncidents.category, data: schema.botIncidents.data, firstSeenAt: schema.botIncidents.firstSeenAt })
+      .from(schema.botIncidents).where(and(eq(schema.botIncidents.projectId, project.id), gte(schema.botIncidents.lastSeenAt, new Date(from))));
+    const events: { at: number; kind: "problem" | "fix" | "alert"; text: string }[] = [];
+    for (const i of incidents) {
+      const tl = i.data?.timeline ?? [];
+      if (!tl.length) events.push({ at: i.firstSeenAt.getTime(), kind: "problem", text: i.summary || i.category });
+      for (const t of tl) events.push({ at: t.at, kind: /fix|put back|resolved|went away/i.test(t.what) ? "fix" : "problem", text: `${i.summary || i.category}: ${t.what}` });
+    }
+    const alerts = await ctx.db.select().from(schema.botAlerts).where(and(eq(schema.botAlerts.projectId, project.id), gte(schema.botAlerts.openedAt, new Date(from))));
+    for (const a of alerts) {
+      const { title } = alertText(a.kind as AlertKind, project.name, a.detail);
+      events.push({ at: a.openedAt.getTime(), kind: "alert", text: `${title}${a.sentTo ? ` (sent to ${a.sentTo})` : ""}` });
+      if (a.closedAt) events.push({ at: a.closedAt.getTime(), kind: "fix", text: `${title}: over` });
+    }
+    events.sort((x, y) => y.at - x.at);
+    return { uptime30: total > 0 ? +(100 - (downIn(from, now) / total) * 100).toFixed(2) : null, days, events: events.slice(0, 100) };
+  }),
+
+  /** Step 36: where the user's alerts go. Secrets aren't sent back: only whether they're set. */
+  alertSettings: permittedProc("bots:read").query(async ({ ctx }) => {
+    const [row] = await ctx.db.select().from(schema.alertSettings).where(eq(schema.alertSettings.userId, ctx.user.id)).limit(1);
+    return {
+      email: row?.email ?? false, emailAvailable: Boolean(process.env.RESEND_API_KEY),
+      discord: row?.discordWebhook ? `…${row.discordWebhook.slice(-6)}` : null,
+      telegram: row?.telegramToken && row.telegramChatId ? { chatId: row.telegramChatId } : null,
+      quietStart: row?.quietStart ?? null, quietEnd: row?.quietEnd ?? null, timeZone: row?.timeZone ?? "UTC", weeklyReport: row?.weeklyReport ?? false,
+    };
+  }),
+
+  setAlertSettings: permittedProc("bots:update")
+    .input(z.object({
+      email: z.boolean().optional(),
+      discordWebhook: z.string().trim().max(300).nullable().optional(),
+      telegram: z.object({ token: z.string().trim().max(100), chatId: z.string().trim().max(40) }).nullable().optional(),
+      quiet: z.object({ start: z.number().int().min(0).max(23), end: z.number().int().min(0).max(23) }).nullable().optional(),
+      timeZone: z.string().trim().max(64).optional(),
+      weeklyReport: z.boolean().optional(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const bad = (message: string): never => { throw new TRPCError({ code: "BAD_REQUEST", message }); };
+      if (input.discordWebhook) { const p = discordWebhookProblem(input.discordWebhook); if (p) bad(p); }
+      if (input.telegram) { const p = telegramProblem(input.telegram.token, input.telegram.chatId); if (p) bad(p); }
+      if (input.timeZone) { const p = timeZoneProblem(input.timeZone); if (p) bad(p); }
+      const set: Partial<typeof schema.alertSettings.$inferInsert> = {
+        ...(input.email !== undefined && { email: input.email }),
+        ...(input.discordWebhook !== undefined && { discordWebhook: input.discordWebhook || null }),
+        ...(input.telegram !== undefined && { telegramToken: input.telegram ? encryptApiKey(input.telegram.token) : null, telegramChatId: input.telegram?.chatId ?? null }),
+        ...(input.quiet !== undefined && { quietStart: input.quiet?.start ?? null, quietEnd: input.quiet?.end ?? null }),
+        ...(input.timeZone !== undefined && { timeZone: input.timeZone }),
+        // Switching the weekly report on starts its week now.
+        ...(input.weeklyReport !== undefined && { weeklyReport: input.weeklyReport, lastWeeklyAt: input.weeklyReport ? new Date() : null }),
+      };
+      await ctx.db.insert(schema.alertSettings).values({ userId: ctx.user.id, ...set })
+        .onConflictDoUpdate({ target: schema.alertSettings.userId, set: { ...set, updatedAt: new Date() } });
+      return { ok: true };
+    }),
+
+  /** Step 36: sends a test message to every channel that's set, and says which worked. */
+  testAlert: permittedProc("bots:update").mutation(async ({ ctx }) => {
+    const limit = await checkRateLimit(getRedis(), String(ctx.user.id), { windowMs: 60_000, maxHits: 5, keyPrefix: "rl:alert-test" });
+    if (!limit.allowed) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Wait a minute before sending another test." });
+    const [row] = await ctx.db.select().from(schema.alertSettings).where(eq(schema.alertSettings.userId, ctx.user.id)).limit(1);
+    let token: string | null = null;
+    if (row?.telegramToken) { try { token = decryptApiKey(row.telegramToken); } catch { token = null; } }
+    const ch = row ? { email: row.email, discordWebhook: row.discordWebhook, telegramToken: token, telegramChatId: row.telegramChatId, quietStart: null, quietEnd: null, timeZone: row.timeZone } : null;
+    if (!ch) throw new TRPCError({ code: "BAD_REQUEST", message: "Add a Discord webhook, a Telegram bot or email first." });
+    const [owner] = await ctx.db.select({ email: schema.users.email }).from(schema.users).where(eq(schema.users.id, ctx.user.id)).limit(1);
+    const r = await deliverAlert(ch, { title: "KojyAI test alert", body: "Alerts about your bots will look like this." }, owner?.email);
+    if (!r.sent.length && !r.failed.length) throw new TRPCError({ code: "BAD_REQUEST", message: "Add a Discord webhook, a Telegram bot or email first." });
+    return r;
   }),
 
   /** Step 34: the bot's scheduled jobs, with when each runs next. */
@@ -367,6 +479,7 @@ export const projectsRouter = router({
     removeBotBackups(project.uuid);
     await getRedis()?.hdel(GIT_WATCH_KEY, project.uuid).catch(() => undefined); // step 27: no watching a deleted bot
     await ctx.db.delete(schema.botJobs).where(eq(schema.botJobs.projectId, project.id)); // step 34: its scheduled jobs
+    await ctx.db.delete(schema.botAlerts).where(eq(schema.botAlerts.projectId, project.id)); // step 36: its alerts
     await emitAuditLog(ctx.db, { orgId: project.orgId, actorId: ctx.user.id, actorType: "user", action: "project.delete", resourceType: "project", resourceId: project.uuid });
     return { success: true };
   }),
@@ -1063,9 +1176,14 @@ export const projectsRouter = router({
 
   // ── run control ────────────────────────────────────────────────────────────
 
-  start: permittedProc("bots:start").input(projectId).mutation(async ({ ctx, input }) => {
+  start: permittedProc("bots:start").input(projectId.extend({ checkSecrets: z.boolean().optional() })).mutation(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
     if (!project.entrypoint) throw new TRPCError({ code: "BAD_REQUEST", message: "Set the bot entrypoint (module.path:ClassName) first." });
+    // Step 39: a needed secret missing: the owner gets the secrets form, not a crash loop (the website's Run asks for this check).
+    if (input.checkSecrets) {
+      const missing = await neededSecrets(ctx, project);
+      if (missing.length) return { success: false, missingSecrets: missing };
+    }
     await ctx.db.update(botProjects).set({ desiredState: "running", restartCount: 0, statusMessage: "Queued" }).where(eq(botProjects.id, project.id));
     await control(project.uuid, "start");
     return { success: true };
@@ -1117,6 +1235,20 @@ export const projectsRouter = router({
     }),
 
   /** Console output after `cursor` (a byte offset from the previous call). Poll it. */
+  /** Step 37: search the whole kept log (not only what the console shows). */
+  searchLogs: permittedProc("bots:read_logs")
+    .input(projectId.extend({ q: z.string().trim().min(1).max(200), limit: z.number().int().min(1).max(2000).default(500) }))
+    .query(async ({ ctx, input }) => {
+      const project = await loadProject(ctx, input.id);
+      return searchLogs(project.uuid, input.q, input.limit);
+    }),
+
+  /** Step 37: the whole kept log as text, for downloading. */
+  logText: permittedProc("bots:read_logs").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    return { text: allLogs(project.uuid).map((l) => `${new Date(l.ts).toISOString()} [${l.stream}] ${l.line}`).join("\n") };
+  }),
+
   getLogs: permittedProc("bots:read_logs")
     .input(projectId.extend({ cursor: z.number().int().min(0).optional() }))
     .query(async ({ ctx, input }) => {

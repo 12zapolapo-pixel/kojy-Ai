@@ -397,3 +397,103 @@ describe("limits for each bot (step 35)", () => {
     expect(incidents.find((i) => i.category === "out_of_memory")!.summary).toContain("too much memory");
   }, 150_000);
 });
+
+describe("alerts that reach you (step 36), uptime and logs (step 37)", () => {
+  // The runner and API send Telegram messages to KOJY_TELEGRAM_API: here, this test's own fake Telegram.
+  const tgUrl = process.env.KOJY_TELEGRAM_API ?? "";
+  const tgTest = up && /^http:\/\/127\.0\.0\.1:\d+$/.test(tgUrl) ? it : it.skip;
+  let id = "";
+  const got: { path: string; text: string; at: number }[] = [];
+  let server: import("node:http").Server | null = null;
+  beforeAll(async () => {
+    if (!tgUrl) return;
+    const http = await import("node:http");
+    server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        try { got.push({ path: req.url ?? "", text: JSON.parse(body).text ?? "", at: Date.now() }); } catch { /* not JSON */ }
+        res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true,"result":{}}');
+      });
+    });
+    await new Promise<void>((r) => server!.listen(Number(new URL(tgUrl).port), "127.0.0.1", r));
+  });
+  afterAll(async () => {
+    if (up && id) { await api.call("projects.stop", { id }); await api.call("projects.delete", { id }); }
+    if (up) await api.call("projects.setAlertSettings", { telegram: null });
+    server?.close();
+  });
+
+  tgTest("a bot that stops is reported within 2 minutes, once, and again when it's back", async () => {
+    expect((await api.call("projects.setAlertSettings", { discordWebhook: "https://example.com/hook" })).error?.message).toMatch(/isn't a Discord webhook/);
+    expect((await api.call("projects.setAlertSettings", { telegram: { token: "nope", chatId: "1" } })).error?.message).toMatch(/Telegram bot token/);
+    const token = "123456789:AAEe2eTestTokenForKojyAlerts0123456789";
+    expect((await api.call("projects.setAlertSettings", { telegram: { token, chatId: "424242" } })).error).toBeUndefined();
+    const settings = await api.query<{ telegram: { chatId: string } | null }>("projects.alertSettings", {});
+    expect(settings.data.telegram).toEqual({ chatId: "424242" });
+    expect(JSON.stringify(settings.data)).not.toContain("AAEe2e"); // the token never comes back
+
+    const t = await api.call<{ sent: string[] }>("projects.testAlert", {});
+    expect(t.data.sent).toEqual(["Telegram"]);
+    expect(got.at(-1)!.path).toBe(`/bot${token}/sendMessage`);
+    expect(got.at(-1)!.text).toContain("KojyAI test alert");
+
+    const r = await api.call<{ id: string }>("projects.create", { name: "E2E alerts" });
+    id = r.data.id;
+    // Runs only once a file "ok" exists; until then it stops at once, every time.
+    await api.call("projects.writeFile", { id, path: "main.py", content: "import os, sys, time\nif not os.path.exists('ok'):\n    print('no ok file, stopping', flush=True)\n    sys.exit(3)\nprint('running', flush=True)\ntime.sleep(600)\n" });
+    await api.call("projects.update", { id, entrypoint: "run: python main.py" });
+    const start = Date.now();
+    await api.call("projects.start", { id });
+    const ours = () => got.filter((g) => g.text.includes("E2E alerts"));
+    await waitFor("the alert", async () => ours(), (l) => l.some((g) => /E2E alerts (is down|keeps crashing)/.test(g.text)), 120_000, 2000);
+    const first = ours().find((g) => /is down|keeps crashing/.test(g.text))!;
+    expect(first.at - start).toBeLessThan(120_000);
+    // One message per problem, not one per crash.
+    await sleep(25_000);
+    for (const kind of ["is down", "keeps crashing"]) expect(ours().filter((g) => g.text.includes(kind)).length).toBeLessThanOrEqual(1);
+    const list = await api.query<{ kind: string; sentTo: string | null; closedAt: string | null }[]>("projects.alerts", { id });
+    expect(list.data.some((a) => a.sentTo === "Telegram" && !a.closedAt)).toBe(true);
+
+    // Fixed: it runs, the alerts close, and a sent "down" says it's back.
+    await api.call("projects.writeFile", { id, path: "ok", content: "1" });
+    await api.call("projects.restart", { id });
+    const closed = await waitFor("the alerts to close", () => api.query<{ kind: string; closedAt: string | null }[]>("projects.alerts", { id }).then((x) => x.data),
+      (l) => l.every((a) => a.closedAt), 90_000, 3000);
+    expect(closed.length).toBeGreaterThan(0);
+    if (ours().some((g) => g.text.includes("is down"))) expect(ours().some((g) => g.text.includes("E2E alerts is running again"))).toBe(true);
+
+    // Step 37: the whole log is searchable and downloadable; the history shows the downtime and the alert.
+    const found = await api.query<{ lines: { line: string }[]; total: number }>("projects.searchLogs", { id, q: "NO OK file" });
+    expect(found.data.total).toBeGreaterThanOrEqual(2);
+    expect(found.data.lines.every((l) => l.line.includes("no ok file"))).toBe(true);
+    expect((await api.query<{ text: string }>("projects.logText", { id })).data.text).toMatch(/\[stdout\] running/);
+    const hist = await api.query<{ uptime30: number; days: { uptime: number | null }[]; events: { kind: string; text: string }[] }>("projects.history", { id });
+    expect(hist.data.days).toHaveLength(30);
+    expect(hist.data.events.some((e) => e.kind === "alert" && e.text.includes("(sent to Telegram)"))).toBe(true);
+    if (ours().some((g) => g.text.includes("is down"))) expect(hist.data.uptime30).toBeLessThan(100);
+
+    // Switched off for this bot: nothing is sent.
+    expect((await api.call<{ alertsEnabled: boolean }>("projects.update", { id, alertsEnabled: false })).data.alertsEnabled).toBe(false);
+  }, 240_000);
+});
+
+describe("the bot page (step 39)", () => {
+  let id = "";
+  afterAll(async () => { if (up && id) { await api.call("projects.stop", { id }); await api.call("projects.delete", { id }); } });
+
+  test("Run asks for the secrets the code can't start without, instead of crash-looping", async () => {
+    const r = await api.call<{ id: string }>("projects.create", { name: "E2E needs secrets" });
+    id = r.data.id;
+    await api.call("projects.writeFile", { id, path: "main.py", content: "import os, time\nTOKEN = os.environ['SHOP_TOKEN']\nMODE = os.getenv('MODE', 'fast')\nprint('started with a token', flush=True)\ntime.sleep(600)\n" });
+    await api.call("projects.update", { id, entrypoint: "run: python main.py" });
+    const first = await api.call<{ success: boolean; missingSecrets?: string[] }>("projects.start", { id, checkSecrets: true });
+    expect(first.data).toEqual({ success: false, missingSecrets: ["SHOP_TOKEN"] });
+    const p = await api.query<{ desiredState: string }>("projects.get", { id });
+    expect(p.data.desiredState).toBe("stopped"); // not started
+    await api.call("projects.setSecret", { id, key: "SHOP_TOKEN", value: "abc" });
+    expect((await api.call<{ success: boolean }>("projects.start", { id, checkSecrets: true })).data.success).toBe(true);
+    await waitFor("the bot's output", () => api.query<{ lines: { line: string }[] }>("projects.getLogs", { id }).then((x) => x.data.lines.map((l) => l.line)),
+      (l) => l.includes("started with a token"), 60_000, 2000);
+  }, 90_000);
+});

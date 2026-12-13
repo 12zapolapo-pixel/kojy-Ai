@@ -17,7 +17,9 @@
 
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { IDEA_KEY } from "../../lib/idea";
+import { useAuthStore } from "../../state/authStore";
 import { KojyFace, RoomScene } from "../../components/RoomScene";
 import { useMotionAllowed } from "../../lib/motion";
 import "./landing.css";
@@ -77,6 +79,28 @@ function Ok({ children }: { children: ReactNode }) {
 
 // ─── Sections ─────────────────────────────────────────────────────────────────
 
+/** Step 38: a real idea box. What's typed is kept through sign-up and becomes the first bot's description. */
+function IdeaBox() {
+  const [idea, setIdea] = useState("");
+  const [focused, setFocused] = useState(false);
+  const navigate = useNavigate();
+  const signedIn = useAuthStore((s) => s.isAuthenticated);
+  return (
+    <form className="or-composer-row" onSubmit={(e) => {
+      e.preventDefault();
+      try { if (idea.trim()) localStorage.setItem(IDEA_KEY, idea.trim().slice(0, 4000)); } catch { /* private mode: still go on */ }
+      navigate(signedIn ? "/studio/new" : START);
+    }}>
+      <div className="or-typed">
+        <input className="or-idea" value={idea} onChange={(e) => setIdea(e.target.value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+          aria-label="Describe your bot" maxLength={4000} placeholder={focused ? "A bot that welcomes people and…" : ""} />
+        {!idea && !focused && <span aria-hidden="true">{PROMPTS.map((p, i) => <span key={p} className={`or-tp or-tp${i + 1}`}>{p}</span>)}</span>}
+      </div>
+      <button type="submit" className="or-btn or-btn--co">Build it <Arrow /></button>
+    </form>
+  );
+}
+
 function Hero() {
   return (
     <section className="or-hero" id="top">
@@ -90,12 +114,7 @@ function Hero() {
 
           <div className="or-composer or-load or-d3">
             <p className="or-composer-label">Describe your bot</p>
-            <div className="or-composer-row">
-              <div className="or-typed" aria-hidden="true">
-                {PROMPTS.map((p, i) => <span key={p} className={`or-tp or-tp${i + 1}`}>{p}</span>)}
-              </div>
-              <Link to={START} className="or-btn or-btn--co">Build it <Arrow /></Link>
-            </div>
+            <IdeaBox />
           </div>
 
           <div className="or-chips or-load or-d4">

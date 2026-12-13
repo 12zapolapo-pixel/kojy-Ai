@@ -10,7 +10,6 @@
 
 import "./env.js";
 import os from "node:os";
-import { statfs } from "node:fs/promises";
 import { Redis } from "ioredis";
 import { createDb, runMigrations } from "@kojyai/db";
 import { resolveRedisTls } from "@kojyai/shared/redis";
@@ -29,6 +28,9 @@ import { Terminals } from "./terminal.js";
 import { GitService } from "./git.js";
 import { startGitWatch } from "./gitWatch.js";
 import { runJobNow, startJobs } from "./jobs.js";
+import { AlertWatcher } from "./alerts.js";
+import { diskUse, startTidy, type TidyResult } from "./tidy.js";
+import { setReportRedHook } from "./agent/checkup.js";
 import { resourcesAction } from "./resourcesPanel.js";
 import { botProjects as botProjectsTable } from "@kojyai/db/schema";
 import { eq as eqOp } from "drizzle-orm";
@@ -178,12 +180,17 @@ async function main(): Promise<void> {
   setInterval(() => void syncJobOrders(redis), 30_000).unref();
   startJobs(db, supervisor); // step 34: scheduled jobs
   supervisor.resources.start(); // step 35: memory limits, fair CPU, the resources graph
+  const alerts = new AlertWatcher(db); // step 36: alerts that reach the owner
+  alerts.start();
+  setReportRedHook((projectId, detail) => alerts.raise(projectId, "report_red", detail));
   startGitWatch({ redis, git, check: (uuid, branch, message) => agent.checkPulled(uuid, branch, message) }); // step 27: Watch this branch
   log.info("Runner ready");
 
   // Heartbeat + host stats for the Infrastructure page (the runner sees the
   // bots' volume, so it reports disk space too). Expires if the runner dies.
   const projectsDir = PROJECTS_DIR;
+  let tidy: TidyResult | null = null;
+  startTidy(db, VENVS_DIR, projectsDir, (r) => { tidy = r; }); // step 37: package folders of deleted bots
   let folderProblem: string | null = null;
   // Step 11: can bots reach the package site (PyPI or PIP_INDEX_URL)? Checked
   // every 10 minutes, or right away when the Status page asks.
@@ -206,17 +213,13 @@ async function main(): Promise<void> {
     // The website may have been moved to another folder since this runner started.
     folderProblem = (await checkFolder(redis, false).catch(() => ({ problem: folderProblem }))).problem;
     if (folderProblem) log.error(folderProblem);
-    let disk: { totalGb: number; freeGb: number } | null = null;
-    try {
-      const st = await statfs(projectsDir);
-      disk = { totalGb: +(st.blocks * st.bsize / 1e9).toFixed(1), freeGb: +(st.bavail * st.bsize / 1e9).toFixed(1) };
-    } catch { /* not supported here */ }
+    const disk = await diskUse(projectsDir); // step 37: warn at 80% full
     await redis.set("runner:heartbeat", JSON.stringify({
       ts: Date.now(), bots: supervisor.runningCount(), rssMb: Math.round(process.memoryUsage().rss / 1048576),
       load: os.loadavg().map((n) => +n.toFixed(2)), cpus: os.cpus().length,
       memTotalMb: Math.round(os.totalmem() / 1048576), memFreeMb: Math.round(os.freemem() / 1048576),
       uptimeS: Math.round(process.uptime()), hostUptimeS: Math.round(os.uptime()), disk, sandbox: sandboxReport(),
-      runner: lock.me, projectsDir: PROJECTS_DIR, folderProblem, packageSite, checkingPackageSite: checkingSite,
+      runner: lock.me, projectsDir: PROJECTS_DIR, folderProblem, packageSite, checkingPackageSite: checkingSite, tidy,
     }), "EX", 60).catch(() => undefined);
   };
   void beat();

@@ -84,12 +84,6 @@ test.describe("a new server and a new user", () => {
     await submit(page).click();
   }
 
-  async function signIn(page: Page, address: string) {
-    await page.getByLabel("Email").fill(address);
-    await passwordBox(page).fill(password);
-    await submit(page).click();
-    await page.waitForURL(/\/studio|\/onboarding|\/bots/);
-  }
 
   test.beforeAll(async () => {
     db = new pg.Client({ connectionString: process.env.DATABASE_URL });
@@ -115,8 +109,8 @@ test.describe("a new server and a new user", () => {
     const users = await db.query<{ n: number }>("select count(*)::int as n from users");
     test.skip(users.rows[0]!.n > 0, "this server already has accounts (CI runs this on an empty one)");
     await signUp(page, ownerEmail, `owner${stamp.slice(-8)}`);
-    await expect(page.getByRole("status")).toContainText("Owner account created");
-    await signIn(page, ownerEmail);
+    // Step 38: signed in straight away, no second sign-in.
+    await page.waitForURL(/\/studio/);
     const role = await db.query<{ role: string; status: string }>("select role, status from users where email = $1", [ownerEmail]);
     expect(role.rows[0]).toEqual({ role: "superadmin", status: "active" });
   });
@@ -125,6 +119,12 @@ test.describe("a new server and a new user", () => {
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
 
+    // Step 38: an idea typed on the home page is kept through sign-up.
+    await page.goto("/");
+    await page.getByLabel("Describe your bot").fill("A bot that says hello");
+    await page.getByRole("button", { name: /Build it/ }).click();
+    await expect(page).toHaveURL(/\/login/);
+
     // Sign up and confirm with the emailed code (read from the database: no email in tests)
     await signUp(page, email, `smoke${stamp.slice(-8)}`);
     await expect(page.getByText("Check your email")).toBeVisible();
@@ -132,8 +132,9 @@ test.describe("a new server and a new user", () => {
       "select o.code from otp_codes o join users u on u.id = o.user_id where u.email = $1 order by o.created_at desc limit 1", [email]);
     await page.getByLabel("Code").fill(code.rows[0]!.code);
     await submit(page).click();
-    await expect(page.getByText("Email confirmed")).toBeVisible();
-    await signIn(page, email);
+    // Confirmed: signed in, and the idea from the home page is waiting on New bot.
+    await page.waitForURL(/\/studio\/new/);
+    await expect(page.getByLabel("What should it do?")).toHaveValue("A bot that says hello");
 
     // Describe a bot; the fake AI follows the SCRIPT in the description
     const program = `import time\nprint(${JSON.stringify(output)}, flush=True)\nwhile True:\n    time.sleep(1)\n`;
@@ -147,6 +148,13 @@ test.describe("a new server and a new user", () => {
     await page.getByLabel("What should it do?").fill(`SCRIPT ${JSON.stringify(steps)}`);
     await page.getByRole("button", { name: /Build it with Kojy/ }).click();
     await page.waitForURL(/\/studio\/p\//);
+    // The first visit's tour: three steps, then gone for good.
+    const tour = page.getByRole("dialog", { name: "Getting started" });
+    await expect(tour).toContainText("Chat with Kojy");
+    await tour.getByRole("button", { name: "Next" }).click();
+    await tour.getByRole("button", { name: "Next" }).click();
+    await tour.getByRole("button", { name: "Got it" }).click();
+    await expect(tour).toBeHidden();
 
     // Kojy's work shows in the chat
     await expect(page.getByText(/Created main\.py/)).toBeVisible({ timeout: 90_000 });

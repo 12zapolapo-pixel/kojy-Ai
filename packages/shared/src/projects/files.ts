@@ -262,6 +262,27 @@ export function readLogs(uuid: string, cursor: number | undefined, maxBytes = 64
   return { lines, cursor: start + Buffer.byteLength(text.slice(0, lastNl + 1)) };
 }
 
+/** Step 37: every kept line (the rotated file first, then the current one), oldest first. At most ~4 MB. */
+export function allLogs(uuid: string): LogLine[] {
+  const base = path.join(LOG_DIR, `${uuid}.log`);
+  const out: LogLine[] = [];
+  for (const file of [`${base}.1`, base]) {
+    if (!existsSync(file)) continue;
+    for (const raw of readFileSync(file, "utf8").split("\n")) {
+      if (!raw) continue;
+      try { out.push(JSON.parse(raw) as LogLine); } catch { /* torn line */ }
+    }
+  }
+  return out;
+}
+
+/** Step 37: lines containing every word of the query (any case), newest last; the last `limit` of them, and how many matched. */
+export function searchLogs(uuid: string, query: string, limit = 500): { lines: LogLine[]; total: number } {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = allLogs(uuid).filter((l) => { const t = l.line.toLowerCase(); return words.every((w) => t.includes(w)); });
+  return { lines: hits.slice(-limit), total: hits.length };
+}
+
 // ── snapshots (undo for the coder AI's changes) ──────────────────────────────
 
 export interface Snapshot { id: string; reason: string; createdAt: number; files: number }

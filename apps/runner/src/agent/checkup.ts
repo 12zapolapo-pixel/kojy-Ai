@@ -120,11 +120,16 @@ export async function runCheckups(db: Database, startAgent: (uuid: string) => vo
   }
 }
 
+let onReportRed: ((projectId: number, detail: string) => Promise<void>) | null = null;
+/** Step 36: a card that went from green to red is an alert too (set by boot). */
+export function setReportRedHook(f: typeof onReportRed): void { onReportRed = f; }
+
 async function cardOf(db: Database, project: typeof botProjects.$inferSelect, makeReport: MakeReport): Promise<void> {
   try {
     const { id, report } = await makeReport(project);
     const text = newRedsText(report);
     if (!text) return;
+    await onReportRed?.(project.id, text.slice(0, 600)).catch((err) => log.warn({ err }, "The report alert failed"));
     await db.insert(projectMessages).values({ thread: `project:${project.id}`, projectId: project.id, role: "assistant", kind: "report", content: text, data: { card: { reportId: id, report } } });
   } catch (err) {
     log.warn({ err, project: project.uuid }, "The check-up's report card failed");

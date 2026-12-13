@@ -127,6 +127,13 @@
       "when": 1797206400000,
       "tag": "0017_memory_limit",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797292800000,
+      "tag": "0018_alerts",
+      "breakpoints": true
     }
   ]
 }

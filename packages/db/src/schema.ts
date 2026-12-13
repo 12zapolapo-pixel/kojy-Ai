@@ -882,6 +882,8 @@ export const botProjects = pgTable("bot_projects", {
   webPassword:   varchar("web_password", { length: 200 }),
   // Step 35: the most memory the bot (with its child processes) may use, in MB.
   memoryLimitMb: integer("memory_limit_mb").default(512).notNull(),
+  // Step 36: problems with this bot are sent to the owner's alert channels.
+  alertsEnabled: boolean("alerts_enabled").default(true).notNull(),
   createdAt:     createdAt(),
   updatedAt:     updatedAt(),
 }, (t) => ({
@@ -1153,6 +1155,37 @@ export const botJobs = pgTable("bot_jobs", {
   createdAt:  createdAt(),
 }, (t) => ({
   projectIdx: index("bot_jobs_project_idx").on(t.projectId),
+}));
+
+/** Step 36: where a user's alerts go (one row per user). The Telegram token is encrypted. */
+export const alertSettings = pgTable("alert_settings", {
+  userId:         integer("user_id").primaryKey(),
+  email:          boolean("email").default(false).notNull(),
+  discordWebhook: varchar("discord_webhook", { length: 300 }),
+  telegramToken:  text("telegram_token"),
+  telegramChatId: varchar("telegram_chat_id", { length: 40 }),
+  quietStart:     integer("quiet_start"),
+  quietEnd:       integer("quiet_end"),
+  timeZone:       varchar("time_zone", { length: 64 }).default("UTC").notNull(),
+  weeklyReport:   boolean("weekly_report").default(false).notNull(),
+  lastWeeklyAt:   ts("last_weekly_at"),
+  updatedAt:      updatedAt(),
+});
+
+/** Step 36: one row per problem (not per crash). Open while closedAt is null; sentAt null = not sent yet (quiet hours). */
+export const botAlerts = pgTable("bot_alerts", {
+  id:         serial("id").primaryKey(),
+  projectId:  integer("project_id").notNull(),
+  kind:       varchar("kind", { length: 24 }).notNull(),
+  detail:     text("detail").default("").notNull(),
+  openedAt:   ts("opened_at").defaultNow().notNull(),
+  lastSeenAt: ts("last_seen_at").defaultNow().notNull(),
+  sentAt:     ts("sent_at"),
+  sentTo:     varchar("sent_to", { length: 100 }),
+  error:      varchar("error", { length: 300 }),
+  closedAt:   ts("closed_at"),
+}, (t) => ({
+  projectIdx: index("bot_alerts_project_idx").on(t.projectId, t.openedAt),
 }));
 
 export const botReports = pgTable("bot_reports", {

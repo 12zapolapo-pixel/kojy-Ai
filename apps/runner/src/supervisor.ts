@@ -69,6 +69,8 @@ export const HOSTSTART = path.join(path.dirname(new URL(import.meta.url).pathnam
 const LOG_DIR     = path.join(PROJECTS_DIR, ".logs");
 const LOG_MAX_BYTES = 2 * 1024 * 1024;
 const RESTART_DELAYS_S = [5, 15, 30, 60];
+/** Step 37: the gap between bots starting again after KojyAI restarts. */
+const RESTORE_GAP_MS = Number(process.env.KOJY_RESTORE_GAP_MS ?? 1500);
 /** A start that failed before the bot ran (pip, network, database): try again, slower. */
 const START_RETRY_DELAYS_S = [30, 120, 600, 1800];
 const HEALTHY_RUN_MS = 120_000;
@@ -302,14 +304,22 @@ export class Supervisor {
     });
   }
 
-  /** On boot: start everything the owner left running. */
+  /** On boot: start everything the owner left running (one at a time). */
   async restoreAll(): Promise<void> {
     const rows = await this.db.select({ uuid: botProjects.uuid }).from(botProjects)
       .where(eq(botProjects.desiredState, "running"));
     log.info({ count: rows.length }, "Restoring running projects");
     // Bots on a bot host kept running: start() only reattaches to them. A bot
     // held for Kojy's fix (its crash would only happen again) starts with the fix.
-    for (const { uuid } of rows) if (!this.holds.has(uuid)) void this.start(uuid, "back after a KojyAI restart");
+    // Step 37: one at a time, a moment apart, so an update doesn't start every bot (and its packages) at once.
+    void (async () => {
+      for (const { uuid } of rows) {
+        if (this.holds.has(uuid)) continue;
+        this.console(uuid, "system", "↻ KojyAI restarted (an update or a server restart): starting the bot again");
+        void this.start(uuid, "back after a KojyAI restart");
+        await new Promise((r) => setTimeout(r, RESTORE_GAP_MS));
+      }
+    })();
     if (!this.pendingTimer) {
       this.pendingTimer = setInterval(() => void this.sweepPendingHosts(), PENDING_HOST_EVERY_MS);
       this.pendingTimer.unref();

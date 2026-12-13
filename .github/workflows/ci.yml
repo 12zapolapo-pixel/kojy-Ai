@@ -119,6 +119,9 @@ jobs:
       VENVS_DIR: /tmp/kojy-e2e/venvs
       BACKUP_DIR: /tmp/kojy-e2e/backups
       KOJY_E2E: "1"
+      # Step 36: alerts go to the e2e test's own fake Telegram.
+      KOJY_TELEGRAM_API: http://127.0.0.1:4100
+      KOJY_ALERT_BOOT_GRACE_MS: "0"
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4

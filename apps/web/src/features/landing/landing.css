@@ -33,7 +33,12 @@
 .or-composer-label { font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .or-composer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 4px; }
 .or-typed { position: relative; flex: 1 1 240px; min-width: 0; height: 44px; font-size: 16.5px; }
-.or-tp {
+.or-idea {
+  position: absolute; inset: 0; width: 100%; padding: 0; border: 0; border-bottom: 1px solid var(--line, #E3E6EE);
+  background: transparent; font: inherit; color: var(--ink); outline: none;
+}
+.or-idea:focus { border-bottom-color: #3B5BFD; }
+.or-tp { pointer-events: none;
   position: absolute; left: 0; top: 50%; transform: translateY(-50%);
   max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink);
 }

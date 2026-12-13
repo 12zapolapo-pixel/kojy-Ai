@@ -28,6 +28,7 @@ import { BotStats } from "../analytics/AnalyticsPage";
 import { TestRoomTab } from "../projects/TestRoomTab";
 import { StatusBadge } from "../projects/StatusBadge";
 import { NewBot } from "./NewBot";
+import { FirstTour } from "./FirstTour";
 
 type BotItem = RouterOutputs["studio"]["bots"][number];
 type Panel = "console" | "discord" | "room" | "stats" | "about" | "checks" | "test" | "code" | "shell" | "git" | "data" | "secrets" | "settings";
@@ -45,7 +46,7 @@ export default function StudioPage() {
       {/* The bot list lives in the app sidebar (layouts/AppShell). */}
       <div className="flex-1 min-w-0 flex flex-col min-h-0">
         {kind === "new" ? <NewBot />
-          : kind === "p" && id ? <PythonBot id={id} />
+          : kind === "p" && id ? <><PythonBot id={id} /><FirstTour /></>
           : kind === "j" && id ? <JsBot id={id} />
           : <StudioHome bots={bots.data ?? []} />}
       </div>

@@ -83,7 +83,7 @@ export default function InfraPage() {
   if (isLoading) return <PageLoader message="Checking the server…" />;
   if (isError || !data) return <p className="p-6 text-sm text-red-700">{error?.message ?? "Couldn't load status"}</p>;
 
-  const runner = data.runner.heartbeat as null | { bots: number; rssMb: number; load: number[]; cpus: number; memTotalMb: number; memFreeMb: number; hostUptimeS: number; uptimeS: number; disk: { totalGb: number; freeGb: number } | null;
+  const runner = data.runner.heartbeat as null | { bots: number; rssMb: number; load: number[]; cpus: number; memTotalMb: number; memFreeMb: number; hostUptimeS: number; uptimeS: number; disk: { totalGb: number; freeGb: number; usedShare?: number; warn?: boolean } | null; tidy?: { at: number; removed: number; freedMb: number } | null;
     sandbox?: { enabled: boolean; mode: string; reason: string; commandsAllowed: boolean };
     runner?: RunnerId; projectsDir?: string; folderProblem?: string | null; packageSite?: PackageSite | null; checkingPackageSite?: boolean };
   const standby = ((data.runner as { standby?: RunnerId[] }).standby ?? []);
@@ -136,6 +136,8 @@ export default function InfraPage() {
             <h2 className="text-sm text-ink-2">Server</h2>
             <Meter label="Memory" used={runner.memTotalMb - runner.memFreeMb} total={runner.memTotalMb} unit="MB" />
             {runner.disk && <Meter label="Disk (bots volume)" used={+(runner.disk.totalGb - runner.disk.freeGb).toFixed(1)} total={runner.disk.totalGb} unit="GB" />}
+            {runner.disk?.warn && <p className="text-xs text-red-700" role="alert">The bots' disk is {Math.round((runner.disk.usedShare ?? 0) * 100)}% full. Bots that write files fail when it's full: free space (old backups, large bot folders) or give the server a bigger disk.</p>}
+            {runner.tidy && runner.tidy.removed > 0 && <p className="text-xs text-ink-3">Removed {runner.tidy.removed} package folder{runner.tidy.removed === 1 ? "" : "s"} of deleted bots ({runner.tidy.freedMb} MB) on {new Date(runner.tidy.at).toLocaleDateString()}.</p>}
             <p className="text-xs text-ink-3">CPU load {runner.load.join(" / ")} (1/5/15 min) on {runner.cpus} cores · server up {dur(runner.hostUptimeS)}</p>
           </section>
         )}

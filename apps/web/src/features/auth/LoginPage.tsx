@@ -13,12 +13,19 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
 import { trpcClient } from "../../lib/trpc";
 import { useAuthStore } from "../../state/authStore";
+import { pendingIdea } from "../../lib/idea";
 import { useMotionAllowed } from "../../lib/motion";
 import { KojyFace, RoomScene } from "../../components/RoomScene";
 import "../../styles/open-room.css";
 import "./login.css";
 
 type View = "login" | "register" | "verify" | "reset";
+type Session = { sessionId: string; user: any };
+
+/** Step 38: an idea typed on the home page before signing up goes straight to New bot. */
+function firstStop(): string {
+  return pendingIdea() ? "/studio/new" : "/studio";
+}
 
 export default function LoginPage() {
   // Links from emails: /login?verify=<email> and
@@ -40,12 +47,20 @@ export default function LoginPage() {
 
   // Already logged in — redirect
   useEffect(() => {
-    if (isAuthenticated) navigate("/studio", { replace: true });
+    if (isAuthenticated) navigate(firstStop(), { replace: true });
   }, [isAuthenticated, navigate]);
+
+  // Step 38: signed in as soon as the account is confirmed; no second sign-in.
+  const signedIn = (s: Session | null | undefined): boolean => {
+    if (!s) return false;
+    setSession(s.sessionId, s.user, false);
+    navigate(firstStop());
+    return true;
+  };
 
   let body: ReactNode;
   if (view === "verify") {
-    body = <VerifyScreen email={pendingEmail} onDone={(msg) => { setNotice(msg || null); setView("login"); }}
+    body = <VerifyScreen email={pendingEmail} onDone={(msg, session) => { if (signedIn(session)) return; setNotice(msg || null); setView("login"); }}
       onChangeEmail={() => { setNotice(null); setView("register"); }} />;
   } else if (view === "reset") {
     body = <ResetScreen initialEmail={pendingEmail} initialCode={fromResetLink ? params.get("code") ?? "" : ""}
@@ -62,11 +77,12 @@ export default function LoginPage() {
         {notice && <p className="or-note" role="status">{notice}</p>}
         {view === "login"
           ? <LoginForm
-              onSuccess={(token, user, remember) => { setSession(token, user, remember); navigate("/studio"); }}
+              onSuccess={(token, user, remember) => { setSession(token, user, remember); navigate(firstStop()); }}
               onForgot={(email) => { setPendingEmail(email); setNotice(null); setView("reset"); }}
               onRegister={() => setView("register")} />
-          : <RegisterForm onSuccess={(email, verified, message) => {
+          : <RegisterForm onSuccess={(email, verified, message, session) => {
               setPendingEmail(email);
+              if (signedIn(session)) return;
               if (verified) { setNotice(message); setView("login"); } else { setView("verify"); }
             }} />}
       </>
@@ -157,7 +173,7 @@ function LoginForm({ onSuccess, onForgot, onRegister }: {
 
 // ─── Register Form ────────────────────────────────────────────────────────────
 
-function RegisterForm({ onSuccess }: { onSuccess: (email: string, verified: boolean, message: string) => void }) {
+function RegisterForm({ onSuccess }: { onSuccess: (email: string, verified: boolean, message: string, session?: Session | null) => void }) {
   const [email,    setEmail]    = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -165,7 +181,7 @@ function RegisterForm({ onSuccess }: { onSuccess: (email: string, verified: bool
   const mutation = useMutation({
     mutationFn: (): Promise<{ success: boolean; verified: boolean; message: string }> =>
       trpcClient.auth.register.mutate({ email, username, password, ...(orgName.trim() ? { orgName } : {}) }),
-    onSuccess:  (data) => onSuccess(email, data.verified, data.message),
+    onSuccess:  (data) => onSuccess(email, data.verified, data.message, (data as { session?: Session | null }).session),
   });
 
   return (
@@ -190,12 +206,12 @@ function RegisterForm({ onSuccess }: { onSuccess: (email: string, verified: bool
 
 // ─── Verify Screen ────────────────────────────────────────────────────────────
 
-function VerifyScreen({ email, onDone, onChangeEmail }: { email: string; onDone: (message: string) => void; onChangeEmail: () => void }) {
+function VerifyScreen({ email, onDone, onChangeEmail }: { email: string; onDone: (message: string, session?: Session | null) => void; onChangeEmail: () => void }) {
   const [code, setCode] = useState("");
   const mutation = useMutation({
-    mutationFn: (): Promise<{ success: boolean }> =>
+    mutationFn: (): Promise<{ success: boolean; session?: Session | null }> =>
       trpcClient.auth.verifyOtp.mutate({ email, code, purpose: "verify_email" }),
-    onSuccess:  () => onDone("Email confirmed. You can sign in now."),
+    onSuccess:  (data) => onDone("Email confirmed. You can sign in now.", data.session),
   });
   const resend = useMutation({
     mutationFn: (): Promise<{ success: boolean; message: string }> =>

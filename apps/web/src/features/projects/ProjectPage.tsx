@@ -19,6 +19,8 @@ import { RoomTab, isLauncherBot } from "./RoomTab";
 import { DiscordTab, useIsDiscord } from "./DiscordTab";
 import { WebAddressSection } from "./WebAddressSection";
 import { JobsSection } from "./JobsSection";
+import { AlertsSection } from "./AlertsSection";
+import { HistorySection } from "./HistorySection";
 import { ResourcesBar } from "./ResourcesBar";
 import { CopiesSection } from "./CopiesSection";
 import { BotStats } from "../analytics/AnalyticsPage";
@@ -69,7 +71,7 @@ export default function ProjectPage() {
       <div className="flex-1 min-h-0">
         {tab === "chat" && <ChatTab project={p} />}
         {tab === "room" && <RoomTab projectId={p.id} running={p.status === "running"} />}
-        {tab === "stats" && <BotStats projectId={p.id} />}
+        {tab === "stats" && <><HistorySection projectId={p.id} /><BotStats projectId={p.id} /></>}
         {tab === "discord" && <DiscordTab projectId={p.id} running={p.status === "running"} />}
         {tab === "about" && <AboutTab projectId={p.id} />}
         {tab === "checks" && <ChecksTab projectId={p.id} />}
@@ -92,11 +94,47 @@ function RunIcon({ d }: { d: string }) {
   );
 }
 
+/** Step 39: the secrets Run found missing, asked for in place; then it runs. */
+function NeedsSecrets({ projectId, names, onDone }: { projectId: string; names: string[]; onDone: (run: boolean) => void }) {
+  const utils = trpc.useUtils();
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [err, setErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true); setErr(null);
+    try {
+      for (const n of names) if (values[n]?.trim()) await trpcClient.projects.setSecret.mutate({ id: projectId, key: n, value: values[n]!.trim() });
+      void utils.projects.get.invalidate({ id: projectId });
+      onDone(true);
+    } catch (e) { setErr((e as Error).message); } finally { setSaving(false); }
+  };
+  return (
+    <form role="region" aria-label="Secrets the bot needs" className="basis-full p-3 rounded-lg border border-amber-200 bg-amber-50 space-y-2" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <p className="text-[13.5px] text-amber-900">The bot reads {names.length === 1 ? "this secret" : "these secrets"} and can't start without {names.length === 1 ? "it" : "them"}. Only you have the values; they're stored encrypted.</p>
+      {names.map((n) => (
+        <label key={n} className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="font-mono w-56 shrink-0">{n}</span>
+          <input type="password" autoComplete="off" className="flex-1 min-w-[12rem] px-3 py-1.5 rounded-lg border border-line-strong bg-white" aria-label={n}
+            value={values[n] ?? ""} onChange={(e) => setValues({ ...values, [n]: e.target.value })} />
+        </label>
+      ))}
+      {err && <p className="text-xs text-red-700">{err}</p>}
+      <div className="flex gap-2">
+        <button className={primaryBtn} disabled={saving || !names.every((n) => values[n]?.trim())}>{saving ? "Saving…" : "Save and run"}</button>
+        <button type="button" className={ghostBtn} onClick={() => onDone(true)}>Run without them</button>
+        <button type="button" className={ghostBtn} onClick={() => onDone(false)}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
 export function Header({ project }: { project: Project }) {
   const navigate = useNavigate();
   const utils = trpc.useUtils();
   const refresh = () => { void utils.projects.get.invalidate({ id: project.id }); void utils.projects.list.invalidate(); };
-  const start = trpc.projects.start.useMutation({ onSuccess: refresh });
+  // Step 39: Run first checks for needed secrets; missing ones are asked for right here.
+  const [needs, setNeeds] = useState<string[] | null>(null);
+  const start = trpc.projects.start.useMutation({ onSuccess: (r) => { if ("missingSecrets" in r && r.missingSecrets?.length) setNeeds(r.missingSecrets); else { setNeeds(null); refresh(); } } });
   const stop = trpc.projects.stop.useMutation({ onSuccess: refresh });
   const restart = trpc.projects.restart.useMutation({ onSuccess: refresh });
   const error = start.error ?? stop.error ?? restart.error;
@@ -117,11 +155,12 @@ export function Header({ project }: { project: Project }) {
       <ProblemsButton projectId={project.id} />
       <div className="ml-auto flex gap-2">
         {!wantsRunning
-          ? <button className={primaryBtn} disabled={busy} onClick={() => start.mutate({ id: project.id })}><RunIcon d="M7 5l12 7-12 7z" />Run</button>
+          ? <button className={primaryBtn} disabled={busy} onClick={() => start.mutate({ id: project.id, checkSecrets: true })}><RunIcon d="M7 5l12 7-12 7z" />Run</button>
           : <button className={ghostBtn} disabled={busy} onClick={() => stop.mutate({ id: project.id })}><RunIcon d="M6 6h12v12H6z" />Stop</button>}
         <button className={ghostBtn} disabled={busy} onClick={() => restart.mutate({ id: project.id })}><RunIcon d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4" />Restart</button>
       </div>
       {error && <p className="basis-full text-xs text-red-700">{error.message}</p>}
+      {needs && <NeedsSecrets projectId={project.id} names={needs} onDone={(run) => { setNeeds(null); if (run) start.mutate({ id: project.id }); }} />}
       {!project.runnerOnline && (
         <p role="status" className="basis-full text-[13px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
           KojyAI's bot runner isn't responding right now, so what this page shows may be out of date. Bots on a bot host keep running.
@@ -265,17 +304,25 @@ export function ConsoleTab({ project, onAskKojy }: { project: Project; onAskKojy
     return () => { stopped = true; clearTimeout(timer); };
   }, [project.id]);
 
+  // Step 37: "Whole log" searches every kept line on the server, not only the ones loaded here.
+  const [wholeLog, setWholeLog] = useState(false);
+  const [debounced, setDebounced] = useState("");
+  useEffect(() => { const t = setTimeout(() => setDebounced(filter.trim()), 400); return () => clearTimeout(t); }, [filter]);
+  const found = trpc.projects.searchLogs.useQuery({ id: project.id, q: debounced }, { enabled: wholeLog && debounced.length > 0 });
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    return lines.filter((l) => (!errorsOnly || isErrorLine(l)) && (!q || l.line.toLowerCase().includes(q)));
-  }, [lines, filter, errorsOnly]);
+    const from = wholeLog && q && found.data ? found.data.lines : lines;
+    return from.filter((l) => (!errorsOnly || isErrorLine(l)) && (!q || q.split(/\s+/).every((w) => l.line.toLowerCase().includes(w))));
+  }, [lines, filter, errorsOnly, wholeLog, found.data]);
 
   useEffect(() => {
     if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [shown]);
 
-  const download = () => {
-    const body = lines.map((l) => `${new Date(l.ts).toISOString()} [${l.stream}] ${l.line}`).join("\n");
+  const download = async () => {
+    // The whole kept log (both files), not only what's loaded here.
+    const body = await trpcClient.projects.logText.query({ id: project.id }).then((r) => r.text)
+      .catch(() => lines.map((l) => `${new Date(l.ts).toISOString()} [${l.stream}] ${l.line}`).join("\n"));
     const url = URL.createObjectURL(new Blob([body], { type: "text/plain" }));
     Object.assign(document.createElement("a"), { href: url, download: `${project.name.replace(/[^\w.-]+/g, "_") || "bot"}-console.txt` }).click();
     URL.revokeObjectURL(url);
@@ -309,7 +356,11 @@ export function ConsoleTab({ project, onAskKojy }: { project: Project; onAskKojy
         <label className="flex items-center gap-1.5 text-ink-2 cursor-pointer">
           <input type="checkbox" checked={errorsOnly} onChange={(e) => setErrorsOnly(e.target.checked)} /> Errors only
         </label>
-        <button className={`${ghostBtn} text-xs py-1`} type="button" onClick={download} disabled={!lines.length} title="Download what's shown here as a text file">⬇ Download</button>
+        <label className="flex items-center gap-1.5 text-ink-2 cursor-pointer" title="Search every kept line, not only the newest ones">
+          <input type="checkbox" checked={wholeLog} onChange={(e) => setWholeLog(e.target.checked)} /> Whole log
+          {wholeLog && found.data && debounced && <span className="text-ink-3">({found.data.total} match{found.data.total === 1 ? "" : "es"}{found.data.total > found.data.lines.length ? `, newest ${found.data.lines.length} shown` : ""})</span>}
+        </label>
+        <button className={`${ghostBtn} text-xs py-1`} type="button" onClick={() => void download()} title="Download the whole kept log as a text file">⬇ Download</button>
       </div>
       <div ref={box} role="region" aria-label="Console output"
         onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
@@ -672,6 +723,8 @@ export function SettingsTab({ project }: { project: Project }) {
         {isStartCommandText(project.entrypoint) && <WebAddressSection project={project} />}
 
         <JobsSection projectId={project.id} />
+
+        <AlertsSection project={project} />
 
         <HostSection project={project} />
 

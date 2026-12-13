@@ -34,7 +34,7 @@ import { queryData, roomActivity } from "./dataTools.js";
 import type { GitService } from "../git.js";
 import { VENVS_DIR } from "../supervisor.js";
 import { lockLines } from "../lockfile.js";
-import { entrypointProblem, isStartCommand, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
+import { envVarsIn, entrypointProblem, isStartCommand, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
 import { diagnoseDiscord, type CodeFile } from "./discord.js";
 import { applyEdit, applyEdits } from "./editing.js";
 import { fetchPublic } from "./webFetch.js";
@@ -1043,37 +1043,14 @@ ${next}`, 8000), cardKind: "report", card: { reportId: id, report },
       }
 
       case "find_env_vars": {
-        // name → where it's read, and its default if the code gives one
-        const vars = new Map<string, { where: string; fallback: string | null }>();
-        const note = (name: string, where: string, fallback: string | null) => {
-          const prev = vars.get(name);
-          // Required anywhere = required.
-          if (!prev) vars.set(name, { where, fallback });
-          else if (fallback === null) prev.fallback = null;
-        };
-        const required = /os\.environ\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]/g;
-        const optional = /(?:os\.environ\.get|os\.getenv|environ\.get|getenv)\(\s*["']([A-Z][A-Z0-9_]*)["']\s*(?:,\s*([^)\n]{1,80}))?\)/g;
+        // Shared with Run's "needs secrets" check (step 39).
+        const files: { path: string; text: string }[] = [];
         for (const f of listFiles(uuid)) {
           if (f.isDir || f.size > MAX_EDIT_BYTES) continue;
-          const isExample = /(^|\/)\.env(\.\w+)?$|\.env\.example$/i.test(f.path);
-          if (!f.path.endsWith(".py") && !isExample) continue;
-          if (/^(tests?|tools|scripts)\//.test(f.path)) continue;
-          const text = readFileSync(path.join(dir, f.path), "utf8");
-          if (isExample) {
-            for (const m of text.matchAll(/^([A-Z][A-Z0-9_]*)\s*=\s*(.*)$/gm)) if (!vars.has(m[1]!)) vars.set(m[1]!, { where: f.path, fallback: m[2]!.trim() || null });
-            continue;
-          }
-          for (const m of text.matchAll(required)) note(m[1]!, f.path, null);
-          for (const m of text.matchAll(optional)) {
-            const d = m[2]?.trim();
-            // No default, or None / "", means the bot can't do without it.
-            const empty = !d || /^(None|""|'')$/.test(d);
-            // An empty default on a credential still means "required"; on anything
-            // else (a webhook URL, a feature flag) it means "off unless set".
-            note(m[1]!, f.path, !empty ? d : /TOKEN|KEY|SECRET|PASSWORD|ROOM_ID/.test(m[1]!) || !d ? null : "empty, feature off");
-          }
+          if (!f.path.endsWith(".py") && !/(^|\/)\.env(\.\w+)?$|\.env\.example$/i.test(f.path)) continue;
+          files.push({ path: f.path, text: readFileSync(path.join(dir, f.path), "utf8") });
         }
-        for (const k of [...vars.keys()]) if (["PATH", "HOME", "HR_BOTAPI_URL"].includes(k) || k.startsWith("KOJY_") || k.startsWith("PYTHON")) vars.delete(k);
+        const vars = envVarsIn(files);
         const set = await secretsMap(ctx);
         const lines = [...vars].map(([n, v]) => `${n}: ${set.has(n) ? "set" : v.fallback !== null ? `optional, has a default (${v.fallback.slice(0, 60)})` : "MISSING"} (used in ${v.where})`);
         const missing = [...vars].filter(([n, v]) => !set.has(n) && v.fallback === null).length;
