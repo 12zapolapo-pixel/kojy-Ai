@@ -597,6 +597,8 @@ export interface ChatOptions {
   job?: Job;
   /** Providers not to use (a second opinion must come from another one). None left: AiUnavailableError. */
   avoidProviders?: string[];
+  /** Providers to try last ("Try again with another AI": another first, the same one if all others fail). */
+  preferNot?: string[];
   /** How long to wait for a resting AI before giving up (default 150s; 0: don't wait). */
   maxWaitMs?: number;
   signal?: AbortSignal;
@@ -707,6 +709,7 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
   // This job's order of the AIs (the module's LANES, reordered).
   let LANES = lanesFor(opts.job ?? "think").filter((l) => !opts.avoidProviders?.includes(l.provider));
   if (!LANES.length && opts.avoidProviders?.length) throw new AiUnavailableError("No other AI provider is set up.");
+  if (opts.preferNot?.length) LANES = [...LANES.filter((l) => !opts.preferNot!.includes(l.provider)), ...LANES.filter((l) => opts.preferNot!.includes(l.provider))];
   // Screenshots go only to AIs that can see; with none, they become a note.
   if (opts.messages.some((m) => m.images?.length)) {
     const seeing = LANES.filter((l) => canSee(l.model));

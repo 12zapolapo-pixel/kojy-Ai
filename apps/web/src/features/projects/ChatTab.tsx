@@ -272,6 +272,19 @@ export function ChatTab({ project, jsBot, onPanel }: {
     void utils.studio.invalidate();
     pollNow.current();
   };
+  // Step 22: the checklist shown is the newest (it ticks itself as Kojy works); actions go under the last messages.
+  const latestTodo = [...messages].reverse().find((m) => m.kind === "todo")?.id;
+  const lastOwner = [...messages].reverse().find((m) => m.role === "user" && m.kind === "text")?.id;
+  const lastAnswer = (() => { const last = [...messages].reverse().find((m) => m.role === "assistant" && m.kind === "text"); return last && last.id > (lastOwner ?? 0) ? last.id : undefined; })();
+  const retry = async () => {
+    if (!pid) return;
+    setError(null);
+    try {
+      await trpcClient.projects.chatRetry.mutate({ id: pid });
+      setState((s) => ({ ...s, agentState: "working", progress: "Trying again with another AI…" }));
+      pollNow.current();
+    } catch (e) { setError((e as Error).message); }
+  };
   /** Puts text in the message box (e.g. "Change the plan: ") and focuses it. */
   const draft = (t: string) => { setText(t); setTimeout(() => { const el = textArea.current; if (el) { el.focus(); el.setSelectionRange(t.length, t.length); } }, 0); };
   const openBot = (kind: string, id: string) => navigate(`/studio/${kind === "javascript" ? "j" : "p"}/${id}`);
@@ -279,7 +292,7 @@ export function ChatTab({ project, jsBot, onPanel }: {
   return (
     <div className="h-full flex flex-col min-h-0"
       onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) void upload(f); }}>
+      onDrop={(e) => { e.preventDefault(); if (!jsBot) void attach([...e.dataTransfer.files]); }}>
       {project ? <ChatToolbar project={project} working={working} onCleared={cleared}
         onIdeas={() => void send("Give me 5 ideas for new features that would make this bot more fun for my room. Keep each to one line, then ask which one to build.")} /> : <StudioToolbar working={working} onCleared={cleared} jsBot={jsBot} />}
 
@@ -311,8 +324,11 @@ export function ChatTab({ project, jsBot, onPanel }: {
             </div>
           </div>
         )}
-        {messages.map((m) => <Fragment key={m.id}><MessageView m={m} projectId={pid} onPanel={onPanel} onOpenBot={openBot} onDraft={draft} onResolved={(id, saved, extra) =>
-          setMessages((prev) => prev.map((x) => (x.id === id && x.card ? { ...x, card: { ...x.card, ...extra, resolved: true, saved } } : x)))} /></Fragment>)}
+        {messages.map((m) => (m.kind === "todo" && m.id !== latestTodo ? null : <Fragment key={m.id}><MessageView m={m} projectId={pid} onPanel={onPanel} onOpenBot={openBot} onDraft={draft} onResolved={(id, saved, extra) =>
+          setMessages((prev) => prev.map((x) => (x.id === id && x.card ? { ...x, card: { ...x.card, ...extra, resolved: true, saved } } : x)))} />
+          {!working && m.id === lastOwner && <div className="flex justify-end -mt-2"><button type="button" onClick={() => draft(m.content)} className="text-[11px] text-ink-3 hover:text-ink">✎ Edit and send again</button></div>}
+          {!working && pid && m.id === lastAnswer && <AnswerActions m={m} send={(t) => void send(t, [])} retry={() => void retry()} />}
+        </Fragment>))}
         {working && liveText && (
           <div className="flex gap-3" aria-live="polite" aria-label="Kojy is writing">
             <span className="kj-face mt-0.5" style={{ width: 28, height: 28 }} aria-hidden="true" />
@@ -434,6 +450,12 @@ function StudioToolbar({ working, onCleared, jsBot }: { working: boolean; onClea
 function ChatToolbar({ project, working, onCleared, onIdeas }: { project: Project; working: boolean; onCleared: () => void; onIdeas: () => void }) {
   const utils = trpc.useUtils();
   const [showUndo, setShowUndo] = useState(false);
+  const [panel, setPanel] = useState<"search" | "memory" | null>(null);
+  useEffect(() => {
+    const open = () => setShowUndo(true);
+    window.addEventListener("kojy:undo", open);
+    return () => window.removeEventListener("kojy:undo", open);
+  }, []);
   const snapshots = trpc.projects.snapshots.useQuery({ id: project.id }, { enabled: showUndo });
   const [preview, setPreview] = useState<string | null>(null);
   const diff = trpc.projects.snapshotDiff.useQuery({ id: project.id, snapshotId: preview ?? "0" }, { enabled: showUndo && !!preview, retry: false });
@@ -459,10 +481,14 @@ function ChatToolbar({ project, working, onCleared, onIdeas }: { project: Projec
         <AiUsageCircle />
         <button className="text-ink-3 hover:text-ink disabled:opacity-40" disabled={working} onClick={onIdeas}>💡 Ideas</button>
         <WorkHistoryButton projectId={project.id} />
+        <button className="text-ink-3 hover:text-ink" onClick={() => setPanel((p) => (p === "search" ? null : "search"))} aria-expanded={panel === "search"}>🔍 Search</button>
+        <button className="text-ink-3 hover:text-ink" onClick={() => setPanel((p) => (p === "memory" ? null : "memory"))} aria-expanded={panel === "memory"}>🧠 What Kojy knows</button>
         <button className="text-ink-3 hover:text-ink disabled:opacity-40" disabled={working} onClick={() => setShowUndo((v) => !v)}>↶ Undo AI changes</button>
         <button className="text-ink-3 hover:text-ink disabled:opacity-40" disabled={working || clear.isPending}
           onClick={() => { if (window.confirm("Start a new chat? Kojy keeps what it learned about this bot and the work history.")) clear.mutate({ id: project.id }); }}>New chat</button>
       </div>
+      {panel === "search" && <ChatSearch projectId={project.id} onClose={() => setPanel(null)} />}
+      {panel === "memory" && <MemoryPanel projectId={project.id} onClose={() => setPanel(null)} />}
       {showUndo && (
         <div className="absolute right-4 top-full mt-1 z-10 w-[26rem] max-w-[calc(100vw-2rem)] max-h-[70vh] overflow-y-auto bg-white border border-line rounded-lg p-2 shadow-xl space-y-1"
           onKeyDown={(e) => { if (e.key === "Escape") setShowUndo(false); }}>
@@ -514,12 +540,114 @@ function ChatToolbar({ project, working, onCleared, onIdeas }: { project: Projec
  * *italic*, "- " and "1. " lists, "#" headings and [links](https://…).
  * Built from React elements — never raw HTML — and only http(s) links.
  */
+const PANEL = "absolute right-4 top-full mt-1 z-10 w-[28rem] max-w-[calc(100vw-2rem)] max-h-[70vh] overflow-y-auto bg-white border border-line rounded-lg p-3 shadow-xl space-y-2 text-xs";
+
+/** Step 22: find words in this bot's chat. */
+function ChatSearch({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+  const [q, setQ] = useState("");
+  const [asked, setAsked] = useState("");
+  const found = trpc.projects.chatSearch.useQuery({ id: projectId, q: asked }, { enabled: asked.length >= 2 });
+  return (
+    <div className={PANEL} role="dialog" aria-label="Search this chat" onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); setAsked(q.trim()); }}>
+        <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Words from an old message…" aria-label="Search words"
+          className="flex-1 border border-line-strong rounded-md px-2 py-1.5 text-sm" />
+        <button type="submit" disabled={q.trim().length < 2} className="px-3 rounded-md bg-co text-white disabled:opacity-40">Search</button>
+      </form>
+      {found.isFetching && <p className="text-ink-3">Searching…</p>}
+      {found.data?.length === 0 && <p className="text-ink-3">Nothing found for "{asked}".</p>}
+      <ul className="space-y-1.5">
+        {found.data?.map((r) => (
+          <li key={r.id} className="border border-line rounded-md px-2 py-1.5">
+            <p className="text-ink-3">{r.role === "user" ? "You" : "Kojy"} · {new Date(r.createdAt).toLocaleString()}</p>
+            <p className="text-ink-2">{r.snippet}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Step 22: the notes Kojy keeps about this bot (and all bots), to read and correct. */
+function MemoryPanel({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+  const utils = trpc.useUtils();
+  const list = trpc.projects.memories.useQuery({ id: projectId });
+  const done = () => void utils.projects.memories.invalidate({ id: projectId });
+  const save = trpc.projects.memorySave.useMutation({ onSuccess: () => { setEditing(null); setAdding(""); done(); } });
+  const remove = trpc.projects.memoryDelete.useMutation({ onSuccess: done });
+  const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
+  const [adding, setAdding] = useState("");
+  return (
+    <div className={PANEL} role="dialog" aria-label="What Kojy knows" onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+      <p className="text-ink-2">What Kojy keeps in mind about this bot. Fix a wrong note once here and Kojy stops assuming it. Notes you write are kept for good.</p>
+      {list.isLoading && <p className="text-ink-3">Loading…</p>}
+      {list.data?.length === 0 && <p className="text-ink-3">No notes yet. Kojy writes them as it learns about the bot.</p>}
+      {(save.error ?? remove.error) && <p className="text-red-700">{(save.error ?? remove.error)!.message}</p>}
+      <ul className="space-y-1.5">
+        {list.data?.map((n) => (
+          <li key={n.id} className="border border-line rounded-md px-2 py-1.5">
+            {editing?.id === n.id ? (
+              <form className="space-y-1" onSubmit={(e) => { e.preventDefault(); save.mutate({ id: projectId, memoryId: n.id, content: editing.text }); }}>
+                <textarea value={editing.text} onChange={(e) => setEditing({ id: n.id, text: e.target.value })} rows={3} aria-label="Note"
+                  className="w-full border border-line-strong rounded px-2 py-1 text-sm" maxLength={500} />
+                <div className="flex gap-2"><button type="submit" disabled={save.isPending} className="px-2 py-1 rounded bg-co text-white">Save</button>
+                  <button type="button" onClick={() => setEditing(null)} className="px-2 py-1 text-ink-3">Cancel</button></div>
+              </form>
+            ) : (
+              <div className="flex gap-2 items-start">
+                <p className="flex-1 text-ink-2">{n.content}<span className="block text-ink-3">{n.source === "owner" ? "written by you" : "Kojy's note"}{n.projectId === null ? " · for all your bots" : ""}</span></p>
+                <button type="button" className="text-ink-3 hover:text-ink" onClick={() => setEditing({ id: n.id, text: n.content })} aria-label="Edit note">✎</button>
+                <button type="button" className="text-ink-3 hover:text-red-700" aria-label="Delete note"
+                  onClick={() => { if (window.confirm("Delete this note? Kojy will no longer know it.")) remove.mutate({ id: projectId, memoryId: n.id }); }}>✕</button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (adding.trim().length >= 3) save.mutate({ id: projectId, content: adding.trim() }); }}>
+        <input value={adding} onChange={(e) => setAdding(e.target.value)} placeholder="Add a note, e.g. The room's currency is gold bars" aria-label="New note"
+          className="flex-1 border border-line-strong rounded-md px-2 py-1.5 text-sm" maxLength={500} />
+        <button type="submit" disabled={adding.trim().length < 3 || save.isPending} className="px-3 rounded-md bg-co text-white disabled:opacity-40">Add</button>
+      </form>
+    </div>
+  );
+}
+
+/** Step 22: quick buttons under Kojy's last answer. */
+function AnswerActions({ m, send, retry }: { m: Msg; send: (text: string) => void; retry: () => void }) {
+  const btn = "px-2 py-1 rounded-md border border-line text-[11.5px] text-ink-2 hover:text-ink hover:border-line-strong";
+  return (
+    <div className="flex flex-wrap gap-1.5 pl-10 -mt-1" role="group" aria-label="Quick actions">
+      <button type="button" className={btn} onClick={() => send("Run the bot and tell me if it starts properly.")}>▶ Run it</button>
+      <button type="button" className={btn} onClick={() => send("Test every command (test_all_commands) and tell me what fails.")}>🧪 Test it</button>
+      <button type="button" className={btn} onClick={() => send("Show me what you changed in your last request (show_changes).")}>Show the change</button>
+      <button type="button" className={btn} onClick={() => window.dispatchEvent(new Event("kojy:undo"))}>↶ Undo</button>
+      {m.ai && <button type="button" className={btn} onClick={retry} title={`Ask again; another AI than ${m.ai.label} answers`}>↻ Try again with another AI</button>}
+    </div>
+  );
+}
+
+/** Step 22: a code block with a Copy button. */
+function CodeBlock({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => void navigator.clipboard?.writeText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => undefined);
+  return (
+    <div className="relative group my-2">
+      <pre className="p-2 pr-14 bg-ink/[0.04] rounded text-xs overflow-x-auto font-mono">{code}</pre>
+      <button type="button" onClick={copy} aria-label="Copy code"
+        className="absolute top-1 right-1 px-1.5 py-0.5 rounded border border-line bg-white text-[11px] text-ink-2 hover:text-ink opacity-80 group-hover:opacity-100">
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
 function RichText({ text }: { text: string }) {
   const parts = text.split(/```(?:[\w+-]+)?\n?/);
   return (
     <>
       {parts.map((p, i) => i % 2
-        ? <pre key={i} className="my-2 p-2 bg-ink/[0.04] rounded text-xs overflow-x-auto font-mono">{p.replace(/\n$/, "")}</pre>
+        ? <CodeBlock key={i} code={p.replace(/\n$/, "")} />
         : <MarkdownBlocks key={i} text={p} />)}
     </>
   );

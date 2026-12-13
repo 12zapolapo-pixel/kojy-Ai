@@ -32,7 +32,7 @@ import { botHostProvider } from "@kojyai/shared/bothost";
 import { codeFingerprint, compareSnapshot, deleteSnapshot, describeReport, fingerprintChanges, isStartCommand, listFiles, normalizeNote, projectDir, readLogs, resolveInside, restoreSnapshot, snapshotProject } from "@kojyai/shared/projects";
 import type { Supervisor } from "../supervisor.js";
 import { createLogger } from "../logger.js";
-import { aiReadyAt, chat, configuredLanes, messageTokens, historyBudget, AiUnavailableError, RequestTooLargeError, type ChatMessage, type ChatResult, type ToolCall, type ToolSpec } from "./groq.js";
+import { aiReadyAt, chat, configuredLanes, messageTokens, providerCount, historyBudget, AiUnavailableError, RequestTooLargeError, type ChatMessage, type ChatResult, type ToolCall, type ToolSpec } from "./groq.js";
 import type { GitService } from "../git.js";
 import { changesSince } from "./codeTools.js";
 import { LOAD_TOOLS_SPEC, groupsFor, loadToolsResult, selectTools } from "./toolsets.js";
@@ -341,6 +341,15 @@ export class Agent {
     };
   }
 
+  /** The provider to leave out when the newest request is a "Try again with another AI" (only when there's another). */
+  private async retryAvoid(thread: string): Promise<string | undefined> {
+    const [last] = await this.db.select({ data: projectMessages.data }).from(projectMessages)
+      .where(and(eq(projectMessages.thread, thread), eq(projectMessages.role, "user"), eq(projectMessages.kind, "text")))
+      .orderBy(desc(projectMessages.id)).limit(1);
+    const avoid = (last?.data as { retry?: { avoid?: unknown } } | null)?.retry?.avoid;
+    return typeof avoid === "string" && providerCount() >= 2 ? avoid : undefined;
+  }
+
   private async add(scope: Pick<Scope, "thread" | "projectId"> & Partial<Pick<Scope, "key" | "orgId">>, role: string, content: string, kind = "text", data?: Record<string, unknown>): Promise<Row> {
     const [row] = await this.db.insert(projectMessages).values({ thread: scope.thread, projectId: scope.projectId, role, kind, content, data: data ?? null }).returning();
     if (scope.key && scope.orgId) this.nudge(scope.orgId, scope.key);
@@ -525,6 +534,8 @@ export class Agent {
     let denials = 0;
     /** A hand-off between AIs not yet shown to the owner (said with the next words they see). */
     let handoff: string | undefined;
+    /** Step 22: the owner asked to try again with another AI — the provider to leave out. */
+    const avoid = automated ? undefined : await this.retryAvoid(scope.thread);
     // Kojy's final answer, held back once while it reviews what it changed in this request.
     let review: { draft: string; note: string } | null = null;
     try {
@@ -549,6 +560,8 @@ export class Agent {
               ], tools, signal,
               // Planning the request and reviewing the result go to the strongest AI; the steps between to the fastest.
               job: step === 0 || review || denial !== null ? "think" : "work",
+              // "Try again with another AI": not the provider that answered last time (when there's another).
+              ...(avoid ? { preferNot: [avoid] } : {}),
               // Tools not sent this step, added on demand if the model calls one anyway.
               ...(smartTools ? { moreTools: [...allTools, LOAD_TOOLS_SPEC].filter((t) => !tools.includes(t)) } : {}),
               onWait: (sec, why) => void this.progress(uuid, `Waiting ${sec}s (${why})…`, scope.orgId),
@@ -586,7 +599,7 @@ export class Agent {
         }
         review = null;
         // Which AI wrote it (shown under the answer), and a hand-off since the last words the owner saw.
-        const ai = { ...(answer.label ? { label: answer.label } : {}), ...(handoff && message.content?.trim() ? { handoff } : {}) };
+        const ai = { ...(answer.label ? { label: answer.label, provider: answer.provider } : {}), ...(handoff && message.content?.trim() ? { handoff } : {}) };
         if (ai.handoff) handoff = undefined;
         await this.add(scope, "assistant", message.content ?? "", "text", calls.length || ai.label ? { ...(calls.length ? { toolCalls: calls } : {}), ...(ai.label ? { ai } : {}) } : undefined);
         if (!calls.length) {
@@ -696,6 +709,8 @@ export class Agent {
       // Report cards are for the owner (Kojy gets them as a tool result or a note); one posted by an upload
       // can also land between a step's call and its result, which no AI accepts.
       if (r.kind === "report" && r.role !== "tool") return null;
+      // A checklist made from an approved plan: Kojy gets it in its instructions (todoPrompt) instead.
+      if (r.kind === "todo" && r.role === "assistant") return null;
       if (r.role === "tool") {
         const d = (r.data ?? {}) as { toolCallId?: string; summary?: string };
         // An automatic fix's refusal, seen later in the owner's chat, is not a limit on what Kojy can do now.

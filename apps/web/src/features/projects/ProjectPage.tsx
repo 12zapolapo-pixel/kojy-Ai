@@ -268,6 +268,19 @@ export function ConsoleTab({ project, onAskKojy }: { project: Project; onAskKojy
     URL.revokeObjectURL(url);
   };
 
+  // Step 22: two sentences about an error, without starting a task.
+  const [explained, setExplained] = useState<{ ts: number; text?: string; error?: string } | null>(null);
+  const explain = async (l: LogLine) => {
+    setExplained({ ts: l.ts });
+    // The error with the traceback lines just before it.
+    const at = lines.indexOf(l);
+    const context = lines.slice(Math.max(0, at - 25), at + 1).filter((x) => x.stream === "stderr").map((x) => x.line).join("\n");
+    try {
+      const r = await trpcClient.projects.explainError.mutate({ id: project.id, text: context || l.line });
+      setExplained({ ts: l.ts, text: r.text });
+    } catch (e) { setExplained({ ts: l.ts, error: (e as Error).message }); }
+  };
+
   const ask = (l: LogLine, type: string) => {
     if (!onAskKojy) return;
     setAsked(l.ts);
@@ -300,6 +313,17 @@ export function ConsoleTab({ project, onAskKojy }: { project: Project; onAskKojy
                   className="ml-2 px-1.5 rounded border border-co/40 text-co-ink text-[10px] font-sans hover:bg-co/10 disabled:opacity-40 select-none">
                   {asked === l.ts ? "Asked ✓" : "Ask Kojy"}
                 </button>
+              )}
+              {ex && (
+                <button type="button" onClick={() => void explain(l)} disabled={explained?.ts === l.ts && !explained.text && !explained.error}
+                  className="ml-1 px-1.5 rounded border border-line-strong text-ink-2 text-[10px] font-sans hover:bg-ink/[0.05] disabled:opacity-40 select-none">
+                  Explain
+                </button>
+              )}
+              {explained?.ts === l.ts && (
+                <div role="note" className="my-1 px-2 py-1.5 rounded border border-line bg-white font-sans text-[12px] text-ink-2 whitespace-normal break-normal">
+                  {explained.text ?? (explained.error ? <span className="text-red-700">{explained.error}</span> : "Kojy is reading it…")}
+                </div>
               )}
             </div>
           );

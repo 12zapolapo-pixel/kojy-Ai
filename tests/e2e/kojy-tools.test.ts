@@ -9,7 +9,7 @@
  * a small discord.py bot. Skips unless KOJY_E2E=1 and the stack answers.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ApiClient, introDone, runScript, stackUp, testAccount, type ChatMessage } from "../helpers/liveStack.js";
+import { ApiClient, introDone, kojyIdle, lastMessageId, messagesAfter, runScript, stackUp, testAccount, type ChatMessage } from "../helpers/liveStack.js";
 
 const up = await stackUp();
 const test = up ? it : it.skip;
@@ -245,6 +245,65 @@ describe("the test room in the browser", () => {
     await roomSays(id, /"content":"hi there"/);
     await api.call("projects.testRoomStop", { id });
   }, 240_000);
+});
+
+describe("a better chat (step 22)", () => {
+  test("search finds an old answer", async () => {
+    if (!up) return;
+    const id = bots.highrise!;
+    await runScript(api, id, ["The magic word is xyzzy-42."]);
+    const found = await api.query<{ role: string; snippet: string }[]>("projects.chatSearch", { id, q: "xyzzy-42" });
+    expect(found.data.some((r) => r.role === "assistant" && r.snippet.includes("xyzzy-42"))).toBe(true);
+  }, 180_000);
+
+  test("what Kojy knows: add, correct and delete a note", async () => {
+    if (!up) return;
+    const id = bots.highrise!;
+    type Note = { id: number; content: string; source: string };
+    expect((await api.call("projects.memorySave", { id, content: "The currency is gold bars" })).error).toBeUndefined();
+    const note = (await api.query<Note[]>("projects.memories", { id })).data.find((n) => n.content === "The currency is gold bars")!;
+    expect(note.source).toBe("owner");
+    await api.call("projects.memorySave", { id, memoryId: note.id, content: "The currency is silver coins" });
+    expect((await api.query<Note[]>("projects.memories", { id })).data.find((n) => n.id === note.id)?.content).toBe("The currency is silver coins");
+    await api.call("projects.memoryDelete", { id, memoryId: note.id });
+    expect((await api.query<Note[]>("projects.memories", { id })).data.some((n) => n.id === note.id)).toBe(false);
+  });
+
+  test("Explain answers about a console error without starting a task", async () => {
+    if (!up) return;
+    const id = bots.highrise!;
+    const before = await lastMessageId(api, id);
+    const r = await api.call<{ text: string }>("projects.explainError", { id, text: "KeyError: 'coins'" });
+    expect(r.error).toBeUndefined();
+    expect(r.data.text.length).toBeGreaterThan(0);
+    expect(await messagesAfter(api, id, before)).toEqual([]);
+  });
+
+  test("try again with another AI asks the same request again", async () => {
+    if (!up) return;
+    const id = bots.highrise!;
+    await runScript(api, id, ["First answer."]);
+    const before = await lastMessageId(api, id);
+    expect((await api.call("projects.chatRetry", { id })).error).toBeUndefined();
+    await kojyIdle(api, id);
+    const after = await messagesAfter(api, id, before);
+    expect(after[0]?.role).toBe("user");
+    expect(after[0]?.content).toContain("First answer.");
+    expect(after.some((m) => m.role === "assistant" && m.kind === "text")).toBe(true);
+  }, 180_000);
+
+  test("an approved plan becomes the checklist", async () => {
+    if (!up) return;
+    const id = bots.highrise!;
+    const { all } = await runScript(api, id, [["propose_plan", { title: "A shop", steps: ["Add a shop command", "Test it"] }], "Waiting for your approval."]);
+    const plan = all.find((m) => m.kind === "plan")!;
+    expect(plan).toBeDefined();
+    const before = await lastMessageId(api, id);
+    expect((await api.call("projects.chatApprovePlan", { id, messageId: plan.id })).error).toBeUndefined();
+    await kojyIdle(api, id);
+    const todo = (await messagesAfter(api, id, before)).find((m) => m.kind === "todo") as (ChatMessage & { card?: { items?: { step: string; done?: boolean }[] } }) | undefined;
+    expect(todo?.card?.items).toEqual([{ step: "Add a shop command", done: false }, { step: "Test it", done: false }]);
+  }, 180_000);
 });
 
 describe("coverage", () => {

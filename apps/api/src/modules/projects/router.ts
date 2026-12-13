@@ -11,7 +11,7 @@
  */
 
 import { z } from "zod";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, or } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { randomUUID } from "node:crypto";
 import { router, permittedProc, adminProc } from "../../trpc.js";
@@ -537,6 +537,11 @@ export const projectsRouter = router({
       const steps = (data.card?.steps ?? []).map((st, i) => `${i + 1}. ${st}`).join("\n");
       await addToThread(ctx.db, `project:${project.id}`, project.id, "user", "event",
         `The owner approved the plan "${data.card?.title ?? ""}". Go ahead and build it${steps ? `:\n${steps}` : "."}`);
+      // Step 22: the plan becomes the checklist Kojy ticks off (update_todo) as it works.
+      if (data.card?.steps?.length) {
+        await ctx.db.insert(projectMessages).values({ thread: `project:${project.id}`, projectId: project.id, role: "assistant", kind: "todo",
+          content: `Checklist: 0 of ${data.card.steps.length} done`, data: { card: { items: data.card.steps.map((step) => ({ step, done: false })) } } });
+      }
       await control(project.uuid, "agent");
       return { success: true };
     }),
@@ -609,6 +614,77 @@ export const projectsRouter = router({
       count: r.count, firstSeenAt: r.firstSeenAt, lastSeenAt: r.lastSeenAt, attempts: r.attempts, retryAt: r.retryAt, watchUntil: r.watchUntil,
       timeline: (r.data?.timeline ?? []).slice(-8),
     }));
+  }),
+
+  /** Step 22: the owner's last request again, answered by an AI from another provider than last time. */
+  chatRetry: permittedProc("bots:update").input(projectId).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    if (project.agentState === "working") throw new TRPCError({ code: "CONFLICT", message: "Kojy is still working on it." });
+    const thread = `project:${project.id}`;
+    const recent = await ctx.db.select().from(projectMessages).where(eq(projectMessages.thread, thread)).orderBy(desc(projectMessages.id)).limit(200);
+    const ownerAt = recent.findIndex((r) => r.role === "user" && r.kind === "text");
+    const owner = recent[ownerAt];
+    if (!owner) throw new TRPCError({ code: "NOT_FOUND", message: "There's no request to try again." });
+    const answer = recent.slice(0, ownerAt).find((r) => r.role === "assistant" && r.kind === "text" && r.content.trim());
+    const provider = (answer?.data as { ai?: { provider?: string } } | null)?.ai?.provider;
+    const data: Record<string, unknown> = owner.data ?? {};
+    await ctx.db.insert(projectMessages).values({ thread, projectId: project.id, role: "user", kind: "text", content: owner.content, data: { ...data, ...(provider ? { retry: { avoid: provider } } : {}) } });
+    await control(project.uuid, "agent");
+    return { success: true };
+  }),
+
+  /** Step 22: find words in this bot's chat (the newest 30 matches). */
+  chatSearch: permittedProc("bots:read").input(projectId.extend({ q: z.string().trim().min(2).max(100) })).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const like = `%${input.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const rows = await ctx.db.select({ id: projectMessages.id, role: projectMessages.role, content: projectMessages.content, createdAt: projectMessages.createdAt })
+      .from(projectMessages)
+      .where(and(eq(projectMessages.projectId, project.id), eq(projectMessages.kind, "text"), inArray(projectMessages.role, ["user", "assistant"]), ilike(projectMessages.content, like)))
+      .orderBy(desc(projectMessages.id)).limit(30);
+    const lower = input.q.toLowerCase();
+    return rows.map((r) => {
+      const at = r.content.toLowerCase().indexOf(lower);
+      const from = Math.max(0, at - 60);
+      return { id: r.id, role: r.role, createdAt: r.createdAt, snippet: `${from > 0 ? "…" : ""}${r.content.slice(from, from + 200).replace(/\s+/g, " ")}${from + 200 < r.content.length ? "…" : ""}` };
+    });
+  }),
+
+  /** Step 22: what Kojy keeps in mind about this bot (its notes, and the ones for every bot), to read and correct. */
+  memories: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const m = schema.agentMemories;
+    return ctx.db.select({ id: m.id, content: m.content, source: m.source, pinned: m.pinned, projectId: m.projectId, createdAt: m.createdAt }).from(m)
+      .where(and(eq(m.orgId, project.orgId), or(eq(m.projectId, project.id), isNull(m.projectId)))).orderBy(asc(m.id));
+  }),
+  memorySave: permittedProc("bots:update").input(projectId.extend({ memoryId: z.number().int().optional(), content: z.string().trim().min(3).max(500) }))
+    .mutation(async ({ ctx, input }) => {
+      const project = await loadProject(ctx, input.id);
+      const m = schema.agentMemories;
+      if (input.memoryId === undefined) {
+        // Written by the owner: kept (pinned) and trusted over Kojy's own notes.
+        await ctx.db.insert(m).values({ orgId: project.orgId, projectId: project.id, content: input.content, source: "owner", pinned: true });
+      } else {
+        const done = await ctx.db.update(m).set({ content: input.content, source: "owner", pinned: true })
+          .where(and(eq(m.id, input.memoryId), eq(m.orgId, project.orgId), or(eq(m.projectId, project.id), isNull(m.projectId)))).returning({ id: m.id });
+        if (!done.length) throw new TRPCError({ code: "NOT_FOUND", message: "That note is gone." });
+      }
+      return { success: true };
+    }),
+  memoryDelete: permittedProc("bots:update").input(projectId.extend({ memoryId: z.number().int() })).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const m = schema.agentMemories;
+    await ctx.db.delete(m).where(and(eq(m.id, input.memoryId), eq(m.orgId, project.orgId), or(eq(m.projectId, project.id), isNull(m.projectId))));
+    return { success: true };
+  }),
+
+  /** Step 22: two sentences from Kojy about a console error, without starting a task. */
+  explainError: permittedProc("bots:read").input(projectId.extend({ text: z.string().trim().min(3).max(4000) })).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const limit = await checkRateLimit(getRedis(), String(project.id), { windowMs: 3_600_000, maxHits: 30, keyPrefix: "rl:project:explain" });
+    if (!limit.allowed) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Kojy explained many errors this hour — try again in a few minutes." });
+    const r = await askRunner<{ text?: string; error?: string }>(project.uuid, "explain", { text: input.text }, 60_000);
+    if (!r.text) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: r.error ?? "Kojy couldn't explain it right now." });
+    return { text: r.text };
   }),
 
   chatStop: permittedProc("bots:update").input(projectId).mutation(async ({ ctx, input }) => {

@@ -24,6 +24,7 @@ import type { PackageSiteStatus } from "./pipErrors.js";
 import { initSandbox, sandboxReport } from "./sandbox.js";
 import { Agent } from "./agent/agent.js";
 import { setUsageSink, syncJobOrders, testLanes } from "./agent/groq.js";
+import { explainError } from "./agent/explain.js";
 import { Terminals } from "./terminal.js";
 import { GitService } from "./git.js";
 import { Inspector } from "./inspect.js";
@@ -148,6 +149,7 @@ async function main(): Promise<void> {
       : verified.action === "git" ? git.handle(uuid, verified.payload)
       : verified.action === "inspect" ? inspector.handle(uuid, verified.payload)
       : verified.action === "testroom" ? testRooms.handle(uuid, verified.payload)
+      : verified.action === "explain" ? explainError(String(verified.payload?.text ?? "")).then((r) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify(r)))
       : verified.action === "aitest" ? testLanes().then((results) => redis.publish(`${RUNNER_REPLY_PREFIX}${String(verified.payload?.requestId)}`, JSON.stringify({ results })))
       : supervisor.handle(uuid, verified.action, verified.payload);
     target
