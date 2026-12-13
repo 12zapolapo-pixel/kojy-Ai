@@ -343,6 +343,28 @@ export function ConsoleTab({ project, onAskKojy }: { project: Project; onAskKojy
 
 // ── secrets ──────────────────────────────────────────────────────────────────
 
+/** Step 27: tokens written in the code, each with a one-click Move to Secrets. */
+function CodeTokens({ projectId, onMoved }: { projectId: string; onMoved: () => void }) {
+  const tokens = trpc.projects.codeTokens.useQuery({ id: projectId });
+  const utils = trpc.useUtils();
+  const move = trpc.projects.moveTokenToSecret.useMutation({ onSuccess: () => { void utils.projects.codeTokens.invalidate({ id: projectId }); onMoved(); } });
+  if (!tokens.data?.length) return null;
+  return (
+    <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2">
+      <p className="text-sm font-medium text-amber-900">Written in the code, where anyone who sees it can use it:</p>
+      {tokens.data.map((t) => (
+        <div key={`${t.file}:${t.line}`} className="flex items-center gap-2 text-xs">
+          <span className="text-ink-2 flex-1 min-w-0 truncate">{t.label} in <span className="font-mono">{t.file}:{t.line}</span> (<span className="font-mono">{t.preview}</span>)</span>
+          <button className="shrink-0 h-7 px-2.5 rounded-md bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-50" disabled={move.isPending}
+            onClick={() => move.mutate({ id: projectId, path: t.file, line: t.line })}>Move to Secrets as {t.name}</button>
+        </div>
+      ))}
+      {move.error && <p className="text-xs text-red-700">{move.error.message}</p>}
+      {move.data && <p className="text-xs text-emerald-700">Saved as {move.data.name}; the code now reads it from Secrets.</p>}
+    </div>
+  );
+}
+
 export function SecretsTab({ project }: { project: Project }) {
   const utils = trpc.useUtils();
   const [key, setKey] = useState("");
@@ -369,6 +391,7 @@ export function SecretsTab({ project }: { project: Project }) {
           Secrets reach your bot as environment variables (<span className="font-mono">os.environ["NAME"]</span>), like Replit Secrets.
           They're stored encrypted and never shown again. Restart the bot after changing them.
         </p>
+        <CodeTokens projectId={project.id} onMoved={() => { refresh(); setChanged(true); }} />
         {missing.length > 0 && (
           <p className="text-xs text-amber-700">Needed to connect: {missing.map((k) => <button key={k} className="font-mono underline mr-2" onClick={() => setKey(k)}>{k}</button>)}</p>
         )}

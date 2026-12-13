@@ -27,6 +27,7 @@ import { setUsageSink, syncJobOrders, testLanes } from "./agent/groq.js";
 import { explainError } from "./agent/explain.js";
 import { Terminals } from "./terminal.js";
 import { GitService } from "./git.js";
+import { startGitWatch } from "./gitWatch.js";
 import { Inspector } from "./inspect.js";
 import { TestRooms } from "./agent/testRoom.js";
 import { RUNNER_REPLY_PREFIX, TERM_IN_PREFIX } from "@kojyai/shared/projects";
@@ -163,6 +164,7 @@ async function main(): Promise<void> {
   // Step 19: the AI page's order of the AIs for each job.
   await syncJobOrders(redis);
   setInterval(() => void syncJobOrders(redis), 30_000).unref();
+  startGitWatch({ redis, git, check: (uuid, branch, message) => agent.checkPulled(uuid, branch, message) }); // step 27: Watch this branch
   log.info("Runner ready");
 
   // Heartbeat + host stats for the Infrastructure page (the runner sees the

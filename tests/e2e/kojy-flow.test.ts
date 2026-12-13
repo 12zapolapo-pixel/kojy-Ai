@@ -5,6 +5,7 @@
  * back. Skips unless KOJY_E2E=1 and the stack answers (see vitest.e2e.config.ts).
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { zipSync, strToU8 } from "fflate";
 import { ApiClient, runScript, stackUp, testAccount } from "../helpers/liveStack.js";
 
 const up = await stackUp();
@@ -82,5 +83,50 @@ describe("sign up → bot → Kojy edits → it runs", () => {
     expect(r.tools[0]!.content).toContain("hello from kojy e2e");
     const file = await api.query<{ content: string }>("projects.readFile", { id, path: "main.py" });
     expect(file.data.content).toContain("hello from kojy e2e");
+  });
+});
+
+describe("import from anywhere (step 27)", () => {
+  let rid = "";
+  afterAll(async () => { if (up && rid) await api.call("projects.delete", { id: rid }); });
+
+  test("a Replit bot uploads and runs with no manual edits", async () => {
+    const r = await api.call<{ id: string }>("projects.create", { name: "E2E Replit bot" });
+    expect(r.error).toBeUndefined();
+    rid = r.data.id;
+    const zip = zipSync({
+      ".replit": strToU8('run = "python3 main.py"\n'),
+      "main.py": strToU8("import time\nfrom keep_alive import keep_alive\nfrom replit import db\n\ndb['runs'] = db.get('runs', 0) + 1\nprint('replit bot runs', db['runs'], flush=True)\nkeep_alive()\nwhile True:\n    time.sleep(1)\n"),
+      "keep_alive.py": strToU8("from flask import Flask\nfrom threading import Thread\napp = Flask('')\n\ndef keep_alive():\n    Thread(target=lambda: app.run(host='0.0.0.0', port=8080)).start()\n"),
+      "requirements.txt": strToU8("replit\nflask\n"),
+    });
+    const upload = await api.call<{ entrypoint: string; importNotes: string[] }>("projects.uploadZip", { id: rid, zipBase64: Buffer.from(zip).toString("base64") });
+    expect(upload.error).toBeUndefined();
+    expect(upload.data.entrypoint).toBe("run: python main.py");
+    expect(upload.data.importNotes.join(" ")).toMatch(/keep_alive.*database/s);
+    const files = await api.query<{ path: string }[]>("projects.listFiles", { id: rid });
+    expect(files.data.map((f) => f.path)).not.toContain("keep_alive.py");
+
+    expect((await api.call("projects.start", { id: rid })).error).toBeUndefined();
+    await waitFor("the Replit bot to print", () => api.query<{ lines: { line: string }[] }>("projects.getLogs", { id: rid }).then((x) => x.data?.lines ?? []),
+      (lines) => lines.some((l) => l.line.includes("replit bot runs 1")), 180_000);
+    const saved = await api.query<{ content: string }>("projects.readFile", { id: rid, path: "data/replit_db.json" });
+    expect(JSON.parse(saved.data.content)).toEqual({ runs: 1 });
+    await api.call("projects.stop", { id: rid });
+  });
+
+  test("Move to Secrets takes a token out of the code", async () => {
+    const token = `ghp_${"A1b2".repeat(8)}`;
+    expect((await api.call("projects.writeFile", { id: rid, path: "config.py", content: `GITHUB_TOKEN = "${token}"\n` })).error).toBeUndefined();
+    const found = await api.query<{ file: string; line: number; name: string; preview: string }[]>("projects.codeTokens", { id: rid });
+    expect(found.data).toEqual([{ file: "config.py", line: 1, label: "a GitHub token", name: "GITHUB_TOKEN", preview: "ghp_…1b2" }]);
+    const moved = await api.call<{ name: string }>("projects.moveTokenToSecret", { id: rid, path: "config.py", line: 1 });
+    expect(moved.data?.name).toBe("GITHUB_TOKEN");
+    const file = await api.query<{ content: string }>("projects.readFile", { id: rid, path: "config.py" });
+    expect(file.data.content).toBe('import os\nGITHUB_TOKEN = os.environ["GITHUB_TOKEN"]\n');
+    const p = await api.query<{ secrets: { key: string }[] }>("projects.get", { id: rid });
+    expect(p.data.secrets.map((s) => s.key)).toContain("GITHUB_TOKEN");
+    expect(JSON.stringify(p.data)).not.toContain(token);
+    expect((await api.query<unknown[]>("projects.codeTokens", { id: rid })).data).toEqual([]);
   });
 });

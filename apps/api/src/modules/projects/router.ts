@@ -26,7 +26,7 @@ import { encryptApiKey, signBotControlMessage } from "@kojyai/shared/crypto";
 import {
   ProjectFileError, MAX_UPLOAD_BYTES, ensureProjectDir, removeProjectDir, listFiles, readProjectFile,
   writeProjectFile, deleteProjectPath, extractZip, detectEntrypoint, readLogs, cleanRelPath, removeSnapshots, listSnapshots, restoreSnapshot, BOT_TEMPLATES,
-  snapshotUnlessRecent, compareSnapshot, isPersistentData,
+  snapshotUnlessRecent, compareSnapshot, isPersistentData, applyImportFixes, codeFileMap, GIT_WATCH_KEY, findTokens, moveTokenOut,
   botArchive, listBotBackups, readBotBackup, restoreBotBackup, removeBotBackups,
 } from "@kojyai/shared/projects";
 import { stopRadio } from "../radio/routes.js";
@@ -252,6 +252,7 @@ export const projectsRouter = router({
     removeProjectDir(project.uuid);
     removeSnapshots(project.uuid);
     removeBotBackups(project.uuid);
+    await getRedis()?.hdel(GIT_WATCH_KEY, project.uuid).catch(() => undefined); // step 27: no watching a deleted bot
     await emitAuditLog(ctx.db, { orgId: project.orgId, actorId: ctx.user.id, actorType: "user", action: "project.delete", resourceType: "project", resourceId: project.uuid });
     return { success: true };
   }),
@@ -267,16 +268,18 @@ export const projectsRouter = router({
       // An upload replaces the code: keep the old version so it can be undone.
       files(() => snapshotUnlessRecent(project.uuid, "Before uploading new code", 0));
       const result = await filesAsync(() => extractZip(project.uuid, Buffer.from(input.zipBase64, "base64")));
+      // Step 27: Replit leftovers (keep_alive, Replit's database, its run line).
+      const fixed = files(() => applyImportFixes(project.uuid));
       let detected: string | null = null;
       if (!project.entrypoint) {
-        detected = detectEntrypoint(project.uuid);
+        detected = fixed.entrypoint ?? detectEntrypoint(project.uuid);
         if (detected) await ctx.db.update(botProjects).set({ entrypoint: detected }).where(eq(botProjects.id, project.id));
       } else {
         await ctx.db.update(botProjects).set({ updatedAt: new Date() }).where(eq(botProjects.id, project.id));
       }
-      await noteOwnerEdit(ctx.db, project.id, `The owner uploaded new code (${result.written} files). Files you read before may have changed: read them again.`);
+      await noteOwnerEdit(ctx.db, project.id, `The owner uploaded new code (${result.written} files). Files you read before may have changed: read them again.${fixed.notes.length ? ` KojyAI changed on import: ${fixed.notes.join(" ")}` : ""}`);
       reportAfterUpload(project.uuid);
-      return { ...result, entrypoint: detected ?? project.entrypoint };
+      return { ...result, entrypoint: detected ?? project.entrypoint, importNotes: fixed.notes };
     }),
 
   listFiles: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
@@ -466,6 +469,33 @@ export const projectsRouter = router({
       // A bot waiting on this (refused by Highrise, a missing secret) starts again with it now.
       await control(project.uuid, "secrets_changed").catch(() => undefined);
       return { success: true };
+    }),
+
+  /** Step 27: tokens written in the bot's code (where, which kind, a short preview — never the value). */
+  codeTokens: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    return files(() => Object.entries(codeFileMap(project.uuid)).flatMap(([rel, text]) => findTokens(rel, text)).slice(0, 20));
+  }),
+
+  /** Step 27: one click — saves the token as a secret and changes the code to read it from there. */
+  moveTokenToSecret: permittedProc("bots:update")
+    .input(projectId.extend({ path: relPath, line: z.number().int().min(1).max(1_000_000), name: z.string().trim().regex(/^[A-Za-z_][A-Za-z0-9_]{0,99}$/).optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const project = await loadProject(ctx, input.id);
+      const current = files(() => readProjectFile(project.uuid, input.path));
+      const found = findTokens(input.path, current.content).find((t) => t.line === input.line);
+      if (!found) throw new TRPCError({ code: "BAD_REQUEST", message: "There's no token on that line any more." });
+      const name = (input.name ?? found.name).toUpperCase();
+      if (RESERVED_KEYS.test(name)) throw new TRPCError({ code: "BAD_REQUEST", message: `${name} is set by KojyAI and can't be a secret.` });
+      const moved = moveTokenOut(current.content, input.line, name);
+      if (!moved) throw new TRPCError({ code: "BAD_REQUEST", message: "Couldn't change that line." });
+      files(() => snapshotUnlessRecent(project.uuid, "Before moving a token to Secrets", 0));
+      await saveSecret(ctx.db, project.id, name, moved.value);
+      files(() => writeProjectFile(project.uuid, input.path, moved.text));
+      await emitAuditLog(ctx.db, { orgId: project.orgId, actorId: ctx.user.id, actorType: "user", action: "project.secret_set", resourceType: "project", resourceId: project.uuid, afterState: { key: name, movedFrom: input.path } });
+      await noteOwnerEdit(ctx.db, project.id, `The owner moved a token out of ${input.path} into the secret ${name} (the code now reads os.environ["${name}"]).`);
+      await control(project.uuid, "secrets_changed").catch(() => undefined);
+      return { name };
     }),
 
   deleteSecret: permittedProc("bots:update").input(projectId.extend({ key: z.string().max(100) })).mutation(async ({ ctx, input }) => {

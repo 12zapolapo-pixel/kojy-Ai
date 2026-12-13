@@ -1076,6 +1076,28 @@ export class Agent {
     })().catch((err: unknown) => log.warn({ err, uuid }, "Report card failed"));
   }
 
+  /**
+   * Step 27 (Watch this branch): checks code just pulled from GitHub. Worse
+   * than before (more reds on the report card) → false, and the caller goes
+   * back. Better or the same → the card goes in the chat and a running bot
+   * restarts on the new code.
+   */
+  async checkPulled(uuid: string, branch: string, message: string): Promise<{ ok: boolean; reds: number; before: number }> {
+    const [project] = await this.db.select().from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
+    if (!project) return { ok: false, reds: 0, before: 0 };
+    const before = (await latestReport({ db: this.db }, project.id))?.report.reds ?? 0;
+    const { id, report } = await runReport(this.gateContext(project), "upload", runTool);
+    const where = { thread: `project:${project.id}`, projectId: project.id, key: uuid, orgId: project.orgId };
+    if (report.reds > before) {
+      await this.add(where, "assistant", `🔭 GitHub's ${branch} changed, but the new code made the report card worse (${report.reds} to fix, was ${before}), so the bot stays on the code it had. Pull it from the Git tab to take it anyway.`, "report", { card: { reportId: id, report } });
+      return { ok: false, reds: report.reds, before };
+    }
+    const running = this.supervisor.isRunning(uuid);
+    if (running) await this.supervisor.handle(uuid, "restart");
+    await this.add(where, "assistant", `🔭 ${message} The report card is ${report.reds ? `no worse (${report.reds} to fix)` : "green"}${running ? ", so the bot restarted on the new code" : ""}.`, "report", { card: { reportId: id, report } });
+    return { ok: true, reds: report.reds, before };
+  }
+
   /** A tool context for a bot, for KojyAI's own checks outside a chat (the test room). */
   async toolContext(uuid: string): Promise<ToolContext | null> {
     const [project] = await this.db.select().from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);

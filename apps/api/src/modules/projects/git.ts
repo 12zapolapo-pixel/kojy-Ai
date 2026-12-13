@@ -30,7 +30,7 @@ import { checkRateLimit, RATE_LIMITS } from "@kojyai/security";
 import { emitAuditLog } from "../../events/audit.js";
 import { decryptApiKey, encryptApiKey } from "@kojyai/shared/crypto";
 import {
-  ProjectFileError, detectEntrypoint, isSafeBranch, normalizeGitHubUrl, snapshotUnlessRecent,
+  GIT_WATCH_KEY, ProjectFileError, applyImportFixes, detectEntrypoint, type GitWatch, isSafeBranch, normalizeGitHubUrl, snapshotUnlessRecent,
   type GitReply, type GitRequest,
 } from "@kojyai/shared/projects";
 import { noteOwnerEdit } from "./chat.js";
@@ -95,7 +95,15 @@ export async function afterFilesChanged(db: any, project: ProjectRow, what: stri
 export async function importRepo(db: any, project: ProjectRow, url: string, branchName?: string): Promise<{ ok: boolean; message: string; entrypoint: string | null }> {
   const reply = await runGit(project.uuid, { op: "import", url, ...(branchName ? { branch: branchName } : {}) });
   if (!reply.ok) return { ok: false, message: reply.message, entrypoint: null };
-  const entrypoint = await afterFilesChanged(db, project, `The owner imported this bot from GitHub (${url.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "")}).`);
+  // Step 27: Replit leftovers (keep_alive, Replit's database, its run line).
+  let fixed: { entrypoint: string | null; notes: string[] } = { entrypoint: null, notes: [] };
+  // Never fails the import: the code still came over, Kojy can make these changes too.
+  try { fixed = applyImportFixes(project.uuid); } catch { /* files the API can't write (sandbox user's) */ }
+  if (fixed.entrypoint && !project.entrypoint) {
+    await db.update(botProjects).set({ entrypoint: fixed.entrypoint }).where(eq(botProjects.id, project.id));
+    project.entrypoint = fixed.entrypoint;
+  }
+  const entrypoint = await afterFilesChanged(db, project, `The owner imported this bot from GitHub (${url.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "")}).${fixed.notes.length ? ` KojyAI changed on import: ${fixed.notes.join(" ")}` : ""}`);
   return { ok: true, message: reply.message, entrypoint };
 }
 
@@ -221,6 +229,27 @@ export const gitRouter = router({
     const reply = unwrap(await runGit(project.uuid, { op: "pull", ...(input.branch ? { branch: input.branch } : {}) }));
     const entrypoint = await afterFilesChanged(ctx.db, project, "The owner pulled the latest code from GitHub.");
     return { ...reply, entrypoint };
+  }),
+
+  /** Step 27: Watch this branch — what's set and what happened last. */
+  watchState: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const raw = await getRedis()?.hget(GIT_WATCH_KEY, project.uuid);
+    return raw ? JSON.parse(raw) as GitWatch : null;
+  }),
+
+  /** Step 27: pull new commits by itself, kept only when the report card doesn't get worse. */
+  watch: permittedProc("bots:update").input(projectId.extend({ on: z.boolean(), branch })).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const redis = getRedis();
+    if (!redis) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Watching needs KojyAI's Redis, which isn't connected." });
+    if (!input.on) { await redis.hdel(GIT_WATCH_KEY, project.uuid); return { on: false }; }
+    const status = unwrap(await runGit(project.uuid, { op: "status" }, 30_000)).status;
+    if (!status?.remote) throw new TRPCError({ code: "BAD_REQUEST", message: "Link a GitHub repository first." });
+    const w: GitWatch = { branch: input.branch || status.branch || null, since: Date.now(), last: "Watching: checks every few minutes." };
+    await redis.hset(GIT_WATCH_KEY, project.uuid, JSON.stringify(w));
+    await emitAuditLog(ctx.db, { orgId: project.orgId, actorId: ctx.user.id, actorType: "user", action: "project.git_watch", resourceType: "project", resourceId: project.uuid, afterState: { branch: w.branch } });
+    return { on: true };
   }),
 
   commit: permittedProc("bots:update").input(projectId.extend({ message: z.string().trim().min(1).max(2000) })).mutation(async ({ ctx, input }) => {

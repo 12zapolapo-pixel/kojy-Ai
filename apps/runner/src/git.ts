@@ -91,6 +91,42 @@ export class GitService {
     }
   }
 
+  /** One operation at a time per bot (the same queue as execute). */
+  private async locked<T>(uuid: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(uuid) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(fn);
+    this.locks.set(uuid, run);
+    try { return await run; } finally { if (this.locks.get(uuid) === run) this.locks.delete(uuid); }
+  }
+
+  /**
+   * Step 27 (Watch this branch): fetches; when GitHub's branch moved (and isn't
+   * the commit that was turned down before), pulls it. Returns the commits.
+   */
+  async watchStep(uuid: string, branch: string | undefined, skip: string | null): Promise<{ before: string | null; after: string | null; remote: string | null; message: string }> {
+    return this.locked(uuid, async () => {
+      const ctx = await this.context(uuid);
+      await this.requireRemote(ctx);
+      const wanted = branch ? this.branch(branch, "main") : await this.remoteDefault(ctx);
+      const fetched = await this.git(ctx, ["fetch", "--prune", "origin"], NET_TIMEOUT_MS);
+      if (fetched.code !== 0) throw new GitUserError(netError("Fetching from GitHub", fetched.stderr, ctx.hasToken));
+      const head = async (ref: string) => { const r = await this.git(ctx, ["rev-parse", "--verify", "-q", ref]); return r.code === 0 ? r.stdout.trim() : null; };
+      const before = await head("HEAD");
+      const remote = await head(`refs/remotes/origin/${wanted}`);
+      if (!remote) throw new GitUserError(`GitHub has no branch "${wanted}".`);
+      const contained = before ? (await this.git(ctx, ["merge-base", "--is-ancestor", remote, before])).code === 0 : false;
+      if (remote === skip || contained) return { before, after: before, remote, message: "Already up to date." };
+      const message = await this.pull(ctx, wanted);
+      return { before, after: await head("HEAD"), remote, message };
+    });
+  }
+
+  /** Puts the bot's code back to a commit (after a watched pull made things worse). Saved data isn't in git. */
+  async resetTo(uuid: string, commit: string): Promise<void> {
+    if (!/^[0-9a-f]{40}$/.test(commit)) throw new GitUserError("Not a commit.");
+    await this.locked(uuid, async () => { await this.must(await this.context(uuid), ["reset", "-q", "--hard", commit], "Going back"); });
+  }
+
   private async run(uuid: string, req: GitRequest): Promise<GitReply> {
     const ctx = await this.context(uuid);
     switch (req.op) {

@@ -25,7 +25,7 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 import { botProjects } from "@kojyai/db/schema";
 import {
-  PROJECTS_DIR, databaseFile, listDatabases, listFiles, readLogs, writeQueryProblem, isPersistentData, MAX_EDIT_BYTES, resolveInside, cleanRelPath, projectDir, lineDiff,
+  PROJECTS_DIR, databaseFile, findTokens, listDatabases, listFiles, readLogs, writeQueryProblem, isPersistentData, MAX_EDIT_BYTES, resolveInside, cleanRelPath, projectDir, lineDiff,
 } from "@kojyai/shared/projects";
 import type { ToolSpec } from "./groq.js";
 import type { ToolContext, ToolResult } from "./tools.js";
@@ -221,20 +221,8 @@ const LINT_GROUPS: Record<string, { label: string; rules: string[] }> = {
 };
 
 /** Tokens written straight into the code (Discord, OpenAI/Groq-style keys, GitHub, Telegram, long hex like a Highrise token). */
-const TOKEN_PATTERNS: { label: string; re: RegExp }[] = [
-  { label: "a Discord bot token", re: /["'][MN][A-Za-z\d_-]{23,25}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,}["']/ },
-  { label: "an API key (sk-/gsk_…)", re: /["'](?:sk-|gsk_|sk_live_)[A-Za-z0-9_-]{20,}["']/ },
-  { label: "a GitHub token", re: /["'](?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{20,}["']/ },
-  { label: "a Telegram bot token", re: /["']\d{8,10}:[A-Za-z0-9_-]{35}["']/ },
-  { label: "a long secret-looking hex string (a Highrise token?)", re: /(?:token|key|secret|password)\w*\s*=\s*["'][a-f0-9]{48,}["']/i },
-];
-
 export function hardcodedTokens(rel: string, text: string): string[] {
-  const out: string[] = [];
-  text.split("\n").forEach((line, i) => {
-    for (const t of TOKEN_PATTERNS) if (t.re.test(line)) out.push(`- ${rel}:${i + 1}: ${t.label} is written in the code — move it to a secret (request_secrets) and read it with os.environ (TOKEN)`);
-  });
-  return out;
+  return findTokens(rel, text).map((t) => `- ${rel}:${t.line}: ${t.label} is written in the code — move it to a secret (request_secrets, or the owner's Move to Secrets button in the Secrets tab) and read it with os.environ (${t.name})`);
 }
 
 /**
