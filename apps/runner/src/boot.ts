@@ -114,7 +114,7 @@ async function main(): Promise<void> {
   // The owner's shells and the Git panel (both run as the project's sandbox user).
   const terminals = new Terminals(db, supervisor, redis);
   const git = new GitService(db, redis);
-  const inspector = new Inspector(db, redis); // the website's questions about a bot's code
+  const inspector = new Inspector(db, redis, (uuid, trigger) => agent.startReport(uuid, trigger)); // the website's questions about a bot's code
   agent.git = git; // Kojy's git tool
   await agent.resetStates();
   // Subscribe only once both connections are fully ready: a subscribe issued

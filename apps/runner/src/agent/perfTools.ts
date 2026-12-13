@@ -540,7 +540,7 @@ async function optimizeQuery(ctx: ToolContext, args: Args): Promise<ToolResult> 
 // ── bot_resources ────────────────────────────────────────────────────────────
 
 /** A process and its children, from /proc: pids. */
-function processTree(root: number): number[] {
+export function processTree(root: number): number[] {
   const parent = new Map<number, number>();
   for (const d of readdirSync("/proc")) {
     if (!/^\d+$/.test(d)) continue;
@@ -565,7 +565,7 @@ export function procStatus(pid: number): { rss: number; threads: number; name: s
   return { rss: Number(get("VmRSS")) * 1024, threads: Number(get("Threads")), name: get("Name") };
 }
 
-const rssOf = (pids: number[]) => pids.reduce((a, p) => { try { return a + procStatus(p).rss; } catch { return a; } }, 0);
+export const rssOf = (pids: number[]) => pids.reduce((a, p) => { try { return a + procStatus(p).rss; } catch { return a; } }, 0);
 
 /** Each bot's last measurement, to tell memory growth (a leak) from one check to the next. */
 const lastCheck = new Map<string, { at: number; rss: number; pid: number }>();

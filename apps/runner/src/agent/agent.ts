@@ -29,7 +29,7 @@ import type { Redis } from "ioredis";
 import { notifyUser, sendAlert, type Database } from "@kojyai/db";
 import { agentMemories, botHosts, botProjects, bots, projectMessages, projectSecrets } from "@kojyai/db/schema";
 import { botHostProvider } from "@kojyai/shared/bothost";
-import { codeFingerprint, compareSnapshot, deleteSnapshot, fingerprintChanges, isStartCommand, listFiles, normalizeNote, projectDir, readLogs, resolveInside, restoreSnapshot, snapshotProject } from "@kojyai/shared/projects";
+import { codeFingerprint, compareSnapshot, deleteSnapshot, describeReport, fingerprintChanges, isStartCommand, listFiles, normalizeNote, projectDir, readLogs, resolveInside, restoreSnapshot, snapshotProject } from "@kojyai/shared/projects";
 import type { Supervisor } from "../supervisor.js";
 import { createLogger } from "../logger.js";
 import { aiReadyAt, chat, configuredLanes, historyBudget, estimateTokens, AiUnavailableError, RequestTooLargeError, type ChatMessage, type ChatResult, type ToolCall, type ToolSpec } from "./groq.js";
@@ -44,6 +44,7 @@ import { MEMORY_TOOL_NAMES, MEMORY_TOOL_SPECS, recentWork, recentWorkPrompt, rec
 import { STUDIO_TOOL_SPECS, runStudioTool, studioSnapshot, type StudioContext } from "./studioTools.js";
 import { JS_TOOL_SPECS, runJsTool, type JsContext } from "./jsTools.js";
 import { runCheckups } from "./checkup.js";
+import { codeStamp, gateNote, latestReport, runReport } from "./report.js";
 import { FIXABLE, IncidentLedger, type Incident, type IncidentCategory, type IncidentPatch } from "../incidents.js";
 import { addRequirement, hasRequirement, isLocalModule, packageFor } from "../packages.js";
 import { checkFix, saveRegressionTest, type FixCheck, type FixEvent } from "./verifyFix.js";
@@ -72,9 +73,11 @@ const RESUME_DELAY_MS = 20_000;
 const RESUME_WITHIN_MS = 30 * 60_000;
 
 /** Tools that only look at something: an older result is outdated once the same look is repeated. */
-const LOOK_TOOLS = new Set(["read_file", "list_files", "search_code", "list_commands", "outline_file", "find_symbol", "inspect_package", "show_changes", "trace_error", "lint_code", "code_metrics", "type_check", "bot_resources", "get_logs", "find_emotes", "find_env_vars", "check_code", "work_log", "search_chat", "query_data", "room_activity"]);
+const LOOK_TOOLS = new Set(["read_file", "list_files", "search_code", "list_commands", "outline_file", "find_symbol", "inspect_package", "show_changes", "trace_error", "lint_code", "code_metrics", "type_check", "bot_resources", "get_logs", "find_emotes", "find_env_vars", "check_code", "report_card", "work_log", "search_chat", "query_data", "room_activity"]);
 /** …and these, whatever their arguments: the newest always says more. */
-const NEWEST_WINS = new Set(["get_logs", "check_code", "show_changes", "trace_error"]);
+/** Report cards Kojy is shown in one request at most (each runs every check). */
+const MAX_REPORT_GATES = 2;
+const NEWEST_WINS = new Set(["get_logs", "check_code", "report_card", "show_changes", "trace_error"]);
 
 function canonicalArgs(args: string): string {
   try {
@@ -175,6 +178,12 @@ interface Scope {
   capabilityNudge?: string;
   /** Before the owner's request is called done: what Kojy changed in it, to review once (null: nothing to review, or already reviewed). */
   review?(): string | null;
+  /**
+   * Before the owner's request is called done: the report card for the code as it is now, when this
+   * request changed it and no card was made for it yet (shown in the chat). The note for Kojy when it
+   * has red lines Kojy can fix; null when green, unchanged, or already asked twice in this request.
+   */
+  reportGate?(): Promise<string | null>;
   /** The bot's entrypoint now (bot chats only): what kind of bot it is decides some core tools. */
   entrypoint?(): string;
 }
@@ -193,7 +202,7 @@ export class Agent {
   private watching = new Map<string, { snapshotId: string; signature: string; tail: string[]; files: Record<string, string>; incidentId: number | null; survived?: CrashFix["survived"]; timer: NodeJS.Timeout }>();
   private again = new Set<string>();
   /** Per running request: whether its undo snapshot was taken (shared by all its parts). */
-  private runShared = new Map<string, { snapshotted: boolean; snapshotId?: string | undefined; reviewed?: boolean }>();
+  private runShared = new Map<string, { snapshotted: boolean; snapshotId?: string | undefined; reviewed?: boolean; gates?: number }>();
   /** Crashes that came in while Kojy was busy with the bot, by signature; fixed as soon as it's free. */
   private queuedCrash = new Map<string, Map<string, { streak: number; tail: string[]; context: CrashContext }>>();
   /** Every problem the bots had (shared with the supervisor). */
@@ -230,7 +239,7 @@ export class Agent {
     supervisor.onCodeRestored = (uuid, note) => void this.codeRestored(uuid, note).catch((err) => log.warn({ err, uuid }, "Could not note the restored code"));
     // Daily check-ups: look every hour for bots that are due.
     const tick = () => {
-      void runCheckups(this.db, (uuid) => void this.run(uuid), this.incidents).catch((err) => log.warn({ err }, "Check-ups failed"));
+      void runCheckups(this.db, (uuid) => void this.run(uuid), this.incidents, (p) => runReport(this.gateContext(p), "checkup", runTool)).catch((err) => log.warn({ err }, "Check-ups failed"));
       void this.incidents.prune();
     };
     setTimeout(tick, 60_000).unref();
@@ -384,6 +393,22 @@ export class Agent {
         shared.reviewed = true;
         return reviewText(project.uuid, shared.snapshotId);
       },
+      reportGate: async () => {
+        if (!shared.snapshotId || (shared.gates ?? 0) >= MAX_REPORT_GATES || process.env.KOJY_REPORT_GATE === "off") return null;
+        if (!reviewText(project.uuid, shared.snapshotId)) return null; // the request's changes were undone
+        const latest = await latestReport(ctx, project.id);
+        if (latest?.report.code === codeStamp(project.uuid)) return null; // a card for this code exists (Kojy ran it)
+        shared.gates = (shared.gates ?? 0) + 1;
+        await this.progress(project.uuid, "Checking everything (report card)…", project.orgId);
+        try {
+          const { id, report } = await runReport(ctx, "build", runTool);
+          await this.add({ thread: `project:${project.id}`, projectId: project.id, key, orgId: project.orgId }, "assistant", describeReport(report, { maxLines: 0 }).split("\n")[0]!, "report", { card: { reportId: id, report } });
+          return gateNote(report);
+        } catch (err) {
+          log.warn({ err, uuid: project.uuid }, "The report card after a change failed");
+          return null;
+        }
+      },
     };
   }
 
@@ -489,10 +514,13 @@ export class Agent {
         }
         denial = null;
         const draft = message.content ?? "";
-        if (!calls.length && !automated && !review && draft.trim() && !draft.trim().endsWith("?")) {
+        if (!calls.length && !automated && draft.trim() && !draft.trim().endsWith("?")) {
           // Done with code changes: one look over them before telling the owner (bugs a test didn't catch).
-          const changes = scope.review?.();
+          const changes: string | null | undefined = review ? null : scope.review?.();
           if (changes) { review = { draft, note: REVIEW_NOTE + changes }; continue; }
+          // Then the report card: done only when it's green, or each red line is explained.
+          const gate = await scope.reportGate?.();
+          if (gate) { review = { draft, note: gate }; continue; }
         }
         review = null;
         await this.add(scope, "assistant", message.content ?? "", "text", calls.length ? { toolCalls: calls } : undefined);
@@ -597,6 +625,9 @@ export class Agent {
       .map((r) => (r.data as { toolCallId?: string } | null)?.toolCallId ?? ""));
 
     const toMsg = (r: Row, full: boolean): ChatMessage | null => {
+      // Report cards are for the owner (Kojy gets them as a tool result or a note); one posted by an upload
+      // can also land between a step's call and its result, which no AI accepts.
+      if (r.kind === "report" && r.role !== "tool") return null;
       if (r.role === "tool") {
         const d = (r.data ?? {}) as { toolCallId?: string; summary?: string };
         // An automatic fix's refusal, seen later in the owner's chat, is not a limit on what Kojy can do now.
@@ -930,6 +961,22 @@ export class Agent {
     } catch (err) {
       log.warn({ err, uuid: project.uuid }, "Could not save a lesson");
     }
+  }
+
+  /**
+   * The report card, asked for by the website: "owner" (Checks tab → Test all) only fills the tab;
+   * "upload" (new code uploaded or pulled) also shows the card in the bot's chat.
+   */
+  startReport(uuid: string, trigger: "owner" | "upload"): void {
+    void (async () => {
+      const [project] = await this.db.select().from(botProjects).where(eq(botProjects.uuid, uuid)).limit(1);
+      if (!project) return;
+      const { id, report } = await runReport(this.gateContext(project), trigger, runTool);
+      if (trigger === "upload") {
+        const head = describeReport(report, { maxLines: 0 }).split("\n")[0]!;
+        await this.add({ thread: `project:${project.id}`, projectId: project.id, key: uuid, orgId: project.orgId }, "assistant", `Checked the new code. ${head}`, "report", { card: { reportId: id, report } });
+      }
+    })().catch((err: unknown) => log.warn({ err, uuid }, "Report card failed"));
   }
 
   /** A tool context for KojyAI's own checks (no undo snapshots: the fix took its own). */
@@ -1470,6 +1517,7 @@ function describeCall(name: string, args: Record<string, unknown>): string {
     case "search_code": return "Searching the code…";
     case "list_commands": return "Listing the bot's commands…";
     case "test_commands": return "Trying every command…";
+    case "report_card": return "Checking everything (report card)…";
     case "outline_file": return `Outlining${p}…`;
     case "find_symbol": return `Finding ${typeof args.name === "string" ? args.name.slice(0, 40) : "a name"} in the code…`;
     case "inspect_package": return `Looking up ${typeof args.target === "string" ? args.target.slice(0, 40) : "a library"}…`;

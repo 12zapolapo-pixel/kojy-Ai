@@ -7,6 +7,7 @@
 import { and, desc, eq, gt, lt } from "drizzle-orm";
 import { schema } from "../../db/client.js";
 import { getRedis } from "../../utils/redis.js";
+import type { BotReport } from "@kojyai/shared/report";
 
 const { projectMessages } = schema;
 
@@ -49,7 +50,7 @@ export async function listThread(db: any, thread: string, afterId: number | unde
           content: r.role === "tool" ? r.content.slice(0, 3000) : r.content,
           summary: d.summary ?? null, ok: d.ok ?? null, tool: d.name ?? null,
           diff: typeof d.diff === "string" ? d.diff.slice(0, 6000) : null,
-          card: (d.card ?? null) as null | (SecretCard & UiCard & PlanCard & TodoCard),
+          card: (d.card ?? null) as null | (SecretCard & UiCard & PlanCard & TodoCard & { report?: BotReport; reportId?: number }),
         };
       }),
   };

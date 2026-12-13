@@ -25,7 +25,7 @@ import { router, permittedProc } from "../../trpc.js";
 import { schema } from "../../db/client.js";
 import { resolveOrgId } from "../../utils/resolveOrgId.js";
 import { getRedis } from "../../utils/redis.js";
-import { askRunner } from "./runner.js";
+import { askRunner, reportAfterUpload } from "./runner.js";
 import { checkRateLimit, RATE_LIMITS } from "@kojyai/security";
 import { emitAuditLog } from "../../events/audit.js";
 import { decryptApiKey, encryptApiKey } from "@kojyai/shared/crypto";
@@ -87,6 +87,7 @@ export async function afterFilesChanged(db: any, project: ProjectRow, what: stri
   }
   await db.update(botProjects).set({ updatedAt: new Date() }).where(eq(botProjects.id, project.id));
   await noteOwnerEdit(db, project.id, `${what} Files you read before may have changed: read them again.`);
+  reportAfterUpload(project.uuid);
   return entrypoint;
 }
 

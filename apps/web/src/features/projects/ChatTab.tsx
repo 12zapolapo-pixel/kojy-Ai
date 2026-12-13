@@ -7,6 +7,7 @@
  */
 
 import { Fragment, useEffect, useRef, useState } from "react";
+import { ReportCard } from "./ChecksTab";
 import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
 import { trpc, trpcClient, type RouterOutputs } from "../../lib/trpc";
@@ -542,6 +543,14 @@ function MessageView({ m, projectId, onResolved, onPanel, onOpenBot, onDraft }: 
 
   if (m.role === "user" && m.kind === "text") {
     return <div className="flex justify-end"><div className="max-w-[86%] bg-co text-white rounded-2xl rounded-br-[4px] px-3.5 py-2.5 text-[15px] leading-relaxed [&_a]:text-white [&_a]:underline [&_code]:bg-white/15 [&_code]:text-white"><RichText text={m.content} /></div></div>;
+  }
+  if (m.kind === "report" && m.card?.report && projectId) {
+    return (
+      <div className="space-y-1">
+        {m.role !== "tool" && <p className="text-xs text-ink-3">{m.content.split("\n")[0]}</p>}
+        <ReportCard report={m.card.report} projectId={projectId} compact />
+      </div>
+    );
   }
   if (m.kind === "checkup") {
     return (

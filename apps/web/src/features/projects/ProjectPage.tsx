@@ -13,6 +13,7 @@ import Editor from "@monaco-editor/react";
 import { trpc, trpcClient, type RouterOutputs } from "../../lib/trpc";
 import { StatusBadge } from "./StatusBadge";
 import { ProblemsButton } from "./Problems";
+import { ChecksTab } from "./ChecksTab";
 import { RoomChip } from "./RoomChip";
 import { languageFor } from "./monaco";
 import { DataTab } from "./DataTab";
@@ -21,7 +22,7 @@ import { HostSection } from "./HostSection";
 
 type Project = RouterOutputs["projects"]["get"];
 type LogLine = RouterOutputs["projects"]["getLogs"]["lines"][number];
-type Tab = "chat" | "code" | "console" | "data" | "secrets" | "settings";
+type Tab = "chat" | "checks" | "code" | "console" | "data" | "secrets" | "settings";
 
 const input = "w-full bg-ink/[0.03] border border-line rounded-lg px-3 py-2 text-sm text-ink focus:outline-none focus:border-co/40";
 const primaryBtn = "inline-flex items-center gap-2 h-10 px-4 bg-co text-white text-[14.5px] font-semibold rounded-[10px] shadow-glow-primary hover:bg-co-press disabled:opacity-50 transition-colors";
@@ -48,7 +49,7 @@ export default function ProjectPage() {
     <div className="h-full flex flex-col min-h-0">
       <Header project={p} />
       <div className="flex gap-1 px-4 border-b border-line">
-        {(["chat", "code", "console", "data", "secrets", "settings"] as Tab[]).map((t) => (
+        {(["chat", "checks", "code", "console", "data", "secrets", "settings"] as Tab[]).map((t) => (
           <button key={t} onClick={() => setTab(t)}
             className={`px-3 py-2 text-sm capitalize border-b-2 -mb-px ${tab === t ? "border-co text-ink" : "border-transparent text-ink-3 hover:text-ink-2"}`}>
             {t}
@@ -57,6 +58,7 @@ export default function ProjectPage() {
       </div>
       <div className="flex-1 min-h-0">
         {tab === "chat" && <ChatTab project={p} />}
+        {tab === "checks" && <ChecksTab projectId={p.id} />}
         {tab === "code" && <CodeTab project={p} />}
         {tab === "console" && <ConsoleTab project={p} />}
         {tab === "data" && <DataTab projectId={p.id} hostLabel={p.hostServer ? p.host?.label ?? "its bot host" : null} />}

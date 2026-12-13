@@ -488,6 +488,11 @@ export class Supervisor {
     return this.procs.get(uuid)?.child.pid;
   }
 
+  /** When the bot's current run on this server started (undefined when it isn't running here). */
+  startedAtOf(uuid: string): number | undefined {
+    return this.procs.get(uuid)?.startedAt;
+  }
+
   isRunning(uuid: string): boolean {
     return this.procs.has(uuid) || this.hosts.isRunning(uuid);
   }

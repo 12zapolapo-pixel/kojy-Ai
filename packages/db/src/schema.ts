@@ -1124,3 +1124,23 @@ export interface IncidentData {
     resumed?: boolean;
   };
 }
+
+/**
+ * Report cards (apps/runner/src/agent/report.ts): one row per check of a
+ * bot. "running" while the checks run; the newest "done" one is the card on
+ * the Checks tab, and the ones before it are its history.
+ */
+export const botReports = pgTable("bot_reports", {
+  id:         serial("id").primaryKey(),
+  projectId:  integer("project_id").notNull(),
+  status:     varchar("status", { length: 10 }).default("running").notNull(),
+  trigger:    varchar("trigger", { length: 12 }).notNull(),
+  reds:       integer("reds").default(0).notNull(),
+  warns:      integer("warns").default(0).notNull(),
+  data:       jsonb("data").$type<Record<string, unknown>>(),
+  error:      varchar("error", { length: 400 }),
+  createdAt:  createdAt(),
+  finishedAt: ts("finished_at"),
+}, (t) => ({
+  projectIdx: index("bot_reports_project_idx").on(t.projectId, t.id),
+}));

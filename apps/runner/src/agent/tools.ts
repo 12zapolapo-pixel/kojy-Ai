@@ -21,6 +21,7 @@ import {
 import type { Supervisor } from "../supervisor.js";
 import { BOTCHECK, CODECHECK, DISCORDTEST, LAUNCHER } from "../supervisor.js";
 import { testAllCommands } from "./commandTests.js";
+import { runReport } from "./report.js";
 import { CommandListError } from "./commands.js";
 import { runRoomTest, normalizeEvents, chatToEvents, ROOM_EVENT_TYPES, type RoomEvent, type RoomTestResult } from "./mockRoom.js";
 import { captureAs, grantDir, sandboxUid, unsandboxedCommandsAllowed } from "../sandbox.js";
@@ -31,7 +32,7 @@ import { untrusted } from "./prompt.js";
 import { queryData, roomActivity } from "./dataTools.js";
 import type { GitService } from "../git.js";
 import { VENVS_DIR } from "../supervisor.js";
-import { entrypointProblem, isStartCommand, isPersistentData, describeCommandTests, type CommandTestReport } from "@kojyai/shared/projects";
+import { entrypointProblem, isStartCommand, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
 import { diagnoseDiscord, type CodeFile } from "./discord.js";
 import { applyEdit, applyEdits } from "./editing.js";
 import { fetchPublic } from "./webFetch.js";
@@ -141,6 +142,7 @@ export const TOOL_SPECS: ToolSpec[] = [
       moderator: { type: "boolean" },
     }, ["name", "expect"]),
   fn("run_saved_tests", "Run every saved test of this bot in the fake room and report which pass. Do this after changing code, so a feature that worked before still works."),
+  fn("report_card", "Every check at once (packages, code, Discord setup, secrets, every command, unfinished parts, health) as the report card the owner sees. Done means green."),
   fn("find_env_vars", "Find the environment variables (secrets/settings) the code reads, and which are already set."),
   fn("request_secrets", "Show the owner a form in the chat to add missing secrets. Ask for all missing ones at once, then stop and wait.",
     { secrets: { type: "array", items: { type: "object", properties: { name: str("ENV_NAME"), description: str("what it is and where to get it") }, required: ["name", "description"] } } }, ["secrets"]),
@@ -920,6 +922,17 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
           ok: failed.length === 0,
           output: clip(`${lines.join("\n")}${details ? `\n\nWhat went wrong:\n${details}` : ""}`, 10_000),
           summary: failed.length ? `Saved tests: ${failed.length} of ${results.length} failed` : `Saved tests: all ${results.length} passed`,
+        };
+      }
+
+      case "report_card": {
+        const { id, report } = await runReport(ctx, "kojy", runTool);
+        const reds = kojyReds(report);
+        const next = !report.reds ? "All green." : reds.length ? "Fix the red lines you can, test, and run report_card again; explain the ones only the owner can fix ([owner])." : "Every red line needs the owner: tell them exactly what to do.";
+        return {
+          ok: isGreen(report), output: clip(`${describeReport(report)}
+${next}`, 8000), cardKind: "report", card: { reportId: id, report },
+          summary: report.reds ? `Report card: ${report.reds} ❌${report.warns ? `, ${report.warns} ⚠` : ""}` : `Report card: all green${report.warns ? ` (${report.warns} ⚠)` : ""}`,
         };
       }
 

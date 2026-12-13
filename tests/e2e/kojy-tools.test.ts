@@ -59,6 +59,7 @@ const GROUPS: Group[] = [
       { tool: "list_files", match: /bot\.py/ },
       { tool: "list_commands", match: /!give <name> <amount> — bot\.py:\d+/ },
       { tool: "test_commands", match: /5 commands tried: 5 passed[\s\S]*✅ !give amy 1/ },
+      { tool: "report_card", match: /Report card: (all green|\d+ ❌)[\s\S]*Commands: . 5 ✅/ },
       { tool: "read_file", args: { path: "bot.py", start_line: 1, end_line: 15 }, match: /bot\.py/ },
       { tool: "search_code", args: { pattern: "DAILY_BONUS" }, match: /bot\.py:\d+/ },
       { tool: "write_file", args: { path: "helpers.py", content: "def double(n):\n    return n * 2\n" } },

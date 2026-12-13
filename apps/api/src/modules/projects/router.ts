@@ -34,8 +34,8 @@ import { listDatabases, describeDatabase, readTable } from "./data.js";
 import { listThread, addToThread, agentProgress, noteOwnerEdit } from "./chat.js";
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
-import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, type BotCommands } from "@kojyai/shared/projects";
-import { inspectBot } from "./runner.js";
+import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, type BotCommands, type BotReport } from "@kojyai/shared/projects";
+import { inspectBot, reportAfterUpload } from "./runner.js";
 import { HostApiError, botHostProvider } from "@kojyai/shared/bothost";
 
 /** Undo label for the owner's own edits; one snapshot per editing session of this length. */
@@ -242,6 +242,7 @@ export const projectsRouter = router({
     stopRadio(project.uuid);
     await ctx.db.delete(projectSecrets).where(eq(projectSecrets.projectId, project.id));
     await ctx.db.delete(schema.botIncidents).where(eq(schema.botIncidents.projectId, project.id));
+    await ctx.db.delete(schema.botReports).where(eq(schema.botReports.projectId, project.id));
     await ctx.db.delete(schema.botActivity).where(and(eq(schema.botActivity.source, "project"), eq(schema.botActivity.sourceId, project.id)));
     await ctx.db.delete(projectMessages).where(eq(projectMessages.projectId, project.id));
     await ctx.db.delete(schema.agentMemories).where(eq(schema.agentMemories.projectId, project.id));
@@ -274,6 +275,7 @@ export const projectsRouter = router({
         await ctx.db.update(botProjects).set({ updatedAt: new Date() }).where(eq(botProjects.id, project.id));
       }
       await noteOwnerEdit(ctx.db, project.id, `The owner uploaded new code (${result.written} files). Files you read before may have changed: read them again.`);
+      reportAfterUpload(project.uuid);
       return { ...result, entrypoint: detected ?? project.entrypoint };
     }),
 
@@ -314,6 +316,30 @@ export const projectsRouter = router({
    * the data already on the server (see extractZip).
    */
   /** Every command the bot answers, read from its code by the runner (nothing runs). */
+  /** The report card: the newest one, whether a check is running, and the history (newest first). */
+  report: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const rows = await ctx.db.select({ id: schema.botReports.id, status: schema.botReports.status, trigger: schema.botReports.trigger, reds: schema.botReports.reds, warns: schema.botReports.warns, createdAt: schema.botReports.createdAt })
+      .from(schema.botReports).where(eq(schema.botReports.projectId, project.id)).orderBy(desc(schema.botReports.id)).limit(20);
+    const fresh = Date.now() - 15 * 60_000;
+    const running = rows.some((r) => r.status === "running" && r.createdAt.getTime() > fresh);
+    const latest = rows.find((r) => r.status === "done");
+    const [full] = latest ? await ctx.db.select({ data: schema.botReports.data }).from(schema.botReports).where(eq(schema.botReports.id, latest.id)).limit(1) : [];
+    return {
+      running,
+      report: (full?.data ?? null) as BotReport | null,
+      history: rows.filter((r) => r.status === "done").map((r) => ({ id: r.id, trigger: r.trigger, reds: r.reds, warns: r.warns, at: r.createdAt })),
+    };
+  }),
+
+  /** "Test all": the runner makes a new card (about a minute); report shows it when it's done. */
+  runReport: permittedProc("bots:update").input(projectId).mutation(async ({ ctx, input }) => {
+    const project = await loadProject(ctx, input.id);
+    const limit = await checkRateLimit(getRedis(), String(project.id), { windowMs: 3_600_000, maxHits: 12, keyPrefix: "rl:project:report" });
+    if (!limit.allowed) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: `This bot was checked many times this hour — try again in ${Math.ceil((limit.retryAfter ?? 60) / 60)} min.` });
+    return inspectBot<{ started: boolean }>(project.uuid, "report", 15_000);
+  }),
+
   commands: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
     return inspectBot<BotCommands>(project.uuid, "commands");

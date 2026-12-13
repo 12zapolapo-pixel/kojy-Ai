@@ -36,8 +36,13 @@ export async function askRunner<T>(uuid: string, action: string, payload: Record
 type InspectReply<T> = { ok: true; data: T } | { ok: false; message: string };
 
 /** A read-only question about a bot's code (see apps/runner/src/inspect.ts). */
-export async function inspectBot<T>(uuid: string, op: "commands", timeoutMs = 30_000): Promise<T> {
-  const reply = await askRunner<InspectReply<T>>(uuid, "inspect", { op }, timeoutMs);
+export async function inspectBot<T>(uuid: string, op: "commands" | "report", timeoutMs = 30_000, extra: Record<string, unknown> = {}): Promise<T> {
+  const reply = await askRunner<InspectReply<T>>(uuid, "inspect", { ...extra, op }, timeoutMs);
   if (!reply.ok) throw new TRPCError({ code: "BAD_REQUEST", message: reply.message });
   return reply.data;
+}
+
+/** After new code (an upload, a GitHub pull or import): the runner checks it and puts the report card in the chat. Never fails the caller. */
+export function reportAfterUpload(uuid: string): void {
+  void inspectBot(uuid, "report", 15_000, { trigger: "upload" }).catch(() => undefined);
 }

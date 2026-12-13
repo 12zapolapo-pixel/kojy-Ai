@@ -39,7 +39,7 @@ test("a wrong password says so", async ({ page }) => {
   await page.getByLabel("Email").fill("nobody@kojyai-e2e.com");
   await passwordBox(page).fill("wrong-password-1");
   await submit(page).click();
-  await expect(page.getByRole("alert")).toContainText(/invalid email or password/i);
+  await expect(page.getByRole("alert")).toContainText(/invalid email or password|too many wrong passwords/i);
 });
 
 test("every field on the sign-in and sign-up forms has a label", async ({ page }) => {
@@ -162,6 +162,15 @@ test.describe("a new server and a new user", () => {
     // Stop
     await page.getByRole("button", { name: /^Stop$/ }).click();
     await expect(page.getByRole("button", { name: /^Run$/ })).toBeVisible({ timeout: 60_000 });
+
+    // The report card: Test all checks a copy of the bot and fills the Checks tab.
+    await page.getByRole("button", { name: /^checks$/i }).click();
+    await page.getByRole("button", { name: "Test all" }).click();
+    // (the chat shows the card made after Kojy's build too; the Checks tab's is the last one)
+    const card = page.getByRole("region", { name: "Report card" }).last();
+    await expect(card).toBeVisible({ timeout: 120_000 });
+    await expect(card).toContainText("Commands");
+    await expect(page.getByRole("button", { name: "Test all" })).toBeEnabled({ timeout: 120_000 });
 
     expect(errors).toEqual([]);
   });

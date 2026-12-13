@@ -36,9 +36,9 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; words
     words: /\b(errors?|crash\w*|bugs?|bugg\w*|broke\w*|fail\w*|traceback|exceptions?|disconnect\w*|offline|fix\w*|wrong|issues?|problems?|freez\w*|frozen|stuck|stopp?ed)\b|doesn.?t work|not work|isn.?t work|not respond|isn.?t answer|won.?t (start|connect|work|run)/,
   },
   testing: {
-    about: "testing: list_commands, test_commands, call_function, run_unit_tests, save_test, test_in_room, test_discord",
-    tools: ["list_commands", "test_commands", "call_function", "run_unit_tests", "save_test", "test_in_room", "test_discord"],
-    words: /\b(tests?|testing|verify)\b|try it|check (that )?it works|\b(what|which|list( all)?|all( the)?|every|my|its) (slash )?commands\b/,
+    about: "testing: list_commands, test_commands, report_card, call_function, run_unit_tests, save_test, test_in_room, test_discord",
+    tools: ["list_commands", "test_commands", "report_card", "call_function", "run_unit_tests", "save_test", "test_in_room", "test_discord"],
+    words: /\b(tests?|testing|verify)\b|try it|report card|health ?check|is it ready|check (that )?it works|\b(what|which|list( all)?|all( the)?|every|my|its) (slash )?commands\b/,
   },
   quality: {
     about: "code quality and speed: lint_code, code_metrics, type_check, profile_code, benchmark, bot_resources, format_code, optimize_query",
