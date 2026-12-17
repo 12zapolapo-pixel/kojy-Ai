@@ -98,13 +98,28 @@ export function ffmpeg(args: string[], opts: { input?: AsyncIterable<Buffer>; ti
   return new Promise((resolve, reject) => {
     const p = spawn(process.env.FFMPEG_BIN ?? "ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", ...args], { stdio: [opts.input ? "pipe" : "ignore", "ignore", "pipe"] });
     let err = "";
+    // Once ffmpeg is gone (finished, failed, missing or killed) the frames stop being made.
+    let ended = false;
     p.stderr!.on("data", (d: Buffer) => { err = (err + d.toString()).slice(-4000); });
     const timer = setTimeout(() => { p.kill("SIGKILL"); reject(new Error("ffmpeg took too long and was stopped.")); }, opts.timeoutMs ?? 300_000);
-    p.on("error", (e) => { clearTimeout(timer); reject(new Error(`ffmpeg isn't available: ${e.message}`)); });
-    p.on("close", (code) => { clearTimeout(timer); if (code === 0) resolve(err); else reject(new Error(`ffmpeg failed: ${err.trim().split("\n").slice(-3).join(" ")}`)); });
+    p.on("error", (e) => { ended = true; clearTimeout(timer); reject(new Error(`ffmpeg isn't available: ${e.message}`)); });
+    p.on("close", (code) => { ended = true; clearTimeout(timer); if (code === 0) resolve(err); else reject(new Error(`ffmpeg failed: ${err.trim().split("\n").slice(-3).join(" ")}`)); });
     if (opts.input) {
       p.stdin!.on("error", () => undefined);
-      void (async () => { try { for await (const chunk of opts.input!) if (!p.stdin!.write(chunk)) await new Promise((r) => p.stdin!.once("drain", r)); } finally { p.stdin!.end(); } })();
+      // Never let a failure while making frames (e.g. the browser closed after
+      // ffmpeg stopped) escape: unhandled, it ended the whole runner and every bot.
+      void (async () => {
+        try {
+          for await (const chunk of opts.input!) {
+            if (ended) break;
+            if (!p.stdin!.write(chunk)) await new Promise<void>((r) => { p.stdin!.once("drain", () => r()); p.once("close", () => r()); });
+          }
+        } catch (e) {
+          if (!ended) { p.kill("SIGKILL"); reject(new Error(`Making the video's frames failed: ${(e as Error).message}`)); }
+        } finally {
+          try { p.stdin!.end(); } catch { /* already closed */ }
+        }
+      })();
     }
   });
 }
