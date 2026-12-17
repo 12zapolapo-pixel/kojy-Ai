@@ -144,7 +144,7 @@ let busy: Promise<unknown> = Promise.resolve();
 export function withBrowser<T>(projectRoot: string, fn: (s: BrowserSession) => Promise<T>, timeoutMs = 120_000): Promise<T> {
   const run = async (): Promise<T> => {
     const exe = chromiumPath();
-    if (!exe) throw new BrowserUnavailable("No browser is installed on this server (the runner image needs Chromium: set KOJY_CHROMIUM to its path).");
+    if (!exe) throw new BrowserUnavailable("The browser is turned off on this server to save memory, so this tool can't run here. Carry on without it (tell the owner if they asked for it). To turn it on, set KOJY_CHROMIUM to a Chromium path.");
     const { chromium } = await import("playwright-core");
     const ports = new Set<number>();
     const proxy = await startEgressProxy(ports);
