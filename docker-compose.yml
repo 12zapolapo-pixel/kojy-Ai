@@ -96,6 +96,9 @@ services:
     build: { context: ., target: runner }
     image: kojyai-runner
     restart: unless-stopped
+    # A tiny init as PID 1 reaps leftover processes (Chromium's helpers, bots'
+    # children) that would otherwise pile up as zombies under node.
+    init: true
     env_file: .env
     environment: *node-env
     volumes:

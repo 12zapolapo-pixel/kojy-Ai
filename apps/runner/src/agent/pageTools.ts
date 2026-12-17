@@ -261,7 +261,7 @@ export async function runPageTool(name: string, args: Args, ctx: ToolContext): P
       } satisfies ToolResult;
     });
   } catch (err) {
-    if (err instanceof BrowserUnavailable) return { ok: false, output: err.message, summary: "No browser on this server" };
+    if (err instanceof BrowserUnavailable) return { ok: false, output: err.message, summary: "Browser not available right now" };
     return { ok: false, output: `The browser step failed: ${(err as Error).message}`, summary: "Screenshot failed" };
   }
 }

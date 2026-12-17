@@ -155,6 +155,35 @@ describe("a bot's nightly copy", () => {
     expect(b.listBotBackups(OTHER)).toHaveLength(0);
     expect(b.listBotBackups(BOT).length).toBeGreaterThan(0);
   });
+
+  // A bot with an 869 MB .npm cache made the nightly copy read ~1 GB into
+  // memory and took the whole server down, every night and every restart.
+  it("leaves package caches out of the copy", async () => {
+    const CACHED = "33333333-2222-4333-8444-555555555555";
+    const big = path.join(root, "projects", CACHED);
+    for (const cache of [".npm/_cacache/content-v2", ".npm-global/lib", ".pnpm-store/v3"]) {
+      mkdirSync(path.join(big, cache), { recursive: true });
+      writeFileSync(path.join(big, cache, "blob"), "x".repeat(1000));
+    }
+    writeFileSync(path.join(big, "main.py"), "print('hi')\n");
+    const { entries, meta } = await b.botArchiveEntries(CACHED);
+    expect(Object.keys(entries)).toEqual(["main.py"]);
+    expect(meta.skipped).toEqual([]);
+    rmSync(big, { recursive: true, force: true });
+  });
+
+  it("caps one bot's copy: the biggest files go first, the bot's data last", () => {
+    const files = [
+      { path: "bot.py", size: 10 },
+      { path: "assets/video.mp4", size: 80 },
+      { path: "assets/logo.png", size: 30 },
+      { path: "data/players.json", size: 40 },
+      { path: "bot.db", size: 50 },
+    ];
+    expect([...b.overBudget(files, 1000)]).toEqual([]);
+    // 100 bytes: data/ and bot.db (90) are kept first, then bot.py (10).
+    expect([...b.overBudget(files, 100)].sort()).toEqual(["assets/logo.png", "assets/video.mp4"]);
+  });
 });
 
 describe("the worker's nightly run", () => {
