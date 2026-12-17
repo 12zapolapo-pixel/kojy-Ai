@@ -181,6 +181,7 @@ const GROUPS: Group[] = [
       { tool: "screenshot", args: { file: "site/index.html", show_owner: false, look: false }, ok: null, match: /\S/ },
       { tool: "record_page", args: { file: "site/index.html", seconds: 2, show_owner: false }, ok: null, match: /\S/ },
       { tool: "video_kit", match: /scene/ },
+      { tool: "video_frames", args: { times: [0.5, 3] }, ok: null, match: /\S/ },
       { tool: "render_video", args: { preview: true, seconds: 1, show_owner: false }, ok: null, match: /\S/ },
       { tool: "image_search", args: { query: "mountain lake", count: 2 }, ok: null, match: /\S/ },
       { tool: "download_image", args: { url: "https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png", view: false }, ok: null, match: /\S/ },

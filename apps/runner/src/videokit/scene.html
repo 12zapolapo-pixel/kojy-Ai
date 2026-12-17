@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scene</title>
+<!-- Fonts: real ones (design_direction gives a pair). They are loaded before frame 1. -->
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600..800&family=Inter:wght@400;600&display=swap">
+<style>
+  :root { --sky1:#1b1240; --sky2:#6b2c6e; --sky3:#f08a5d; --ink:#fff7ef; --accent:#ff5c8a; --far:#3a1f52; --near:#150b24; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 100vw; height: 100vh; overflow: hidden; background: #000; color: var(--ink); font-family: Inter, system-ui, sans-serif; }
+  #stage { position: absolute; inset: 0; overflow: hidden; }
+  .shot { position: absolute; inset: 0; overflow: hidden; }
+  .layer { position: absolute; inset: -6%; transform-origin: 50% 60%; }
+  .fx { position: absolute; inset: 0; pointer-events: none; }
+  svg.full { position: absolute; inset: 0; width: 100%; height: 100%; }
+  /* shot 1 */
+  #s1 .sky { background: linear-gradient(180deg, var(--sky1) 0%, var(--sky2) 55%, var(--sky3) 100%); }
+  #s1 .sun { position: absolute; left: 58%; top: 52%; width: 22vh; height: 22vh; border-radius: 50%; background: radial-gradient(circle, #fff6d8 0 35%, #ffb36b 60%, transparent 72%); filter: blur(2px); }
+  /* shot 2 */
+  #s2 .sky { background: linear-gradient(180deg, #24123f, #8a3a5e 70%, #f39a63); }
+  /* shot 3 */
+  #s3 { display: grid; place-content: center; text-align: center; background: radial-gradient(60% 60% at 50% 45%, #3a1650, #0d0614 75%); }
+  #s3 h1 { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: clamp(48px, 8.5vw, 150px); line-height: 1; letter-spacing: -.03em; text-shadow: 0 0 40px color-mix(in oklab, var(--accent) 60%, transparent); }
+  #title .c, #sub { opacity: 0; } /* hidden until the timeline reveals them */
+  #s3 p { margin-top: 2.4vh; font-size: clamp(20px, 2.2vw, 38px); letter-spacing: .35em; text-transform: uppercase; color: #ffd0a8; }
+</style></head>
+<body>
+<div id="stage">
+
+  <!-- SHOT 1: wide establishing shot, layers in depth (parallax) -->
+  <section class="shot" id="s1">
+    <div class="layer sky" id="s1-sky"><div class="sun" id="sun"></div></div>
+    <svg class="layer full" id="s1-far" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMax slice">
+      <path fill="var(--far)" d="M0 760h120v-90h80v60h110v-160h90v120h140v-60h70v140h160v-210h100v170h120v-80h150v110h130v-150h90v120h180v-70h110v1000H0z"/>
+    </svg>
+    <svg class="layer full" id="s1-near" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMax slice">
+      <path fill="var(--near)" d="M0 880h200v-140h140v90h160v-220h120v260h200v-120h130v150h220v-260h150v200h180v-90h210v140h210v1000H0z"/>
+    </svg>
+    <div class="fx" id="s1-fx"></div>
+  </section>
+
+  <!-- SHOT 2: closer, a flag that bends in the wind + petals -->
+  <section class="shot" id="s2">
+    <div class="layer sky"></div>
+    <svg class="layer full" id="s2-pole" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+      <rect x="955" y="300" width="14" height="780" rx="6" fill="#120a1c"/>
+      <path id="flag" fill="var(--accent)" stroke="#2a0f24" stroke-width="3"/>
+    </svg>
+    <div class="fx" id="s2-fx"></div>
+    <div class="fx" id="s2-lines"></div>
+  </section>
+
+  <!-- SHOT 3: end card -->
+  <section class="shot" id="s3">
+    <h1 id="title">Your big idea</h1>
+    <p id="sub">One line that matters</p>
+  </section>
+
+</div>
+<script src="anime.min.js"></script>
+<script src="kit.js"></script>
+<script>
+  // Shot timing (seconds). Each shot is one idea; transitions overlap the cut.
+  kit.film({
+    duration: 8,
+    setup(stage, k) {
+      k.shots([
+        { el: '#s1', start: 0 },
+        { el: '#s2', start: 2.6, in: 'whip' },
+        { el: '#s3', start: 5.6, in: 'flash' },
+      ], stage);
+      // Shot 1: slow camera drift — far layers move less than near ones.
+      k.parallax([{ el: '#s1-sky', depth: .15 }, { el: '#s1-far', depth: .45 }, { el: '#s1-near', depth: 1 }],
+        { from: 0, to: 3.2, x: [60, -120], zoom: [1, 1.06] });
+      k.glow('#sun', { base: .95, amp: .05, scale: .03 });
+      k.particles('#s1-fx', { kind: 'dust', count: 40, wind: 25, from: 0, to: 3.2, opacity: .6 });
+      // Shot 2: the flag streams out as the wind picks up, petals fly, then speed lines + shake.
+      k.ribbon('#flag', { x: 969, y: 320, length: 420, width: 150, angle: 0, taper: .15, amp: 22, waves: 1.1,
+        wind: (t) => k.ramp(t, 2.6, 4.6, .25, 1) });
+      k.particles('#s2-fx', { kind: 'petals', count: 46, wind: (t) => k.ramp(t, 2.6, 4.6, 60, 380), fall: 50, from: 2.3, to: 6 });
+      k.speedLines('#s2-lines', { from: 4.6, to: 5.7, count: 80 });
+      k.shake('#s2', { from: 4.6, to: 5.6, amp: 16 });
+    },
+    build(tl, k) {
+      // Text with anime.js: words rise in, staggered; the subtitle follows.
+      const words = k.split('#title', 'words');
+      tl.add(words, { opacity: [0, 1], y: ['0.6em', '0em'], filter: ['blur(10px)', 'blur(0px)'], duration: 900, delay: anime.stagger(110) }, k.ms(6.0))
+        .add('#sub', { opacity: [0, 1], letterSpacing: ['.8em', '.35em'], duration: 1200, ease: 'outQuart' }, k.ms(6.5));
+    },
+    frame(t, k) {
+      // Anything else that depends on t: here a slow push-in on shot 2.
+      document.querySelector('#s2-pole').style.transform = `scale(${1 + k.at(t, 2.6, 5.6, 'inOut') * .08})`;
+    },
+  });
+</script>
+</body></html>

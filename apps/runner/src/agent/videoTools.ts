@@ -19,7 +19,10 @@
  * automatically, so either way every frame is exact.
  */
 
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { cleanRelPath, projectDir } from "@kojyai/shared/projects";
 import type { Page } from "playwright-core";
@@ -38,6 +41,20 @@ export const VIDEO_TOOL_SPECS: ToolSpec[] = [
       name: "video_kit",
       description: "FIRST step of any video made with code (intro, ad, explainer, animated story, data video, social clip): writes video/kit.js (timeline, easing, text reveals, camera moves, counters) and a starter video/scene.html, and returns the rules that make a video look professionally made. Then write the scenes, render_video, and review the contact sheet.",
       parameters: { type: "object", properties: { reset: { type: "boolean", description: "overwrite video/scene.html with the starter (default: only if missing)" } } },
+    },
+  },
+  {
+    type: "function", function: {
+      name: "video_frames",
+      description: "Look at a video scene at chosen moments WITHOUT rendering the video (a few seconds): one picture of up to 12 frames, each labelled with its time. Use it on every transition and big move while building, to see what the viewer will see before render_video.",
+      parameters: {
+        type: "object", properties: {
+          scene: str("project path of the scene page, default video/scene.html"),
+          times: { type: "array", items: { type: "number" }, description: "seconds to look at, e.g. [0.5, 2.4, 2.6, 2.8, 5.6] (max 12)" },
+          count: { type: "integer", description: "instead of times: this many frames spread over the whole scene (default 8, max 12)" },
+          width: { type: "integer", description: "default 1920" }, height: { type: "integer", description: "default 1080 (1080×1920 for vertical)" },
+        },
+      },
     },
   },
   {
@@ -61,127 +78,36 @@ export const VIDEO_TOOL_SPECS: ToolSpec[] = [
   },
 ];
 
-/** The toolkit written to video/kit.js. Plain browser JS, no dependencies. */
-export const KIT_JS = `/* KojyAI video kit — a timeline you can seek: kit.run({duration, setup(stage), update(t, kit)}).
-   Rendering sets the time for every frame (window.__seek), so motion is exact. Never use setTimeout/rAF/Date.now for animation. */
-(() => {
-  const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
-  const lerp = (a, b, p) => a + (b - a) * p;
-  const map = (t, t0, t1) => clamp((t - t0) / (t1 - t0));
-  const ease = {
-    linear: (p) => p,
-    inOut: (p) => (p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2),
-    out: (p) => 1 - Math.pow(1 - p, 3),
-    outQuart: (p) => 1 - Math.pow(1 - p, 4),
-    outExpo: (p) => (p === 1 ? 1 : 1 - Math.pow(2, -10 * p)),
-    in: (p) => p * p * p,
-    back: (p) => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2); },
-    spring: (p) => (p === 0 || p === 1 ? p : 1 - Math.pow(2, -9 * p) * Math.cos(p * 10 * Math.PI / 3 * 1.2) * 1),
-  };
-  /** Progress 0..1 of t between t0 and t1, eased. */
-  const at = (t, t0, t1, e = 'out') => (typeof e === 'function' ? e : ease[e] || ease.out)(map(t, t0, t1));
-
-  /** Splits an element's text into <span class="c"> per char (or word) and returns them. */
-  function split(el, by = 'chars') {
-    const text = el.textContent; el.textContent = '';
-    const parts = by === 'words' ? text.split(/(\\s+)/) : [...text];
-    return parts.map((p) => {
-      if (/^\\s+$/.test(p)) { el.appendChild(document.createTextNode(' ')); return null; }
-      const sp = document.createElement('span'); sp.className = 'c'; sp.textContent = p; sp.style.display = 'inline-block'; el.appendChild(sp); return sp;
-    }).filter(Boolean);
+/**
+ * The kit's files: src/videokit/{kit.js,scene.html} (dist/videokit once built)
+ * and anime.js 4 (MIT) from node_modules, copied into the project's video/
+ * folder so a render needs no network.
+ */
+const here = path.dirname(fileURLToPath(import.meta.url));
+function kitFile(name: string): string {
+  for (const dir of [path.join(here, "videokit"), path.join(here, "../videokit")]) {
+    const f = path.join(dir, name);
+    if (existsSync(f)) return readFileSync(f, "utf8");
   }
-  /** Staggered reveal of split pieces: each rises, un-blurs and fades in. start/step in seconds. */
-  function reveal(pieces, t, start, { step = 0.04, dur = 0.7, rise = 0.5, blur = 8, e = 'outExpo' } = {}) {
-    pieces.forEach((el, i) => {
-      const p = at(t, start + i * step, start + i * step + dur, e);
-      el.style.opacity = p; el.style.transform = 'translateY(' + (1 - p) * rise + 'em)'; el.style.filter = blur ? 'blur(' + (1 - p) * blur + 'px)' : 'none';
-    });
-  }
-  /** Fade/slide one element in between t0 and t1 and (optionally) out between o0 and o1. */
-  function show(el, t, t0, t1, o0, o1, { y = 24, scale = 1 } = {}) {
-    const pin = at(t, t0, t1, 'outExpo'); const pout = o0 == null ? 0 : at(t, o0, o1, 'in');
-    const p = pin * (1 - pout);
-    el.style.opacity = p; el.style.transform = 'translateY(' + ((1 - pin) * y - pout * y * .5) + 'px) scale(' + lerp(scale, 1, pin) + ')';
-    el.style.visibility = p <= 0.001 ? 'hidden' : 'visible';
-  }
-  /** Slow camera move on the stage: from/to = {x, y, scale, rotate}. */
-  function camera(stage, t, t0, t1, from, to, e = 'inOut') {
-    const p = at(t, t0, t1, e); const v = (k, d) => lerp((from[k] ?? d), (to[k] ?? d), p);
-    stage.style.transform = 'translate(' + v('x', 0) + 'px,' + v('y', 0) + 'px) scale(' + v('scale', 1) + ') rotate(' + v('rotate', 0) + 'deg)';
-  }
-  /** Number that counts up with an ease; returns the text. */
-  const count = (t, t0, t1, from, to, { decimals = 0, prefix = '', suffix = '' } = {}) => prefix + lerp(from, to, at(t, t0, t1, 'outQuart')).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) + suffix;
-  /** Typewriter: the first part of text that is typed by time t. */
-  const type = (text, t, t0, cps = 22) => text.slice(0, Math.max(0, Math.floor((t - t0) * cps)));
-  /** A deterministic pseudo-random 0..1 for index i (same every render). */
-  const rand = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
-
-  function run({ duration, setup, update }) {
-    const kit = { clamp, lerp, map, ease, at, split, reveal, show, camera, count, type, rand, W: innerWidth, H: innerHeight, duration };
-    const stage = document.getElementById('stage') || document.body;
-    const ready = (async () => { if (document.fonts) await document.fonts.ready; if (setup) await setup(stage, kit); })();
-    window.__duration = duration;
-    window.__ready = ready;
-    window.__seek = async (t) => { await ready; update(t, kit, stage); };
-    ready.then(() => update(0, kit, stage));
-  }
-  window.kit = { run, clamp, lerp, map, ease, at, split, reveal, show, camera, count, type, rand };
-})();
-`;
-
-export const SCENE_HTML = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Scene</title>
-<!-- Fonts: load real ones (design_direction gives a pair). They are awaited before frame 1. -->
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600..800&family=Inter:wght@400;500;600&display=swap">
-<style>
-  :root { --bg:#0b0b14; --ink:#f5f3ff; --muted:#a8a4c8; --accent:#7c5cff; --accent2:#ff5ca8; }
-  * { box-sizing: border-box; margin: 0; }
-  html, body { width: 100vw; height: 100vh; overflow: hidden; background: var(--bg); color: var(--ink); font-family: Inter, system-ui, sans-serif; }
-  #stage { position: absolute; inset: 0; transform-origin: 50% 50%; }
-  .bg { position: absolute; inset: -20%; background: radial-gradient(40% 40% at 30% 30%, color-mix(in oklab, var(--accent) 55%, transparent), transparent 70%), radial-gradient(35% 35% at 75% 70%, color-mix(in oklab, var(--accent2) 45%, transparent), transparent 70%); filter: blur(40px); }
-  .grain { position: absolute; inset: 0; opacity: .07; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23n)'/%3E%3C/svg%3E"); }
-  .scene { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 0 8vw; gap: 2.2vh; }
-  h1 { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: clamp(48px, 9vw, 150px); line-height: 1; letter-spacing: -.03em; }
-  p.sub { font-size: clamp(22px, 2.4vw, 42px); color: var(--muted); max-width: 22em; margin-inline: auto; }
-  .bar { height: 6px; width: min(40vw, 640px); margin: 3vh auto 0; background: color-mix(in oklab, var(--ink) 15%, transparent); border-radius: 9px; overflow: hidden; }
-  .bar i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); transform-origin: left; }
-</style></head>
-<body>
-<div id="stage">
-  <div class="bg" id="bg"></div>
-  <div class="scene" id="s1"><h1 id="title">Your big idea, in a few words</h1><p class="sub" id="sub">One short line that says why it matters.</p><div class="bar"><i id="fill"></i></div></div>
-  <div class="grain"></div>
-</div>
-<script src="kit.js"></script>
-<script>
-  // Time is the ONLY input: update(t) draws the exact frame for second t. Put every scene's timing here.
-  let pieces;
-  kit.run({
-    duration: 6,
-    setup() { pieces = kit.split(document.getElementById('title'), 'words'); },
-    update(t, k, stage) {
-      k.camera(stage, t, 0, 6, { scale: 1.0 }, { scale: 1.06 });                       // slow push-in all the time
-      document.getElementById('bg').style.transform = 'translate(' + Math.sin(t * .5) * 3 + '%,' + Math.cos(t * .4) * 3 + '%)';
-      k.reveal(pieces, t, 0.3, { step: 0.12, dur: 0.9, rise: .6 });                      // title words rise in
-      k.show(document.getElementById('sub'), t, 1.4, 2.2, 5.2, 5.8);                     // subtitle in, out at the end
-      document.getElementById('fill').style.transform = 'scaleX(' + k.at(t, 1.6, 4.8, 'inOut') + ')';
-      document.getElementById('s1').style.opacity = 1 - k.at(t, 5.4, 6, 'in');
-    },
-  });
-</script>
-</body></html>
-`;
+  throw new Error(`The video kit's ${name} is missing from this server.`);
+}
+function animeBundle(): string {
+  const pkg = createRequire(import.meta.url).resolve("animejs/package.json");
+  return readFileSync(path.join(path.dirname(pkg), "dist/bundles/anime.umd.min.js"), "utf8");
+}
+export const kitJs = () => kitFile("kit.js");
+export const sceneHtml = () => kitFile("scene.html");
 
 export const VIDEO_RULES = `MAKING THE VIDEO LOOK DESIGNED (follow these):
-- Storyboard first (propose_plan): 3-6 beats, each ONE idea, 2-4 s; total 10-30 s unless asked. Write the on-screen words: ≤ 7 words per beat, big (text height ≥ 6% of the frame), inside 6% safe margins.
-- Palette + 1-2 real fonts from design_direction; consistent across beats. Real imagery: image_search + download_image into video/ (never hot-linked), shown with slow zoom (Ken Burns, scale 1→1.08).
-- Motion: never linear — kit.at(t,t0,t1,'outExpo'|'inOut'|'back'). Stagger (40-120 ms between items). Overlap transitions 300-500 ms (next beat starts while the last fades). Always something subtly moving in the background (slow gradient drift, parallax, particles with kit.rand).
-- Rhythm: fast in (0.5-0.8 s), hold long enough to read (≥ 0.35 s per word), fast out. Final beat holds ≥ 1 s on a clean end card. No dead frame at the start or end.
-- Only drive things from the time t. No setTimeout, requestAnimationFrame, Date.now or CSS transitions; CSS @keyframes are fine (they are set to the same t).
-- Check: render_video preview=true first (fast draft), look at the contact sheet and the checks, fix, then the final render. Compare against the storyboard: is every beat readable, centred, not cramped, not empty?`;
+- Storyboard first (propose_plan): 3-6 shots, each ONE idea, 1.5-4 s; total 8-30 s unless asked. On-screen words: ≤ 7 per beat, big (≥ 6% of frame height), inside 6% safe margins.
+- Structure: one <section class="shot"> per shot + kit.shots([...]) with real transitions (whip, flash, zoom, fade, dip, wipe) — never a long if/else on t.
+- Depth: build each shot from 3-5 layers (sky, far, mid, subject, foreground fx) and move them with kit.parallax; something always moves (particles, sway, glow, slow push-in).
+- Motion: anime.js timeline for one-off moves (eases 'outExpo', 'inOut', 'outBack'; anime.stagger(80) for groups); kit effects for continuous things. Never linear. Cloth, hair, flags, capes: kit.ribbon (it bends) — never shake a rigid shape. Organic wobble: kit.noise / kit.sway, never sin(t*growing).
+- DRAWING: you can't see coordinates as you write them, so never draw detailed characters, faces or hands as raw SVG paths — they come out as blobs. Use bold simple shapes (silhouettes, back views, distant figures, symbols), real images (image_search + download_image into video/, check with view_image, cut-outs as separate layers), or ask the owner for artwork. Keep it graphic and confident rather than detailed and wrong.
+- Palette + 1-2 real fonts from design_direction, consistent across shots. Real images get a slow push (scale 1→1.08).
+- Rhythm: fast in (0.4-0.8 s), hold long enough to read (≥ 0.35 s per word), fast out. End on a clean card held ≥ 1 s. No dead frames at start or end.
+- Only time drives the page: no setTimeout, requestAnimationFrame, Date.now or CSS transitions (CSS @keyframes are fine).
+- CHECK before rendering: video_frames at the key moments (every transition, every big move) — look at them and fix; then render_video preview=true, look at its contact sheet, fix, then the final render.`;
 
 // ── rendering ───────────────────────────────────────────────────────────────
 
@@ -236,10 +162,10 @@ export async function checkVideo(file: string, seconds: number): Promise<string[
   return notes;
 }
 
-/** One picture with frames from across the video (3×2), for Kojy to look at. */
+/** One picture with 12 frames from across the video (4×3), for Kojy to look at. */
 async function contactSheet(file: string, seconds: number, out: string): Promise<boolean> {
   try {
-    await ffmpeg(["-i", file, "-vf", `fps=6/${Math.max(0.5, seconds).toFixed(3)},scale=640:-2,tile=3x2:padding=6:color=#222222`, "-frames:v", "1", "-q:v", "3", out], { timeoutMs: 60_000 });
+    await ffmpeg(["-i", file, "-vf", `fps=12/${Math.max(0.5, seconds).toFixed(3)},scale=480:-2,tile=4x3:padding=6:color=#222222`, "-frames:v", "1", "-q:v", "3", out], { timeoutMs: 60_000 });
     return existsSync(out);
   } catch { return false; }
 }
@@ -249,17 +175,29 @@ export async function runVideoTool(name: string, args: Args, ctx: ToolContext): 
   const root = projectDir(uuid);
   if (name === "video_kit") {
     mkdirSync(path.join(root, "video"), { recursive: true });
-    writeFileSync(path.join(root, "video/kit.js"), KIT_JS);
+    let kit: string, scene0: string, anime: string;
+    try { kit = kitJs(); scene0 = sceneHtml(); anime = animeBundle(); }
+    catch (err) { return { ok: false, output: (err as Error).message, summary: "Video kit missing" }; }
+    writeFileSync(path.join(root, "video/kit.js"), kit);
+    writeFileSync(path.join(root, "video/anime.min.js"), anime);
     const scene = path.join(root, "video/scene.html");
     const wrote = args.reset === true || !existsSync(scene);
-    if (wrote) writeFileSync(scene, SCENE_HTML);
-    ctx.changedFiles.add("video/kit.js"); if (wrote) ctx.changedFiles.add("video/scene.html");
+    if (wrote) writeFileSync(scene, scene0);
+    ctx.changedFiles.add("video/kit.js"); ctx.changedFiles.add("video/anime.min.js"); if (wrote) ctx.changedFiles.add("video/scene.html");
     return {
       ok: true,
-      output: `Wrote video/kit.js${wrote ? " and a starter video/scene.html (a working 6-second title scene: change it, don't start from nothing)" : " (video/scene.html already exists; reset=true replaces it)"}.\nKit API (window.kit): run({duration, setup(stage,kit), update(t,kit,stage)}) · at(t,t0,t1,ease) eased 0..1 · ease: linear/out/outQuart/outExpo/in/inOut/back/spring · split(el,'chars'|'words') + reveal(pieces,t,start,{step,dur,rise,blur}) · show(el,t,in0,in1,out0,out1) · camera(stage,t,t0,t1,{scale,x,y,rotate},{…}) · count(t,t0,t1,from,to,{prefix,suffix}) · type(text,t,t0,cps) · rand(i) · lerp/clamp/map.\n${VIDEO_RULES}\nNext: write the beats into video/scene.html's update(t), then render_video preview=true.`,
+      output: `Wrote video/kit.js and video/anime.min.js (anime.js 4)${wrote ? " and a starter video/scene.html: a working 8-second, 3-shot film (parallax, whip and flash transitions, a flag that bends in the wind, petals, speed lines, shake, an end card). Change it, don't start from nothing." : " (video/scene.html already exists; reset=true replaces it with the starter)"}.
+Kit (window.kit, seconds): film({duration, setup(stage,kit), build(tl,kit), frame(t,kit)}) — tl is a paused anime.js timeline (positions in ms: kit.ms(2.5)); anime.js is global \`anime\` (stagger, svg.morphTo, svg.createDrawable, createMotionPath, splitText).
+Shots: shots([{el,start,in:'cut'|'fade'|'dip'|'flash'|'whip'|'zoom'|'wipe',d}]) · flash(at,{color}) · shake(el,{from,to,amp}).
+Camera: parallax([{el,depth}],{from,to,x:[a,b],y:[a,b],zoom:[a,b]}) · camera(el,t,t0,t1,from,to).
+Life: ribbon(pathEl,{x,y,length,width,angle,wind}) bending cloth/hair/flags · sway(els,{amp,speed}) · particles(box,{kind:'petals'|'snow'|'sparks'|'embers'|'dust'|'rain'|'bubbles'|'stars',count,wind,from,to}) · speedLines(box,{from,to}) · glow(els).
+Text: split(el,'chars'|'words') + reveal(pieces,t,start) or tl.add(pieces,{…,delay:anime.stagger(80)}) · show · count · type. Maths: at(t,t0,t1,ease) · ramp(t,t0,t1,a,b) · noise(x,seed) · rand(i,seed) · lerp/clamp/map · every(fn(t)) for your own per-frame effect.
+${VIDEO_RULES}
+Next: storyboard, write the shots into video/scene.html, check moments with video_frames, then render_video preview=true.`,
       summary: "Video toolkit ready",
     };
   }
+  if (name === "video_frames") return videoFrames(args, root);
   if (name !== "render_video") return null;
 
   const sceneRel = (() => { try { return cleanRelPath(s(args.scene).trim() || "video/scene.html"); } catch { return ""; } })();
@@ -322,7 +260,7 @@ export async function runVideoTool(name: string, args: Args, ctx: ToolContext): 
       if (sheetOk) media.push({ path: `${MEDIA_DIR}/${sheetName}`, kind: "image", name: sheetName, bytes: statSync(path.join(root, MEDIA_DIR, sheetName)).size, show: false, look: `${MEDIA_DIR}/${sheetName}`, caption: "contact sheet" });
       return {
         ok: !notes.some((n) => n.startsWith("✗")),
-        output: `Rendered ${outRel}: ${plan.width}×${plan.height}, ${plan.fps} fps${plan.sub > 1 ? " with motion blur" : ""}, ${plan.seconds}s, ${(bytes / 1048576).toFixed(1)} MB, in ${Math.round((Date.now() - started) / 1000)}s${audioRel ? `, with ${audioRel}` : ""}.\n${notes.length ? notes.join("\n") : "✓ Automatic checks: no black frames, nothing frozen."}\n${sheetOk ? "The contact sheet (6 frames across the video, left→right, top→bottom) follows: LOOK at it — is the text readable and inside the frame, is each beat composed, any empty or cluttered frame? Fix and re-render if not." : ""}\n${show ? (args.preview === true ? "The draft was posted in the chat." : "The video was posted in the chat for the owner.") : "Not posted to the chat."}`,
+        output: `Rendered ${outRel}: ${plan.width}×${plan.height}, ${plan.fps} fps${plan.sub > 1 ? " with motion blur" : ""}, ${plan.seconds}s, ${(bytes / 1048576).toFixed(1)} MB, in ${Math.round((Date.now() - started) / 1000)}s${audioRel ? `, with ${audioRel}` : ""}.\n${notes.length ? notes.join("\n") : "✓ Automatic checks: no black frames, nothing frozen."}\n${sheetOk ? "The contact sheet (12 frames across the video, left→right, top→bottom) follows: LOOK at it — is the text readable and inside the frame, is each beat composed, any empty or cluttered frame? Fix and re-render if not." : ""}\n${show ? (args.preview === true ? "The draft was posted in the chat." : "The video was posted in the chat for the owner.") : "Not posted to the chat."}`,
         summary: `${args.preview === true ? "Draft video" : "Video"} rendered (${plan.seconds}s, ${plan.width}×${plan.height})`,
         media,
       } satisfies ToolResult;
@@ -333,3 +271,63 @@ export async function runVideoTool(name: string, args: Args, ctx: ToolContext): 
   }
 }
 
+
+/** The moments to look at: the given times (sorted, within the scene) or `count` spread evenly. */
+export function frameTimes(times: unknown, count: unknown, duration: number): number[] {
+  const d = Math.max(0.1, duration);
+  const given = Array.isArray(times) ? times.filter((x): x is number => typeof x === "number" && Number.isFinite(x)) : [];
+  if (given.length) return [...new Set(given.map((x) => Math.min(d, Math.max(0, Math.round(x * 1000) / 1000))))].sort((a, b) => a - b).slice(0, 12);
+  const n = Math.min(12, Math.max(1, typeof count === "number" ? Math.round(count) : 8));
+  return Array.from({ length: n }, (_, i) => Math.round(((i + 0.5) * d / n) * 1000) / 1000);
+}
+
+async function videoFrames(args: Args, root: string): Promise<ToolResult> {
+  const sceneRel = (() => { try { return cleanRelPath(s(args.scene).trim() || "video/scene.html"); } catch { return ""; } })();
+  if (!sceneRel || !existsSync(path.join(root, sceneRel))) return { ok: false, output: `${sceneRel || "The scene"} doesn't exist. Run video_kit first.`, summary: "No scene to look at" };
+  const size = planRender({ ...(typeof args.width === "number" ? { width: args.width } : {}), ...(typeof args.height === "number" ? { height: args.height } : {}), seconds: 1 });
+  if ("error" in size) return { ok: false, output: size.error, summary: "Bad size" };
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "kojy-frames-"));
+  try {
+    return await withBrowser(root, async (session) => {
+      const origin = await session.staticOrigin();
+      const context = await session.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 1 });
+      const page = await context.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", (e) => errors.push(e.message.slice(0, 200)));
+      page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text().slice(0, 200)); });
+      await page.goto(`${origin}/${sceneRel.split("/").map(encodeURIComponent).join("/")}`, { waitUntil: "load", timeout: 30_000 });
+      await page.evaluate("document.fonts && document.fonts.ready").catch(() => undefined);
+      await page.evaluate("window.__ready || null").catch(() => undefined);
+      const duration = await page.evaluate("window.__duration").then((d) => (typeof d === "number" ? d : 8)).catch(() => 8);
+      const times = frameTimes(args.times, args.count, duration);
+      for (const [i, t] of times.entries()) {
+        await seek(page, t);
+        await page.evaluate((label) => {
+          const el = document.createElement("div"); el.id = "__kojy_label"; el.textContent = label;
+          el.style.cssText = "position:fixed;left:12px;top:10px;z-index:2147483647;font:600 34px/1.2 system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.72);padding:4px 12px;border-radius:8px";
+          document.documentElement.appendChild(el);
+        }, `${t.toFixed(2)}s`);
+        await page.screenshot({ path: path.join(tmp, `f${String(i).padStart(2, "0")}.jpg`), type: "jpeg", quality: 85 });
+        await page.evaluate(() => document.getElementById("__kojy_label")?.remove());
+      }
+      await context.close();
+      const cols = Math.min(4, times.length), rows = Math.ceil(times.length / cols);
+      const outName = mediaName("frames", "jpg");
+      const outAbs = path.join(root, MEDIA_DIR, outName);
+      mkdirSync(path.dirname(outAbs), { recursive: true });
+      await ffmpeg(["-framerate", "1", "-i", path.join(tmp, "f%02d.jpg"), "-vf", `scale=480:-2,tile=${cols}x${rows}:padding=6:color=#222222`, "-frames:v", "1", "-q:v", "3", outAbs], { timeoutMs: 60_000 });
+      const media: MediaItem[] = [{ path: `${MEDIA_DIR}/${outName}`, kind: "image", name: outName, bytes: statSync(outAbs).size, show: false, look: `${MEDIA_DIR}/${outName}`, caption: "scene frames" }];
+      return {
+        ok: true,
+        output: `${times.length} frames of ${sceneRel} at ${times.map((t) => `${t}s`).join(", ")} (left→right, top→bottom, time in the corner) follow: LOOK at them. Is each shot composed and readable, do transitions look right mid-way, is anything a blob, empty, off-frame or cluttered? Fix the scene, then look again or render_video preview=true.${errors.length ? `\n⚠ The scene page logged errors: ${[...new Set(errors)].slice(0, 3).join(" | ")}` : ""}`,
+        summary: `Looked at ${times.length} frames`,
+        media,
+      } satisfies ToolResult;
+    }, 3 * 60_000);
+  } catch (err) {
+    if (err instanceof BrowserUnavailable) return { ok: false, output: err.message, summary: "Browser not available right now" };
+    return { ok: false, output: `Couldn't take the frames: ${(err as Error).message}`, summary: "Frames failed" };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
