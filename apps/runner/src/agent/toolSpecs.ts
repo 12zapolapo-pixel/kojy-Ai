@@ -10,6 +10,11 @@ import { ROOM_EVENT_TYPES } from "./mockRoom.js";
 import { DEV_TOOL_SPECS } from "./devTools.js";
 import { OPS_TOOL_SPECS } from "./opsTools.js";
 import { PERF_TOOL_SPECS } from "./perfTools.js";
+import { PAGE_TOOL_SPECS } from "./pageTools.js";
+import { MEDIA_TOOL_SPECS } from "./imageTools.js";
+import { GITHUB_TOOL_SPECS } from "./githubTools.js";
+import { VIDEO_TOOL_SPECS } from "./videoTools.js";
+import { DESIGN_TOOL_SPECS } from "./designTools.js";
 
 const fn = (name: string, description: string, properties: Record<string, unknown> = {}, required: string[] = []): ToolSpec => ({
   type: "function", function: { name, description, parameters: { type: "object", properties, required } },
@@ -123,4 +128,9 @@ export const TOOL_SPECS: ToolSpec[] = [
   ...DEV_TOOL_SPECS,
   ...OPS_TOOL_SPECS,
   ...PERF_TOOL_SPECS,
+  ...PAGE_TOOL_SPECS,
+  ...MEDIA_TOOL_SPECS,
+  ...GITHUB_TOOL_SPECS,
+  ...VIDEO_TOOL_SPECS,
+  ...DESIGN_TOOL_SPECS,
 ];

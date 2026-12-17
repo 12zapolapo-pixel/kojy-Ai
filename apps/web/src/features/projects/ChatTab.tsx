@@ -825,6 +825,7 @@ function MessageView({ m, projectId, onResolved, onPanel, onOpenBot, onDraft }: 
         <button onClick={() => setOpen((v) => !v)} className={`text-left ${m.ok === false ? "text-amber-700" : "text-ink-3"} hover:text-ink-2`}>
           {m.ok === false ? "✗" : "✓"} {m.summary ?? m.tool} {m.diff ? <span className="text-ink-3">· {open ? "hide" : "see"} the change</span> : null} {open ? "▾" : "▸"}
         </button>
+        {m.media?.length ? <MediaStrip items={m.media} /> : null}
         {open && (m.diff
           ? <div className="mt-1 ml-4"><DiffView diff={m.diff} /></div>
           : <pre className="mt-1 ml-4 max-h-80 overflow-auto whitespace-pre-wrap bg-ink/[0.04] rounded p-2 font-mono text-[11px] text-ink-2">{m.content}</pre>)}
@@ -841,6 +842,24 @@ function MessageView({ m, projectId, onResolved, onPanel, onOpenBot, onDraft }: 
         <RichText text={m.content} />
         {m.ai && <p className="mt-1 text-[11px] text-ink-3" title="The AI that wrote this answer">{m.ai.label}</p>}
       </div>
+    </div>
+  );
+}
+
+/** Pictures and videos Kojy made for the owner (screenshots, rendered videos): shown right in the chat, click a picture to open it full size. */
+function MediaStrip({ items }: { items: NonNullable<Msg["media"]> }) {
+  return (
+    <div className="mt-2 ml-4 flex flex-wrap gap-3">
+      {items.map((it) => (
+        <figure key={it.url} className="max-w-full">
+          {it.kind === "video"
+            ? <video src={it.url} controls preload="metadata" playsInline className="max-h-[420px] max-w-full rounded-lg border border-line-strong bg-black" />
+            : <a href={it.url} target="_blank" rel="noreferrer"><img src={it.url} alt={it.caption ?? it.name} loading="lazy" className="max-h-[420px] max-w-full rounded-lg border border-line-strong object-contain bg-white" /></a>}
+          <figcaption className="mt-1 text-[11px] text-ink-3">
+            {it.caption ?? it.name}{it.width && it.height ? ` · ${it.width}×${it.height}` : ""}{it.seconds ? ` · ${it.seconds}s` : ""} · <a className="underline" href={it.url} download={it.name}>download</a>
+          </figcaption>
+        </figure>
+      ))}
     </div>
   );
 }

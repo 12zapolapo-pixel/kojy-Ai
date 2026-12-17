@@ -9,6 +9,7 @@ import { schema } from "../../db/client.js";
 import { getRedis } from "../../utils/redis.js";
 import type { BotReport } from "@kojyai/shared/report";
 import { z } from "zod";
+import { signMediaLink } from "@kojyai/shared/crypto";
 
 const { projectMessages } = schema;
 
@@ -41,6 +42,8 @@ export async function addOwnerMessage(db: any, thread: string, projectId: number
   await db.insert(projectMessages).values({ thread, projectId, role: "user", kind: "text", content, data: attachments?.length ? { attachments } : null });
 }
 
+interface StoredMedia { path: string; kind: string; name: string; show?: boolean; caption?: string; width?: number; height?: number; seconds?: number }
+
 /** Messages shown when a chat opens, and per "Load earlier messages". */
 const PAGE = 120;
 
@@ -48,7 +51,7 @@ const PAGE = 120;
  * New messages after `afterId` (polling), or — with `beforeId` — the page
  * of older messages before it. hasMore: there are older messages than these.
  */
-export async function listThread(db: any, thread: string, afterId: number | undefined, beforeId?: number) {
+export async function listThread(db: any, thread: string, afterId: number | undefined, beforeId?: number, projectUuid?: string) {
   type Row = typeof projectMessages.$inferSelect;
   const older = beforeId !== undefined;
   const limit = afterId && !older ? 200 : PAGE;
@@ -66,7 +69,7 @@ export async function listThread(db: any, thread: string, afterId: number | unde
       // Assistant rows that only carry tool calls have nothing to show.
       .filter((r) => !(r.role === "assistant" && !r.content.trim()))
       .map((r) => {
-        const d = (r.data ?? {}) as { summary?: string; ok?: boolean; card?: unknown; name?: string; diff?: string; ai?: { label?: unknown; handoff?: unknown }; attachments?: { kind: string; name: string }[] };
+        const d = (r.data ?? {}) as { summary?: string; ok?: boolean; card?: unknown; name?: string; diff?: string; ai?: { label?: unknown; handoff?: unknown }; attachments?: { kind: string; name: string }[]; media?: StoredMedia[] };
         return {
           id: r.id, role: r.role, kind: r.kind, createdAt: r.createdAt,
           content: r.role === "tool" ? r.content.slice(0, 3000) : r.content,
@@ -76,6 +79,11 @@ export async function listThread(db: any, thread: string, afterId: number | unde
           ai: r.role === "assistant" && typeof d.ai?.label === "string" ? { label: d.ai.label, handoff: typeof d.ai.handoff === "string" ? d.ai.handoff : null } : null,
           /** What the owner attached (names only: the files themselves stay on the server). */
           attachments: Array.isArray(d.attachments) ? d.attachments.map((a) => ({ kind: a.kind, name: a.name })) : null,
+          /** Pictures and videos Kojy made for the owner: signed links (valid a day; the poll makes new ones). */
+          media: projectUuid && Array.isArray(d.media) ? d.media.filter((m) => m.show && /^(image|video)$/.test(m.kind)).slice(0, 6).map((m) => ({
+            kind: m.kind, name: m.name, caption: m.caption ?? null, width: m.width ?? null, height: m.height ?? null, seconds: m.seconds ?? null,
+            url: `/api/media/${projectUuid}?${signMediaLink(projectUuid, m.path)}`,
+          })) : null,
           card: (d.card ?? null) as null | (SecretCard & UiCard & PlanCard & TodoCard & { report?: BotReport; reportId?: number }),
         };
       }),

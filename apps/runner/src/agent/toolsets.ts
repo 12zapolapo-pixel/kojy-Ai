@@ -65,6 +65,26 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; words
     tools: ["connect_radio"],
     words: /\b(radio|music|songs?|dj|playlist|stream|spotify|jamendo|np|now playing)\b|!play\b/,
   },
+  see: {
+    about: "pictures",
+    tools: ["view_image"],
+    words: /\b(attach\w*|screenshots?|pictures?|photos?|images?|imgs?)\b/,
+  },
+  design: {
+    about: "sites, photos",
+    tools: ["design_direction", "screenshot", "image_search", "download_image", "check_images", "github_search", "github_read", "record_page", "view_image"],
+    words: /\b(websites?|webpages?|web ?apps?|sites?|landing|pages?|html|css|frontend|front-end|ui|ux|designs?|designed|layout|theme|style|styled|styling|modern|beautiful|pretty|ugly|looks?|colou?rs?|fonts?|responsive|mobile|dashboard|portfolio|logo|banner|hero|navbar|animation|animations|animated|tailwind|react|screenshots?|previews?|pictures?|photos?|images?|imgs?|show me|send me)\b/,
+  },
+  video: {
+    about: "videos",
+    tools: ["video_kit", "render_video", "record_page", "screenshot", "image_search", "download_image", "design_direction", "github_search", "github_read", "view_image"],
+    words: /\b(videos?|clips?|movies?|film|reels?|shorts|tiktok|trailer|intro|outro|promo|ads?|explainer|motion|kinetic|slideshow|mp4|webm|render\w*|record\w*|screen ?record\w*|walkthrough|walk-through)\b/,
+  },
+  github: {
+    about: "GitHub",
+    tools: ["github_search", "github_read"],
+    words: /\b(github|repos?|repositor\w+|templates?|skills?|examples?|inspiration|inspired|similar|like (this|that)|open.?source|boilerplate|starter|how do others)\b/,
+  },
   web: {
     about: "the web and packages: web_search, http_request, add_package, update_packages",
     tools: ["web_search", "http_request", "add_package", "update_packages"],

@@ -54,7 +54,7 @@ export function urlProblem(raw: string): string | null {
 
 type Lookup = typeof dnsLookup;
 /** A DNS lookup that refuses private addresses — used for the connection itself. */
-function publicOnly(allow: (ip: string) => boolean): Lookup {
+export function publicOnly(allow: (ip: string) => boolean): Lookup {
   return ((host: string, opts: unknown, cb: (err: Error | null, address: unknown, family?: number) => void) => {
     dnsLookup(host, { ...(opts as object), all: true }, (err, addresses) => {
       if (err) return cb(err, "", 4);

@@ -13,6 +13,12 @@ push, history); Kojy can use both (`run_command`, `git`). Not only Highrise:
 a bot whose entrypoint is a start command (`run: python main.py`) can be any
 long-running program, e.g. a Discord or Telegram bot, with the same Run/Stop,
 console, crash restarts and secrets.
+Kojy can also **see and show**: it looks at pictures you send (even older ones), finds and
+downloads real photos, opens your site in a real browser (screenshots, phone and desktop, with
+checks for broken images, unreadable text and sideways scrolling), records a walk-through, renders
+frame-exact 1080p videos from code, and searches GitHub for similar projects and skills to learn
+from. Screenshots and videos appear right in the chat. Needs Chromium + ffmpeg (both in the
+Docker images); optional keys are in `.env.example`.
 Status of each part: [docs/ROADMAP.md](docs/ROADMAP.md).
 Security (sandbox, firewall, accounts, abuse) and the pre-launch pen-test checklist: [docs/SECURITY.md](docs/SECURITY.md).
 

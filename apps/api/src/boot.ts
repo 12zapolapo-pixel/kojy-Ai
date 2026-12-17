@@ -47,6 +47,7 @@ import { FOLDER_KEY, PROJECTS_DIR, folderId, type FolderAnnouncement } from "@ko
 import { handleStripeWebhook } from "./modules/billing/webhook.js";
 import { radioRoutes } from "./modules/radio/routes.js";
 import { botWebRoutes } from "./modules/projects/web.js";
+import { mediaRoutes } from "./modules/projects/media.js";
 import { allowedOrigins } from "./utils/origins.js";
 
 
@@ -284,6 +285,7 @@ app.get("/client-config", (c) => c.json({ sentryDsn: (process.env.SENTRY_DSN_WEB
 // playlist and stream; requests need the bot's radio key).
 app.route("/radio", radioRoutes);
 app.route("/b", botWebRoutes); // step 34: bots' web addresses
+app.route("/media", mediaRoutes); // pictures and videos Kojy made (signed links, shown in the chat)
 
 // Health check — used by load balancer and k8s readiness probe
 app.get("/health", async (c) => {
