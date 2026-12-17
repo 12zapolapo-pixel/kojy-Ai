@@ -328,7 +328,7 @@ export async function runVideoTool(name: string, args: Args, ctx: ToolContext): 
       } satisfies ToolResult;
     }, 12 * 60_000);
   } catch (err) {
-    if (err instanceof BrowserUnavailable) return { ok: false, output: err.message, summary: "No browser on this server" };
+    if (err instanceof BrowserUnavailable) return { ok: false, output: err.message, summary: "Browser not available right now" };
     return { ok: false, output: `The render failed: ${(err as Error).message}`, summary: "Video render failed" };
   }
 }

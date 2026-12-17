@@ -18,6 +18,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import type { Browser, BrowserContext } from "playwright-core";
 import { isPrivateAddress, publicOnly } from "./webFetch.js";
@@ -124,6 +125,26 @@ export function chromiumPath(): string | undefined {
 
 export class BrowserUnavailable extends Error {}
 
+/** Free memory the browser needs before it starts (MB). Full Chromium peaks around 550 MB. */
+const BROWSER_MIN_FREE_MB = Math.max(0, Number(process.env.KOJY_BROWSER_MIN_FREE_MB ?? 700) || 0);
+
+/** Memory the server can still hand out, in MB (MemAvailable; free memory where that's missing). */
+export function availableMemoryMb(meminfo?: string): number {
+  try {
+    const text = meminfo ?? readFileSync("/proc/meminfo", "utf8");
+    const kb = /^MemAvailable:\s+(\d+)\s*kB/m.exec(text)?.[1];
+    if (kb) return Math.floor(Number(kb) / 1024);
+  } catch { /* not Linux: fall through */ }
+  return Math.floor(os.freemem() / 1024 / 1024);
+}
+
+/** Why the browser can't start right now for lack of memory, or null when it can. */
+export function memoryProblem(availableMb = availableMemoryMb(), needMb = BROWSER_MIN_FREE_MB): string | null {
+  if (availableMb >= needMb) return null;
+  return `The server is low on memory right now (${availableMb} MB free, the browser needs about ${needMb} MB), `
+    + "so the browser didn't start, to keep the bots running. Try again in a few minutes, or carry on without it.";
+}
+
 export interface BrowserSession {
   browser: Browser;
   /** Loopback ports the page may reach (add the bot's web port before opening a page). */
@@ -145,6 +166,8 @@ export function withBrowser<T>(projectRoot: string, fn: (s: BrowserSession) => P
   const run = async (): Promise<T> => {
     const exe = chromiumPath();
     if (!exe) throw new BrowserUnavailable("No browser is installed on this server (the runner image needs Chromium: set KOJY_CHROMIUM to its path).");
+    const low = memoryProblem();
+    if (low) throw new BrowserUnavailable(low);
     const { chromium } = await import("playwright-core");
     const ports = new Set<number>();
     const proxy = await startEgressProxy(ports);
