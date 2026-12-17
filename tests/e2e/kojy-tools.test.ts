@@ -163,6 +163,26 @@ const GROUPS: Group[] = [
       { tool: "test_telegram", args: { steps: [{ command: "/start" }], expect: ["hello from telegram"] }, match: /fake Telegram: no errors/ },
     ],
   },
+  {
+    // Kojy's eyes, designs and videos. Tools that need only the project must
+    // work; ones that need Chromium, ffmpeg or the internet must at least
+    // answer in plain words (ok: null) instead of a tool error.
+    name: "pictures, pages and videos", bot: "telegram", steps: [
+      { tool: "design_direction", args: { topic: "Highrise bot dashboard" }, match: /\S/ },
+      { tool: "write_file", args: { path: "site/index.html", content: "<!doctype html><html><body><h1>Kojy e2e</h1><img src=\"../assets/img/dot.png\" alt=\"dot\"></body></html>" } },
+      { tool: "run_python", args: { code: "import struct, zlib, os\nos.makedirs('assets/img', exist_ok=True)\nc = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))\nraw = b'\\x00\\xff\\x80\\x00' * 1\nopen('assets/img/dot.png', 'wb').write(b'\\x89PNG\\r\\n\\x1a\\n' + c(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0)) + c(b'IDAT', zlib.compress(raw)) + c(b'IEND', b''))\nprint('wrote dot.png')" }, match: /wrote dot\.png/ },
+      { tool: "view_image", args: { path: "assets/img/dot.png", show_owner: false }, ok: null, match: /\S/ },
+      { tool: "check_images", args: { folder: "site" }, ok: null, match: /\S/ },
+      { tool: "screenshot", args: { file: "site/index.html", show_owner: false, look: false }, ok: null, match: /\S/ },
+      { tool: "record_page", args: { file: "site/index.html", seconds: 2, show_owner: false }, ok: null, match: /\S/ },
+      { tool: "video_kit", match: /scene/ },
+      { tool: "render_video", args: { preview: true, seconds: 1, show_owner: false }, ok: null, match: /\S/ },
+      { tool: "image_search", args: { query: "mountain lake", count: 2 }, ok: null, match: /\S/ },
+      { tool: "download_image", args: { url: "https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png", view: false }, ok: null, match: /\S/ },
+      { tool: "github_search", args: { query: "discord bot python", kind: "repos" }, ok: null, match: /\S/ },
+      { tool: "github_read", args: { repo: "python/cpython", action: "info" }, ok: null, match: /\S/ },
+    ],
+  },
 ];
 
 beforeAll(async () => {
