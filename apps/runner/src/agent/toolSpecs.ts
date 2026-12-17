@@ -111,6 +111,8 @@ export const TOOL_SPECS: ToolSpec[] = [
     { query: str("word to search, or empty for a sample") }),
   fn("open_panel", "Show the owner a panel next to the chat: console (logs), code, shell (a terminal), git (GitHub), data (the bot's database), secrets or settings.",
     { panel: { type: "string", enum: ["console", "code", "shell", "git", "data", "secrets", "settings"] } }, ["panel"]),
+  fn("web_address", "A bot that serves web pages (started with run: …, listening on 0.0.0.0 at os.environ[\"PORT\"]) is opened at its web address. on=true turns the address on and gives the link to show the owner (then restart the bot); on=false turns it off; no on: says whether it's on and the link.",
+    { on: { type: "boolean" } }),
   fn("query_data", "Read the bot's own saved data (its SQLite database, read-only). Without sql: lists the databases, tables, columns and row counts (and any JSON data files). With sql: runs ONE SELECT and returns up to 50 rows. Use it to answer questions about players, coins, scores, warnings, or to check a data bug.",
     { sql: str("one SELECT, e.g. SELECT name, coins FROM players ORDER BY coins DESC LIMIT 10"), db: str("database path if the bot has several, e.g. data/bot.db") }),
   fn("room_activity", "This bot's room activity: chats, whispers, replies, joins, different visitors, tips (and gold), emotes, crashes, most used commands, top tippers.",
