@@ -71,7 +71,9 @@ export function toolsForStep(all: ToolSpec[], history: ChatMessage[], loaded: Se
   const used = history.flatMap((m) => (m.role === "assistant" ? (m.tool_calls ?? []).map((c) => c.function.name) : []));
   // A Highrise bot never needs the fake Discord, nor a Discord bot the fake Highrise room (unless asked for).
   const skip = kind === "highrise" ? ["test_discord", "test_telegram"] : kind === "program" ? ["test_in_room"] : [];
-  return selectTools(all, groupsFor(asked), used, skip, loaded);
+  // A picture in the conversation (new or earlier) always brings the tool that looks at it.
+  const withPicture = history.some((m) => m.role === "user" && (m.images?.length || (typeof m.content === "string" && /📷|\(see the attached file\)/.test(m.content))));
+  return selectTools(all, withPicture ? [...groupsFor(asked), "see"] : groupsFor(asked), used, skip, loaded);
 }
 
 /**
@@ -115,6 +117,17 @@ export function describeCall(name: string, args: Record<string, unknown>): strin
     case "run_python": return "Running a Python script…";
     case "fetch_url": return `Reading ${typeof args.url === "string" ? args.url.replace(/^https?:\/\//, "").slice(0, 40) : "a web page"}…`;
     case "update_todo": return "Updating the checklist…";
+    case "screenshot": return "Opening the page in a browser…";
+    case "record_page": return "Recording the page…";
+    case "render_video": return args.preview === true ? "Rendering a draft video…" : "Rendering the video frame by frame…";
+    case "video_kit": return "Setting up the video toolkit…";
+    case "design_direction": return "Choosing a design direction…";
+    case "image_search": return `Searching pictures: ${typeof args.query === "string" ? args.query.slice(0, 40) : ""}…`;
+    case "download_image": return "Downloading a picture…";
+    case "view_image": return "Looking at a picture…";
+    case "check_images": return "Checking every picture on the pages…";
+    case "github_search": return `Searching GitHub: ${typeof args.query === "string" ? args.query.slice(0, 40) : ""}…`;
+    case "github_read": return `Reading ${typeof args.repo === "string" ? args.repo.replace(/^https?:\/\/github\.com\//, "").slice(0, 40) : "a repository"} on GitHub…`;
     case "work_on_bot": return `Handing it to ${String(args.bot ?? "the bot")}'s chat…`;
     case "search_code": return "Searching the code…";
     case "list_commands": return "Listing the bot's commands…";

@@ -343,6 +343,7 @@ export function withoutImages(messages: ChatMessage[]): ChatMessage[] {
   return messages.map((m) => {
     if (!m.images?.length) return m;
     const { images, ...rest } = m;
+    if ((m.content ?? "").startsWith("[app] Picture")) return { ...rest, content: `${m.content}\n\n[app] No AI set up here can see pictures, so you can't look at it: rely on the automatic checks in the tool result, and tell the owner a Gemini key (free at aistudio.google.com/apikey) lets you judge designs by eye.` };
     return { ...rest, content: `${m.content ?? ""}\n\n[app] The owner attached ${images.length === 1 ? "an image" : `${images.length} images`}, but none of the AIs set up can see images. Say so, and that adding a Gemini key (free at aistudio.google.com/apikey) lets Kojy read screenshots; meanwhile ask them to paste the text from it.` };
   });
 }

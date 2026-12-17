@@ -31,17 +31,17 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; words
     words: /\b(renam\w*|refactor\w*|restructur\w*|reorgani[sz]\w*|split|undo|revert\w*|restore|outline|delete|remov\w*|rewrite|attributes?)\b|put (it )?back|where is|which file|what changed|worked before/,
   },
   debug: {
-    about: "find bugs: trace_error, show_changes, inspect_package, find_symbol, wait_for_logs",
+    about: "find bugs: trace_error, wait_for_logs (and the code group's tools)",
     tools: ["trace_error", "show_changes", "inspect_package", "find_symbol", "wait_for_logs"],
     words: /\b(errors?|crash\w*|bugs?|bugg\w*|broke\w*|fail\w*|traceback|exceptions?|disconnect\w*|offline|fix\w*|wrong|issues?|problems?|freez\w*|frozen|stuck|stopp?ed)\b|doesn.?t work|not work|isn.?t work|not respond|isn.?t answer|won.?t (start|connect|work|run)/,
   },
   testing: {
-    about: "testing: list_commands, test_commands, safe_refactor, report_card, call_function, run_unit_tests, save_test, test_in_room, test_discord, test_telegram",
+    about: "testing: list_commands, test_commands, safe_refactor, report_card, call_function, run_unit_tests, save_test",
     tools: ["list_commands", "test_commands", "safe_refactor", "report_card", "call_function", "run_unit_tests", "save_test", "test_in_room", "test_discord", "test_telegram"],
     words: /\b(tests?|testing|verify|refactor\w*|restructur\w*|reorgani[sz]\w*)\b|split (?:this|the|it|my|bot|code|file)|into (?:cogs|modules|files)|try it|report card|health ?check|is it ready|check (that )?it works|\b(what|which|list( all)?|all( the)?|every|my|its) (slash )?commands\b/,
   },
   quality: {
-    about: "code quality and speed: lint_code, code_metrics, type_check, profile_code, benchmark, bot_resources, format_code, optimize_query",
+    about: "code quality and speed: lint_code, code_metrics, type_check, profile_code, benchmark, bot_resources, optimize_query",
     tools: ["lint_code", "code_metrics", "type_check", "profile_code", "benchmark", "bot_resources", "format_code", "optimize_query", "outline_file", "find_symbol"],
     words: /\b(slow\w*|faster|speed\w*|perform\w*|optimi[sz]\w*|efficien\w*|lag|laggy|lagging|memory|ram|cpu|quality|review\w*|lint\w*|secur\w*|complex\w*|benchmark\w*|profil\w*|unused|duplicat\w*|refactor\w*|clean ?up|type ?(check\w*|hints?|errors?))\b|dead code|improve (the )?(code|performance|speed)/,
   },
@@ -51,7 +51,7 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; words
     words: /\b(coins?|data|database|db|players?|scores?|balances?|tables?|sql|leaderboards?|stats|statistics|reset|give|gave|activity|visitors?|tips?|tipped|gold|inventory|wallets?|ranking)\b|how many|who has|take away|top \d/,
   },
   setup: {
-    about: "setup, secrets, packages and GitHub: find_env_vars, request_secrets, test_secrets, set_entrypoint, discord_check, add_package, find_emotes, git",
+    about: "setup, secrets, packages and GitHub: find_env_vars, request_secrets, test_secrets, set_entrypoint, discord_check, add_package, git",
     tools: ["find_env_vars", "request_secrets", "test_secrets", "set_entrypoint", "discord_check", "add_package", "find_emotes", "git"],
     words: /\b(tokens?|secrets?|keys?|passwords?|setup|discord|telegram|entrypoint|intents?|install\w*|packages?|librar\w*|requirements?|dependenc\w*|pip|imports?|slash|git|github|commit|push|pull|repo\w*|env)\b|set up|new bot|start command|room ?id/,
   },
@@ -65,8 +65,28 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; words
     tools: ["connect_radio"],
     words: /\b(radio|music|songs?|dj|playlist|stream|spotify|jamendo|np|now playing)\b|!play\b/,
   },
+  see: {
+    about: "pictures",
+    tools: ["view_image"],
+    words: /\b(attach\w*|screenshots?|pictures?|photos?|images?|imgs?)\b/,
+  },
+  design: {
+    about: "sites, photos",
+    tools: ["design_direction", "screenshot", "image_search", "download_image", "check_images", "github_search", "github_read", "record_page", "view_image"],
+    words: /\b(websites?|webpages?|web ?apps?|sites?|landing|pages?|html|css|frontend|front-end|ui|ux|designs?|designed|layout|theme|style|styled|styling|modern|beautiful|pretty|ugly|looks?|colou?rs?|fonts?|responsive|mobile|dashboard|portfolio|logo|banner|hero|navbar|animation|animations|animated|tailwind|react|screenshots?|previews?|pictures?|photos?|images?|imgs?|show me|send me)\b/,
+  },
+  video: {
+    about: "videos",
+    tools: ["video_kit", "render_video", "record_page", "screenshot", "image_search", "download_image", "design_direction", "github_search", "github_read", "view_image"],
+    words: /\b(videos?|clips?|movies?|film|reels?|shorts|tiktok|trailer|intro|outro|promo|ads?|explainer|motion|kinetic|slideshow|mp4|webm|render\w*|record\w*|screen ?record\w*|walkthrough|walk-through)\b/,
+  },
+  github: {
+    about: "GitHub",
+    tools: ["github_search", "github_read"],
+    words: /\b(github|repos?|repositor\w+|templates?|skills?|examples?|inspiration|inspired|similar|like (this|that)|open.?source|boilerplate|starter|how do others)\b/,
+  },
   web: {
-    about: "the web and packages: web_search, http_request, add_package, update_packages",
+    about: "the web and packages: web_search, http_request, update_packages",
     tools: ["web_search", "http_request", "add_package", "update_packages"],
     words: /\b(api|apis|https?|web|websites?|search|docs|documentation|urls?|online|internet|google|weather|openai|groq)\b|look ?up|packages?|librar(y|ies)|dependenc\w+|requirements|upgrade|outdated|vulnerab\w+|security/,
   },

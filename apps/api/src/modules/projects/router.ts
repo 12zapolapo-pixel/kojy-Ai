@@ -774,7 +774,7 @@ export const projectsRouter = router({
   chatList: permittedProc("bots:read").input(projectId.extend({ afterId: z.number().int().min(0).optional(), beforeId: z.number().int().min(1).optional() }))
     .query(async ({ ctx, input }) => {
       const project = await loadProject(ctx, input.id);
-      const thread = await listThread(ctx.db, `project:${project.id}`, input.afterId, input.beforeId);
+      const thread = await listThread(ctx.db, `project:${project.id}`, input.afterId, input.beforeId, project.uuid);
       return {
         agentState: project.agentState, orgId: project.orgId,
         progress: project.agentState === "working" ? await agentProgress(project.uuid) : null,

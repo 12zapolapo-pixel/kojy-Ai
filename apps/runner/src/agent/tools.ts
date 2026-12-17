@@ -41,6 +41,12 @@ import { runCodeTool } from "./codeTools.js";
 import { runDevTool, syntaxNote } from "./devTools.js";
 import { runOpsTool, startupReport } from "./opsTools.js";
 import { runPerfTool } from "./perfTools.js";
+import { runPageTool } from "./pageTools.js";
+import { runMediaTool } from "./imageTools.js";
+import { runGithubTool } from "./githubTools.js";
+import { runVideoTool } from "./videoTools.js";
+import { runDesignTool } from "./designTools.js";
+import type { MediaItem } from "./media.js";
 import { checkBearer, checkDiscordGuild, checkDiscordToken, checkHighrise, checkTelegramToken } from "./secretChecks.js";
 // Step 42: these moved to their own files; importing them from here still works.
 export { TOOL_SPECS } from "./toolSpecs.js";
@@ -90,6 +96,8 @@ export interface ToolResult {
   pause?: boolean;
   /** For file changes: the diff shown in the chat (never sent to the model). */
   diff?: string;
+  /** Pictures and videos this call made: shown in the chat (show) and/or to Kojy (look). */
+  media?: MediaItem[];
 }
 
 
@@ -1223,7 +1231,8 @@ ${next}`, 8000), cardKind: "report", card: { reportId: id, report },
 
       default: {
         const helpers = { runCapture, ensureSnapshot };
-        const code = await runCodeTool(name, args, ctx, helpers) ?? await runDevTool(name, args, ctx, helpers) ?? await runOpsTool(name, args, ctx, helpers) ?? await runPerfTool(name, args, ctx, helpers);
+        const code = await runCodeTool(name, args, ctx, helpers) ?? await runDevTool(name, args, ctx, helpers) ?? await runOpsTool(name, args, ctx, helpers) ?? await runPerfTool(name, args, ctx, helpers)
+          ?? await runPageTool(name, args, ctx) ?? await runMediaTool(name, args, ctx) ?? await runGithubTool(name, args) ?? await runVideoTool(name, args, ctx) ?? await runDesignTool(name, args);
         if (code) return code;
         return { ok: false, output: `Unknown tool ${name}`, summary: `Unknown tool ${name}` };
       }

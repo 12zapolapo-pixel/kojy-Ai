@@ -52,6 +52,7 @@ import { checkFix, saveRegressionTest, type FixCheck, type FixEvent } from "./ve
 import { projectMap } from "./projectMap.js";
 import { CONNECTED_PREFIX } from "./botHealth.js";
 import { changesSinceGood, codeAround } from "./crashContext.js";
+import { dataUrl } from "./media.js";
 import { AUTOMATIC_LIMIT_NOTE, AUTOMATIC_REFUSAL_SUMMARY, type Attachment, BIG_ARG_TOOLS, RETRY_SPACING_WINDOW_MS, REVIEW_NOTE, badArguments, describeCall, historyRows, missingArguments, normalizeTurns, pairToolCalls, parseToolArguments, retrySpacingMs, reviewText, shrinkArgs, toolsForStep } from "./turns.js";
 import { AUTOMATED_KINDS, automaticRefusal, automaticTools, crashExcerpt, crashLocation, crashSignature, isNetworkFailure, lastException, readableError, type AutomatedKind } from "./autoFix.js";
 
@@ -162,6 +163,25 @@ interface CrashContext {
 }
 
 /** One conversation: where its messages live, its tools and its instructions. */
+/** The newest tool result's pictures for Kojy to look at (within the last few rows), as one app note with images. */
+function lookedAt(rows: Row[], projectUuid: string): ChatMessage | null {
+  if (projectUuid.startsWith(STUDIO_PREFIX)) return null;
+  for (let i = rows.length - 1; i >= Math.max(0, rows.length - 8); i--) {
+    const r = rows[i]!;
+    if (r.role === "user" && r.kind === "text") return null;
+    if (r.role !== "tool") continue;
+    const media = ((r.data as { media?: { look?: string; name?: string; caption?: string }[] } | null)?.media ?? []).filter((m) => m.look);
+    if (!media.length) continue;
+    const images: string[] = [];
+    const names: string[] = [];
+    for (const m of media.slice(0, 3)) {
+      try { images.push(dataUrl(projectUuid, m.look!)); names.push(m.caption || m.name || "picture"); } catch { /* the file is gone */ }
+    }
+    return images.length ? { role: "user", content: `[app] Picture${images.length > 1 ? "s" : ""} from your last tool call (${names.join("; ")}). Look closely and judge it as a designer would.`, images } : null;
+  }
+  return null;
+}
+
 interface Scope {
   key: string;
   thread: string;
@@ -636,6 +656,7 @@ export class Agent {
           await this.add(scope, "tool", result.output, result.cardKind ?? (result.card ? "secret_request" : "tool"), {
             toolCallId: call.id, name: call.function.name, summary: result.summary, ok: result.ok, ...(result.card ? { card: result.card } : {}),
             ...(result.diff ? { diff: result.diff } : {}),
+            ...(result.media?.length ? { media: result.media } : {}),
           });
           if (result.pause) pause = true;
         }
@@ -772,6 +793,10 @@ export class Agent {
     let start = 0;
     if (cut > 0) { while (start < picked.length && picked[start]!.role !== "user") start++; }
     const history = normalizeTurns(pairToolCalls(picked.slice(start)));
+    // Pictures Kojy's own tools made (a screenshot, a contact sheet, a picture it asked to see) go to it as an image of the
+    // newest such result, so it can really look: a tool result is text only.
+    const seen = lookedAt(rows, scope.key);
+    if (seen) history.push(seen);
 
     // Kojy's checklist for this request (update_todo), kept where it's never cut.
     const todo = [...stored.slice(Math.max(0, requestAt))].reverse().find((r) => r.kind === "todo");
