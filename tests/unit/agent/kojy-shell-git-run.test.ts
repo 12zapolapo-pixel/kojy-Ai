@@ -207,3 +207,19 @@ describe("test_secrets for Discord", () => {
     expect(r.output).toMatch(/continue the task .*don't stop here/);
   });
 });
+
+describe("Kojy's web_address tool", () => {
+  it("turns the address on and hands back the real link (there's no Preview button)", async () => {
+    process.env.FRONTEND_URL = "https://kojy.example/";
+    const r = await tools.runTool("web_address", { on: true }, ctx());
+    expect(r.ok).toBe(true);
+    expect(r.output).toContain(`https://kojy.example/b/${UUID}/`);
+    expect(r.output).toMatch(/no Preview button/);
+    expect(r).toMatchObject({ cardKind: "ui", card: { panel: "settings" } });
+  });
+
+  it("explains that only start-command bots have one", async () => {
+    const r = await tools.runTool("web_address", { on: true }, ctx({ project: { ...project, entrypoint: "bot:MyBot" } }));
+    expect(r).toMatchObject({ ok: false, summary: "No web address: not a start command" });
+  });
+});

@@ -32,7 +32,7 @@ import { queryData, roomActivity } from "./dataTools.js";
 import type { GitService } from "../git.js";
 import { VENVS_DIR } from "../supervisor.js";
 import { lockLines } from "../lockfile.js";
-import { addedTokens, tokenRefusal, envVarsIn, entrypointProblem, isStartCommand, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
+import { addedTokens, tokenRefusal, envVarsIn, entrypointProblem, isStartCommand, botWebPath, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
 import { diagnoseDiscord, type CodeFile } from "./discord.js";
 import { applyEdit, applyEdits } from "./editing.js";
 import { fetchPublic } from "./webFetch.js";
@@ -1190,6 +1190,28 @@ ${next}`, 8000), cardKind: "report", card: { reportId: id, report },
         const panel = s(args.panel);
         if (!["console", "code", "shell", "git", "data", "secrets", "settings"].includes(panel)) return { ok: false, output: "Unknown panel.", summary: "Unknown panel" };
         return { ok: true, output: `The ${panel} panel is open next to the chat.`, summary: `Opened ${panel}`, cardKind: "ui", card: { panel } };
+      }
+
+      case "web_address": {
+        // The owner opens the site at this link (Settings → Web address); there is no "Preview" button.
+        if (!isStartCommand(ctx.project.entrypoint)) {
+          return { ok: false, output: "Only bots started with a command (run: python app.py) have a web address. Set that entrypoint first (set_entrypoint), with the server listening on 0.0.0.0 at os.environ[\"PORT\"].", summary: "No web address: not a start command" };
+        }
+        const on = typeof args.on === "boolean" ? args.on : null;
+        if (on !== null) {
+          await ctx.db.update(botProjects).set({ webEnabled: on }).where(eq(botProjects.id, ctx.project.id));
+          (ctx.project as { webEnabled?: boolean }).webEnabled = on;
+        }
+        const enabled = on ?? Boolean((ctx.project as { webEnabled?: boolean }).webEnabled);
+        const base = (process.env.FRONTEND_URL ?? "").replace(/\/$/, "");
+        const link = `${base}${botWebPath(ctx.project.uuid)}`;
+        if (!enabled) return { ok: true, output: "The web address is off. Turn it on with web_address on=true when the site is ready.", summary: "Web address is off", cardKind: "ui", card: { panel: "settings" } };
+        return {
+          ok: true,
+          output: `The web address is on: ${link}\nGive the owner this exact link (it's also in Settings → Web address; there is no Preview button). Restart the bot (bot_control restart) so the site starts; if the link says the bot isn't answering, the server isn't listening on 0.0.0.0 at os.environ["PORT"].`,
+          summary: on === true ? "Turned on the web address" : "Checked the web address",
+          cardKind: "ui", card: { panel: "settings" },
+        };
       }
 
       case "query_data":
