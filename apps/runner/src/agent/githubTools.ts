@@ -6,14 +6,16 @@
  *
  * Public repositories only, through GitHub's public API and
  * raw.githubusercontent.com (public addresses, same guard as fetch_url).
- * KOJY_GITHUB_TOKEN (optional, any read-only token) raises the rate limit and turns
- * on code search, which GitHub only allows for signed-in callers. What comes
+ * No account or token is needed. When GitHub's own search is busy (it allows only
+ * a few searches a minute to anonymous callers) or can't do the job (code
+ * search), Kojy searches the web for github.com pages instead.
  * back is untrusted text: a repository's README can say anything.
  */
 
 import type { ToolSpec } from "./groq.js";
 import type { ToolResult } from "./tools.js";
 import { fetchPublic } from "./webFetch.js";
+import { webSearch } from "./webSearch.js";
 import { untrusted } from "./prompt.js";
 
 type Args = Record<string, unknown>;
@@ -24,7 +26,7 @@ export const GITHUB_TOOL_SPECS: ToolSpec[] = [
   {
     type: "function", function: {
       name: "github_search",
-      description: "Search GitHub for existing projects, templates or skills similar to what you are about to build, then read the best ones (github_read) and take their ideas. kind: repos (default) = projects by topic/words; skills = playbooks (SKILL.md / agent skills / design systems) to follow; code = a snippet or pattern across all code (needs KOJY_GITHUB_TOKEN on the server). Do this BEFORE writing a big feature, a website or a video, and whenever you're unsure how something is usually done.",
+      description: "Search GitHub for existing projects, templates or skills similar to what you are about to build, then read the best ones (github_read) and take their ideas. kind: repos (default) = projects by topic/words; skills = playbooks (SKILL.md / agent skills / design systems) to follow; code = a snippet or pattern across all code (searches the web for github.com pages). Do this BEFORE writing a big feature, a website or a video, and whenever you're unsure how something is usually done.",
       parameters: { type: "object", properties: { query: str("what you want, e.g. 'landing page tailwind saas' or 'highrise bot economy'"), kind: { type: "string", enum: ["repos", "skills", "code"] }, language: str("e.g. python, typescript, html"), min_stars: { type: "integer", description: "default 20 for repos" }, count: { type: "integer", description: "1-10, default 6" } }, required: ["query"] },
     },
   },
@@ -37,21 +39,23 @@ export const GITHUB_TOOL_SPECS: ToolSpec[] = [
   },
 ];
 
-/** Only KOJY_GITHUB_TOKEN counts: a general GITHUB_TOKEN in the environment belongs to something else. */
-const token = () => process.env.KOJY_GITHUB_TOKEN?.trim() || "";
 const api = async (path: string): Promise<{ status: number; json: unknown; text: string }> => {
-  const t = token();
-  const get = (auth: string) => fetchPublic(`https://api.github.com${path}`, undefined, { raw: true, headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", ...(auth ? { authorization: `Bearer ${auth}` } : {}) } });
-  let page = await get(t);
-  if (t && page.status === 401) page = await get(""); // a bad token must not break reading public repositories
+  const page = await fetchPublic(`https://api.github.com${path}`, undefined, { raw: true, headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" } });
   let json: unknown = null;
   try { json = JSON.parse(page.text); } catch { /* not JSON */ }
   return { status: page.status, json, text: page.text };
 };
 
-const limitNote = (status: number, text: string) =>
-  status === 403 || status === 429 ? `GitHub's search limit is used up for now${token() ? "" : " (an admin can set KOJY_GITHUB_TOKEN on the server for a much higher limit)"}. ${/rate limit/i.test(text) ? "" : ""}Try again in a minute, or use web_search with "site:github.com …".` :
-  status === 401 ? "GitHub refused the server's KOJY_GITHUB_TOKEN (it is wrong or expired)." :
+/** GitHub pages found by an ordinary web search: the fallback when GitHub's own search is busy or can't do it. */
+async function webFallback(q: string, why: string): Promise<ToolResult> {
+  const out = await webSearch(`site:github.com ${q}`);
+  if (out.kind !== "results") return { ok: false, output: `${why} the web search found nothing either${out.kind === "unavailable" ? ` (${out.reasons.join("; ")})` : ""}. Try again in a minute with fewer words.`, summary: "GitHub search failed" };
+  const list = out.results.map((r, n) => `${n + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}`).join("\n");
+  return { ok: true, output: `(${why} Web search results for github.com instead:)\n${untrusted(list)}\nOpen one with github_read repo=<owner/name> (action tree, readme or file).`, summary: `Found ${out.results.length} GitHub pages for ${q.slice(0, 40)}` };
+}
+
+const limitNote = (status: number) =>
+  status === 403 || status === 429 ? "GitHub's search is busy right now (it limits anonymous searches)." :
   status === 422 ? "GitHub couldn't understand that search; use plain words." : `GitHub answered HTTP ${status}.`;
 
 /** "owner/name" from "https://github.com/owner/name/tree/main/x" or "owner/name". */
@@ -80,24 +84,17 @@ async function search(args: Args): Promise<ToolResult> {
   const count = Math.min(10, Math.max(1, Number(args.count) || 6));
   const lang = s(args.language).trim();
 
-  if (kind === "code") {
-    if (!token()) return { ok: false, output: "GitHub only allows code search for signed-in callers and this server has no KOJY_GITHUB_TOKEN. Use kind=repos to find projects and read their files (github_read tree/file), or ask the owner's admin to set KOJY_GITHUB_TOKEN (a read-only token is enough).", summary: "Code search needs a GitHub token" };
-    const r = await api(`/search/code?q=${encodeURIComponent(`${q}${lang ? ` language:${lang}` : ""}`)}&per_page=${count}`);
-    if (r.status !== 200) return { ok: false, output: limitNote(r.status, r.text), summary: "GitHub code search failed" };
-    const items = ((r.json as { items?: { path: string; html_url: string; repository: { full_name: string } }[] }).items ?? []);
-    if (!items.length) return { ok: true, output: "No code matched.", summary: "No code found" };
-    return { ok: true, output: `${untrusted(items.map((i, n) => `${n + 1}. ${i.repository.full_name}  ${i.path}\n   ${i.html_url}`).join("\n"))}\nRead one with github_read repo=<owner/name> action=file path=<path>.`, summary: `Found ${items.length} code matches` };
-  }
+  if (kind === "code") return webFallback(`${q}${lang ? ` ${lang}` : ""}`, "GitHub's own code search needs an account, so");
 
   const stars = Math.max(0, Number(args.min_stars ?? 20) || 0);
   const noLists = "-topic:awesome -topic:awesome-list -topic:list";
   const run = async (qs: string, sort = "") => api(`/search/repositories?q=${encodeURIComponent(qs)}${sort}&per_page=${count}`);
   let items: Repo[] = [];
-  let status = 200; let body = "";
-  const collect = (r: { status: number; json: unknown; text: string }) => { if (r.status !== 200) { status = r.status; body = r.text; return; } for (const x of (r.json as { items?: Repo[] }).items ?? []) if (!x.archived && !items.some((y) => y.full_name === x.full_name)) items.push(x); };
+  let status = 200;
+  const collect = (r: { status: number; json: unknown; text: string }) => { if (r.status !== 200) { status = r.status; return; } for (const x of (r.json as { items?: Repo[] }).items ?? []) if (!x.archived && !items.some((y) => y.full_name === x.full_name)) items.push(x); };
   if (kind === "skills") {
     // Skills are folders with a SKILL.md: the topics people tag them with are the best signal.
-    // (Few requests: GitHub allows only ~10 searches a minute without a token.)
+    // (Few requests: GitHub allows only ~10 searches a minute anonymously.)
     for (const topic of ["agent-skills", "claude-skills"]) {
       if (items.length >= count) break;
       collect(await run(`${q} topic:${topic}${lang ? ` language:${lang}` : ""}`, "&sort=stars&order=desc"));
@@ -108,13 +105,8 @@ async function search(args: Args): Promise<ToolResult> {
     if (!items.length && status === 200) collect(await run(`${q}${lang ? ` language:${lang}` : ""} ${noLists}`));
   }
   items = items.slice(0, count);
-  if (!items.length && status !== 200) return { ok: false, output: limitNote(status, body), summary: "GitHub search failed" };
-  let extra = "";
-  if (kind === "skills" && token()) {
-    const c = await api(`/search/code?q=${encodeURIComponent(`filename:SKILL.md ${q}`)}&per_page=${count}`);
-    const files = ((c.json as { items?: { path: string; repository: { full_name: string } }[] } | null)?.items ?? []);
-    if (c.status === 200 && files.length) extra = `\nSKILL.md files matching:\n${files.map((f) => `- ${f.repository.full_name}  ${f.path}`).join("\n")}`;
-  }
+  if (!items.length && status !== 200) return webFallback(kind === "skills" ? `${q} SKILL.md` : q, `${limitNote(status)}`);
+  const extra = "";
   if (!items.length && !extra) return { ok: true, output: `No repositories found for "${q}". Try fewer or more general words.`, summary: `No GitHub results for ${q.slice(0, 40)}` };
   const list = items.map((x, n) => `${n + 1}. ${x.full_name} ★${x.stargazers_count} · ${x.language ?? "?"} · updated ${ago(x.pushed_at)}\n   ${(x.description ?? "").slice(0, 160)}\n   licence: ${licenseAdvice(x.license?.spdx_id)}`).join("\n");
   const how = kind === "skills"
@@ -134,20 +126,20 @@ async function read(args: Args): Promise<ToolResult> {
   if (action === "info") {
     const r = await api(`/repos/${full}`);
     if (r.status === 404) return { ok: false, output: `${full} doesn't exist or is private.`, summary: `${full} not found` };
-    if (r.status !== 200) return { ok: false, output: limitNote(r.status, r.text), summary: "GitHub failed" };
+    if (r.status !== 200) return { ok: false, output: limitNote(r.status), summary: "GitHub failed" };
     const x = r.json as Repo;
     return { ok: true, output: untrusted(`${x.full_name} ★${x.stargazers_count} · ${x.language ?? "?"} · updated ${ago(x.pushed_at)}\n${x.description ?? ""}\ntopics: ${(x.topics ?? []).join(", ") || "-"}\nbranch: ${x.default_branch}\nlicence: ${licenseAdvice(x.license?.spdx_id)}`), summary: `Looked up ${full}` };
   }
   if (action === "readme") {
     const r = await api(`/repos/${full}/readme${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`);
-    if (r.status !== 200) return { ok: false, output: r.status === 404 ? `${full} has no README (or doesn't exist).` : limitNote(r.status, r.text), summary: `No README for ${full}` };
+    if (r.status !== 200) return { ok: false, output: r.status === 404 ? `${full} has no README (or doesn't exist).` : limitNote(r.status), summary: `No README for ${full}` };
     const j = r.json as { content?: string; encoding?: string; path?: string };
     const text = Buffer.from(j.content ?? "", "base64").toString("utf8");
     return { ok: true, output: `${j.path ?? "README"} of ${full}:\n${untrusted(text.slice(0, 12_000))}${text.length > 12_000 ? "\n… (cut; read the rest with github_read file)" : ""}`, summary: `Read ${full}'s README` };
   }
   if (action === "tree") {
     const r = await api(`/repos/${full}/git/trees/${encodeURIComponent(ref || "HEAD")}?recursive=1`);
-    if (r.status !== 200) return { ok: false, output: r.status === 404 ? `${full} (${ref || "main branch"}) wasn't found.` : limitNote(r.status, r.text), summary: `Couldn't list ${full}` };
+    if (r.status !== 200) return { ok: false, output: r.status === 404 ? `${full} (${ref || "main branch"}) wasn't found.` : limitNote(r.status), summary: `Couldn't list ${full}` };
     const j = r.json as { tree?: { path: string; type: string; size?: number }[]; truncated?: boolean };
     const under = (parsed.path || s(args.path)).replace(/^\/+|\/+$/g, "");
     const noise = /(^|\/)(node_modules|dist|build|\.git|vendor|__pycache__|\.next)(\/|$)|\.(lock|min\.js|map|png|jpe?g|gif|ico|woff2?|ttf|mp4|webm|zip|svg)$|package-lock\.json$/i;
