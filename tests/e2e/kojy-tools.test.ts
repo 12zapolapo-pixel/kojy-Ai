@@ -156,6 +156,10 @@ const GROUPS: Group[] = [
       { tool: "discord_check", ok: null, match: /Discord/ },
       { tool: "test_discord", args: { steps: [{ slash: "ping" }, { command: "!hello" }], expect: ["pong", "hi there"] }, match: /pong/ },
       { tool: "request_secrets", args: { secrets: [{ name: "DISCORD_TOKEN", description: "Your bot's token, from the Discord developer portal → Bot → Reset Token." }] }, ok: null },
+      // A bot started with "run: …" gets a real link to its pages (no made-up Preview button).
+      { tool: "web_address", args: { on: true }, match: /web address is on: \S*\/b\/[\w-]+/ },
+      { tool: "web_address", match: /web address is on/ },
+      { tool: "web_address", args: { on: false }, match: /web address is off/ },
     ],
   },
   {
