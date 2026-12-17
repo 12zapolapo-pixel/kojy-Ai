@@ -26,7 +26,11 @@ const KNOWN_GOOD_DIR = path.join(PROJECTS_DIR, ".known-good");
 const MAX_SNAPSHOTS = 30;
 
 /** Never shown, uploaded or zipped. */
-const SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "venv", "__MACOSX", ".pythonlibs", ".cache", ".upm"]);
+const SKIP_DIRS = new Set([
+  ".git", "node_modules", "__pycache__", ".venv", "venv", "__MACOSX", ".pythonlibs", ".cache", ".upm",
+  // Package managers' download caches: big, and rebuilt on the next install.
+  ".npm", ".npm-global", ".pnpm-store",
+]);
 /** KojyAI's own notes inside a backup / snapshot zip: never unpacked into a bot. */
 const KOJY_NOTES = /^\.kojy-(backup|snapshot|known-good)\.json$|^\.kojy-sandbox-uid$/;
 /** The bot's own saved state — an upload never overwrites these. */

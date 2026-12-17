@@ -26,7 +26,7 @@ import os from "node:os";
 import path from "node:path";
 import { strFromU8, unzipSync, zip } from "fflate";
 import { defaultDataDir } from "./folders.js";
-import { ensureProjectDir, listFiles, projectDir, ProjectFileError, resolveInside } from "./files.js";
+import { ensureProjectDir, isPersistentData, listFiles, projectDir, ProjectFileError, resolveInside } from "./files.js";
 
 export const BACKUP_DIR = path.resolve(process.env.BACKUP_DIR || path.join(defaultDataDir(), "backups"));
 export const BOT_BACKUP_DIR = path.join(BACKUP_DIR, "bots");
@@ -36,6 +36,25 @@ const BEFORE_RESTORE = "before-restore";
 const KEEP_BEFORE_RESTORE = 5;
 /** One file bigger than this is left out (and named in the backup's notes). */
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
+/**
+ * One bot's copy is read into memory and zipped there, so it is capped: past
+ * this, the biggest files (data/ and databases last) are left out and named
+ * in the backup's notes. KOJY_BOT_BACKUP_MAX_MB changes it.
+ */
+const MAX_BOT_BYTES = Math.max(1, Number(process.env.KOJY_BOT_BACKUP_MAX_MB ?? 150) || 150) * 1024 * 1024;
+
+/** The files that don't fit in `budget` bytes: the bot's own data is kept first, then smaller files. */
+export function overBudget(files: { path: string; size: number }[], budget = MAX_BOT_BYTES): Set<string> {
+  const order = [...files].sort((a, b) =>
+    Number(isPersistentData(b.path)) - Number(isPersistentData(a.path)) || a.size - b.size || a.path.localeCompare(b.path));
+  const out = new Set<string>();
+  let total = 0;
+  for (const f of order) {
+    if (total + f.size > budget) { out.add(f.path); continue; }
+    total += f.size;
+  }
+  return out;
+}
 const META = ".kojy-backup.json";
 
 const NIGHT = /^\d{4}-\d{2}-\d{2}$/;
@@ -159,10 +178,11 @@ export async function botArchiveEntries(uuid: string, name = ""): Promise<{ entr
   if (!existsSync(root)) return { entries, meta };
   const all = listFiles(uuid).filter((f) => !f.isDir);
   const present = new Set(all.map((f) => f.path));
+  const tooMuch = overBudget(all.filter((f) => f.size <= MAX_FILE_BYTES));
   const done = new Set<string>();
   for (const f of all) {
     if (done.has(f.path)) continue;
-    if (f.size > MAX_FILE_BYTES) { meta.skipped.push(f.path); done.add(f.path); continue; }
+    if (f.size > MAX_FILE_BYTES || tooMuch.has(f.path)) { meta.skipped.push(f.path); done.add(f.path); continue; }
     const abs = path.join(root, f.path);
     const companion = COMPANION.exec(f.path);
     if (companion && present.has(companion[1]!)) continue; // copied with its database below
@@ -190,7 +210,7 @@ export async function botArchiveEntries(uuid: string, name = ""): Promise<{ entr
   }
   // Companions whose database file is missing: copy them as they are.
   for (const f of all) {
-    if (done.has(f.path) || entries[f.path] || f.size > MAX_FILE_BYTES) continue;
+    if (done.has(f.path) || entries[f.path] || f.size > MAX_FILE_BYTES || tooMuch.has(f.path)) continue;
     entries[f.path] = new Uint8Array(await readFile(path.join(root, f.path)).catch(() => Buffer.alloc(0)));
   }
   meta.files = Object.keys(entries).length;
