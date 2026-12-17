@@ -30,6 +30,8 @@ export default tseslint.config(
       "**/.turbo/**",
       "**/coverage/**",
       "infrastructure/migrations/**",
+      // Kojy's video kit: plain browser JS copied into bot projects, not part of the TS build.
+      "apps/runner/src/videokit/**",
     ],
   },
 
