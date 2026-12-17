@@ -77,7 +77,7 @@ export const TOOL_GROUPS: Record<string, { about: string; tools: string[]; words
   },
   video: {
     about: "videos",
-    tools: ["video_kit", "render_video", "record_page", "screenshot", "image_search", "download_image", "design_direction", "github_search", "github_read", "view_image"],
+    tools: ["video_kit", "video_frames", "render_video", "record_page", "screenshot", "image_search", "download_image", "design_direction", "github_search", "github_read", "view_image"],
     words: /\b(videos?|clips?|movies?|film|reels?|shorts|tiktok|trailer|intro|outro|promo|ads?|explainer|motion|kinetic|slideshow|mp4|webm|render\w*|record\w*|screen ?record\w*|walkthrough|walk-through)\b/,
   },
   github: {

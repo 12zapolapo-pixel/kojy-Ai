@@ -121,6 +121,7 @@ export function describeCall(name: string, args: Record<string, unknown>): strin
     case "record_page": return "Recording the page…";
     case "render_video": return args.preview === true ? "Rendering a draft video…" : "Rendering the video frame by frame…";
     case "video_kit": return "Setting up the video toolkit…";
+    case "video_frames": return "Looking at frames of the video…";
     case "design_direction": return "Choosing a design direction…";
     case "image_search": return `Searching pictures: ${typeof args.query === "string" ? args.query.slice(0, 40) : ""}…`;
     case "download_image": return "Downloading a picture…";

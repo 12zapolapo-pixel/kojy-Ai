@@ -230,6 +230,6 @@ describe("tools are offered when the request is about them", () => {
   });
   it("defines every tool the groups name", () => {
     const names = new Set(TOOL_SPECS.map((t) => t.function.name));
-    for (const t of ["screenshot", "record_page", "render_video", "video_kit", "design_direction", "image_search", "download_image", "view_image", "check_images", "github_search", "github_read"]) expect(names.has(t)).toBe(true);
+    for (const t of ["screenshot", "record_page", "render_video", "video_kit", "video_frames", "design_direction", "image_search", "download_image", "view_image", "check_images", "github_search", "github_read"]) expect(names.has(t)).toBe(true);
   });
 });
