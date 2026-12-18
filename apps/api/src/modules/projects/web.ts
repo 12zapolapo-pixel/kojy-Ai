@@ -18,7 +18,7 @@ import { checkRateLimit } from "@kojyai/security";
 import { db, schema } from "../../db/client.js";
 import { getRedis } from "../../utils/redis.js";
 import { resolveClientIp } from "../../utils/clientIp.js";
-import { BOT_PAGE_CSP, scopeCookie } from "./webSafety.js";
+import { BOT_PAGE_CORS, BOT_PAGE_CSP, botPreflight, scopeCookie } from "./webSafety.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Not passed either way: they describe one hop, not the request. */
@@ -28,6 +28,10 @@ const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade",
 const MAX_BODY = 2 * 1024 * 1024;
 const PER_VISITOR = Number(process.env.BOT_WEB_PER_IP_PER_MIN ?? 600);
 const PER_BOT = Number(process.env.BOT_WEB_PER_BOT_PER_MIN ?? 3000);
+/** How long the bot has to start answering. */
+const ANSWER_MS = 30_000;
+/** How long a whole answer may take to pass through: big files (a 3D world's data) on a slow phone take minutes. */
+const TRANSFER_MS = Number(process.env.BOT_WEB_TRANSFER_SECONDS ?? 600) * 1000;
 
 const SAFE: Record<string, string> = {
   "content-security-policy": BOT_PAGE_CSP,
@@ -56,6 +60,8 @@ botWebRoutes.all("/:uuid/*", async (c) => {
   const [p] = await db.select({ id: schema.botProjects.id, on: schema.botProjects.webEnabled, password: schema.botProjects.webPassword })
     .from(schema.botProjects).where(eq(schema.botProjects.uuid, uuid)).limit(1);
   if (!p || !p.on) return text(404, "This bot has no web address.");
+  const preflight = botPreflight(c.req.method, c.req.header("access-control-request-method"), c.req.header("access-control-request-headers"));
+  if (preflight) return new Response(null, { status: 204, headers: { ...SAFE, ...preflight } });
 
   const headers = new Headers();
   c.req.raw.headers.forEach((v, k) => { if (!HOP.has(k.toLowerCase())) headers.set(k, v); });
@@ -81,11 +87,22 @@ botWebRoutes.all("/:uuid/*", async (c) => {
       body = await c.req.arrayBuffer();
       if (body.byteLength > MAX_BODY) return text(413, "That's too big for a bot's web address (2 MB at most).");
     }
-    const res = await fetch(target, { method, headers, redirect: "manual", signal: AbortSignal.timeout(30_000), ...(body ? { body } : {}) });
+    // The bot gets ANSWER_MS to start answering; the answer itself may then stream for up to TRANSFER_MS.
+    const stop = new AbortController();
+    const answerTimer = setTimeout(() => stop.abort(), ANSWER_MS);
+    let res: Response;
+    try {
+      res = await fetch(target, { method, headers, redirect: "manual", signal: stop.signal, ...(body ? { body } : {}) });
+    } finally {
+      clearTimeout(answerTimer);
+    }
+    setTimeout(() => stop.abort(), TRANSFER_MS).unref();
     const out = new Headers();
     res.headers.forEach((v, k) => { const key = k.toLowerCase(); if (!HOP.has(key) && !DROP_FROM_BOT.has(key)) out.set(k, v); });
     for (const cookie of res.headers.getSetCookie()) out.append("set-cookie", scopeCookie(cookie, prefix));
     for (const [k, v] of Object.entries(SAFE)) out.set(k, v);
+    // Password-protected pages stay private: other sites (and the page's own sandboxed reads) can't read them.
+    if (!p.password) for (const [k, v] of Object.entries(BOT_PAGE_CORS)) out.set(k, v);
     // A redirect to "/x" stays under the bot's address.
     const loc = out.get("location");
     if (loc?.startsWith("/") && !loc.startsWith("//")) out.set("location", `${prefix}${loc}`);

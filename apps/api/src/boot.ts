@@ -194,30 +194,35 @@ app.use("*", logger());
 
 // Security headers — X-Content-Type-Options, X-Frame-Options, Referrer-Policy,
 // etc. This API previously set none of these at all.
-app.use(
-  "*",
+const securityHeaders = (resourcePolicy: "same-origin" | "cross-origin") =>
   secureHeaders({
     strictTransportSecurity: process.env.NODE_ENV === "production" ? "max-age=63072000; includeSubDomains; preload" : false,
     xFrameOptions: "DENY",
     xContentTypeOptions: "nosniff",
     referrerPolicy: "strict-origin-when-cross-origin",
-  }),
-);
+    crossOriginResourcePolicy: resourcePolicy,
+  });
+const siteHeaders = securityHeaders("same-origin");
+// Bots' pages (/b/…) are sandboxed to the origin "null" (web.ts), so to the
+// browser their own scripts, pictures and styles are cross-site: "same-origin"
+// here would block every one of them.
+const botPageHeaders = securityHeaders("cross-origin");
+const isBotPage = (path: string) => path === "/b" || path.startsWith("/b/");
+app.use("*", (c, next) => (isBotPage(c.req.path) ? botPageHeaders : siteHeaders)(c, next));
 
 // CORS: an explicit allow-list (FRONTEND_URL + CORS_ORIGINS; never "*").
 // Auth is a Bearer token, never a cookie, so other sites can't make signed-in
 // requests at all (no CSRF); CORS only decides who may read responses.
 const ORIGINS = allowedOrigins();
-app.use(
-  "*",
-  cors({
-    origin: (origin) => (ORIGINS.includes(origin) ? origin : null),
-    credentials: true,
-    allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization", "x-trpc-source"],
-    maxAge: 86400,
-  }),
-);
+const siteCors = cors({
+  origin: (origin) => (ORIGINS.includes(origin) ? origin : null),
+  credentials: true,
+  allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowHeaders: ["Content-Type", "Authorization", "x-trpc-source"],
+  maxAge: 86400,
+});
+// Bots' pages answer their own cross-site checks, without credentials (web.ts).
+app.use("*", (c, next) => (isBotPage(c.req.path) ? next() : siteCors(c, next)));
 
 // SECURITY FIX (L-03): edge-level request body cap. Until now protection against
 // oversized bodies depended entirely on every individual zod schema remembering
