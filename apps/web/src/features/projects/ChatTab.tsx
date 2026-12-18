@@ -12,6 +12,7 @@ import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
 import { useShortcut } from "../../lib/shortcuts";
 import { trpc, trpcClient, type RouterOutputs } from "../../lib/trpc";
+import { uploadBotZip, zipProblem } from "../../lib/uploadZip";
 import { AiUsageCircle } from "./AiUsage";
 import { useWsStore } from "../../state/wsStore";
 import { WorkHistoryButton } from "./WorkHistory";
@@ -54,13 +55,6 @@ async function toAttachment(file: File): Promise<Attachment> {
   return { kind: "text", name: file.name, data: text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}\n… (the rest of the file is left out: it's over ${MAX_TEXT.toLocaleString()} characters)` : text };
 }
 
-async function fileToBase64(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-
 const STUDIO_SUGGESTIONS = [
   "How are my bots doing?",
   "Restart all my bots.",
@@ -90,6 +84,7 @@ export function ChatTab({ project, jsBot, onPanel }: {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [files, setFiles] = useState<Attachment[]>([]);
   const lastId = useRef(0);
   /**
@@ -248,15 +243,16 @@ export function ChatTab({ project, jsBot, onPanel }: {
   const upload = async (file: File) => {
     if (!pid) { setError("Open a bot to upload its code as a .zip."); return; }
     setError(null);
-    if (file.size > 30 * 1024 * 1024) { setError("That zip is over 30 MB."); return; }
-    setUploading(true);
+    const problem = zipProblem(file);
+    if (problem) { setError(problem); return; }
+    setUploading(true); setUploadPct(0);
     try {
-      const r = await trpcClient.projects.uploadZip.mutate({ id: pid, zipBase64: await fileToBase64(file) });
+      const r = await uploadBotZip(pid, file, setUploadPct);
       void utils.projects.invalidate();
       void utils.studio.bots.invalidate();
       await send(`I uploaded my bot's code (${file.name}: ${r.written} files${r.keptData.length ? `, kept ${r.keptData.length} existing data files` : ""}${r.entrypoint ? `, entrypoint ${r.entrypoint}` : ""}). Look at it, tell me briefly what it does, find which secrets it needs, and get it running.${r.tokens.length ? ` KojyAI found ${r.tokens.length} token${r.tokens.length === 1 ? "" : "s"} written in the code (${r.tokens.slice(0, 3).map((t) => `${t.file}:${t.line}`).join(", ")}): tell me to move ${r.tokens.length === 1 ? "it" : "them"} to Secrets (the Secrets tab has a Move to Secrets button).` : ""}`);
     } catch (e) { setError((e as Error).message); }
-    finally { setUploading(false); }
+    finally { setUploading(false); setUploadPct(null); }
   };
 
   const stop = () => void (pid ? trpcClient.projects.chatStop.mutate({ id: pid })
@@ -355,6 +351,7 @@ export function ChatTab({ project, jsBot, onPanel }: {
       </div>
 
       <div className="px-4 pb-4 pt-2 space-y-2">
+        {uploadPct !== null && <p className="text-[13.5px] text-ink-3">{uploadPct < 1 ? `Uploading your code… ${Math.round(uploadPct * 100)}%` : "Unpacking your code…"}</p>}
         {error && <p className="text-[13.5px] text-red-700">{error}</p>}
         {files.length > 0 && (
           <ul className="flex flex-wrap gap-2" aria-label="Files to send">

@@ -48,6 +48,7 @@ import { handleStripeWebhook } from "./modules/billing/webhook.js";
 import { radioRoutes } from "./modules/radio/routes.js";
 import { botWebRoutes } from "./modules/projects/web.js";
 import { mediaRoutes } from "./modules/projects/media.js";
+import { uploadRoutes } from "./modules/projects/uploads.js";
 import { allowedOrigins } from "./utils/origins.js";
 
 
@@ -228,10 +229,12 @@ app.use(
 // omitting the header.
 const tooLarge = (c: any) => c.json({ error: "Request body too large." }, 413);
 app.use("/stripe/webhook", bodyLimit({ maxSize: 1024 * 1024, onError: tooLarge }));
-// Bot project zips are the one large upload (30 MB zip, base64 in JSON).
+// Bot project zips are the large uploads: small ones as base64 in JSON (30 MB
+// zip), big ones streamed to disk by /uploads/zip, which counts the bytes as
+// they arrive and stops at its own limit (200 MB).
 app.use("/trpc/projects.uploadZip", bodyLimit({ maxSize: 42 * 1024 * 1024, onError: tooLarge }));
 app.use("*", async (c, next) =>
-  c.req.path === "/trpc/projects.uploadZip" ? next() : bodyLimit({ maxSize: 2 * 1024 * 1024, onError: tooLarge })(c, next));
+  c.req.path === "/trpc/projects.uploadZip" || c.req.path === "/uploads/zip" ? next() : bodyLimit({ maxSize: 2 * 1024 * 1024, onError: tooLarge })(c, next));
 
 // ─── Stripe Webhook — native Hono route, raw body, real status propagation ───
 // MUST be before any body-parsing middleware — Stripe signature verification
@@ -285,7 +288,8 @@ app.get("/client-config", (c) => c.json({ sentryDsn: (process.env.SENTRY_DSN_WEB
 // playlist and stream; requests need the bot's radio key).
 app.route("/radio", radioRoutes);
 app.route("/b", botWebRoutes); // step 34: bots' web addresses
-app.route("/media", mediaRoutes); // pictures and videos Kojy made (signed links, shown in the chat)
+app.route("/media", mediaRoutes);
+app.route("/uploads", uploadRoutes(getClientIp)); // big bot zips, streamed to disk (then projects.uploadZip) // pictures and videos Kojy made (signed links, shown in the chat)
 
 // Health check — used by load balancer and k8s readiness probe
 app.get("/health", async (c) => {

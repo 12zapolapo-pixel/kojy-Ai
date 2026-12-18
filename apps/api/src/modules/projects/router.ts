@@ -25,7 +25,7 @@ import { checkRateLimit, RATE_LIMITS } from "@kojyai/security";
 import { emitAuditLog } from "../../events/audit.js";
 import { encryptApiKey, decryptApiKey, signBotControlMessage } from "@kojyai/shared/crypto";
 import {
-  ProjectFileError, MAX_UPLOAD_BYTES, ensureProjectDir, removeProjectDir, listFiles, readProjectFile,
+  ProjectFileError, MAX_UPLOAD_BYTES, extractZipFile, ensureProjectDir, removeProjectDir, listFiles, readProjectFile,
   writeProjectFile, deleteProjectPath, extractZip, detectEntrypoint, readLogs, searchLogs, allLogs, cleanRelPath, removeSnapshots, listSnapshots, restoreSnapshot, BOT_TEMPLATES,
   snapshotUnlessRecent, compareSnapshot, isPersistentData, applyImportFixes, codeFileMap, GIT_WATCH_KEY, copyCode, ROOM_SECRETS, findTokens, moveTokenOut,
   botArchive, listBotBackups, readBotBackup, restoreBotBackup, removeBotBackups,
@@ -37,6 +37,7 @@ import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
 import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, hashWebPassword, parseCron, nextRun, isTimeZone, alertText, deliverAlert, starterCommands, missingSecrets, publicSlugOf, PUBLIC_SLUG_RE, discordWebhookProblem, telegramProblem, timeZoneProblem, type AlertKind, type BotCommands, type BotReport } from "@kojyai/shared/projects";
 import { askRunner, inspectBot, reportAfterUpload, testRoom } from "./runner.js";
+import { discardUpload, uploadedZip } from "./uploads.js";
 import { HostApiError, botHostProvider } from "@kojyai/shared/bothost";
 
 /** Undo label for the owner's own edits; one snapshot per editing session of this length. */
@@ -522,13 +523,24 @@ export const projectsRouter = router({
 
   /** Upload a zip of the bot (base64). Keeps the bot's existing data/ and *.db files. */
   uploadZip: permittedProc("bots:update")
-    .input(projectId.extend({ zipBase64: z.string().min(1).max(Math.ceil(MAX_UPLOAD_BYTES * 4 / 3) + 4) }))
+    .input(projectId.extend({
+      // Small zips inline (base64, 30 MB); big ones are streamed first to /uploads/zip (200 MB) and named here.
+      zipBase64: z.string().min(1).max(Math.ceil(MAX_UPLOAD_BYTES * 4 / 3) + 4).optional(),
+      uploadId: z.string().max(80).optional(),
+    }).refine((v) => !!v.zipBase64 !== !!v.uploadId, { message: "Send the zip or an upload id." }))
     .mutation(async ({ ctx, input }) => {
       const project = await loadProject(ctx, input.id);
+      const zipFile = input.uploadId ? uploadedZip(input.uploadId, ctx.user.id) : null;
+      if (input.uploadId && !zipFile) throw new TRPCError({ code: "BAD_REQUEST", message: "That upload has expired or isn't yours. Upload the zip again." });
       await zipThrottle(ctx.user.id);
       // An upload replaces the code: keep the old version so it can be undone.
       files(() => snapshotUnlessRecent(project.uuid, "Before uploading new code", 0));
-      const result = await filesAsync(() => extractZip(project.uuid, Buffer.from(input.zipBase64, "base64")));
+      let result: Awaited<ReturnType<typeof extractZip>>;
+      try {
+        result = await filesAsync(() => (zipFile ? extractZipFile(project.uuid, zipFile) : extractZip(project.uuid, Buffer.from(input.zipBase64!, "base64"))));
+      } finally {
+        if (input.uploadId) discardUpload(input.uploadId);
+      }
       // Step 27: Replit leftovers (keep_alive, Replit's database, its run line).
       const fixed = files(() => applyImportFixes(project.uuid));
       let detected: string | null = null;
