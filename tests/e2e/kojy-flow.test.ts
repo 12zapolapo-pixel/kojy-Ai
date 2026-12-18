@@ -339,6 +339,13 @@ HTTPServer(("0.0.0.0", int(os.environ["PORT"])), H).serve_forever()
     const moved = await fetch(`${url}old`, { redirect: "manual" });
     expect(moved.headers.get("location")).toBe(`/b/${id}/new`);
 
+    // A custom name reaches the same bot, and links stay under the name.
+    const name = `e2e-web-${Date.now() % 1_000_000}`;
+    const named = await api.call<{ web: { path: string } }>("projects.setWebName", { id, name });
+    expect(named.data.web.path).toBe(`/b/${name}/`);
+    expect(await (await fetch(`${apiUrl()}/b/${name}/hello`)).text()).toBe(`hello from the bot at /hello prefix /b/${name}`);
+    expect((await fetch(`${apiUrl()}/b/${name}/old`, { redirect: "manual" })).headers.get("location")).toBe(`/b/${name}/new`);
+
     await api.call("projects.setWeb", { id, on: true, password: "secret123" });
     expect((await fetch(url)).status).toBe(401);
     const auth = { authorization: `Basic ${Buffer.from("x:secret123").toString("base64")}` };

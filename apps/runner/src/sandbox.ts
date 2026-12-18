@@ -168,8 +168,18 @@ export function grantDir(dir: string, uid: number): void {
   for (const [type, spec] of [["d", dirSpec], ["f", fileSpec]] as const) {
     const r = spawnSync("find", [dir, "-type", type, "-uid", String(me), "-exec", "setfacl", "-m", spec, "{}", "+"], { encoding: "utf8" });
     if (r.error) throw r.error;
-    if (r.status !== 0) throw new Error(`Could not grant ${dir} to uid ${uid}: ${(r.stderr || "").trim().slice(0, 300)}`);
+    if (r.status !== 0 && !onlyUnreadableBotFolders(r.stderr || "")) throw new Error(`Could not grant ${dir} to uid ${uid}: ${(r.stderr || "").trim().slice(0, 300)}`);
   }
+}
+
+/**
+ * find's complaints are all about folders it may not open: ones the bot made
+ * private (a browser's cache, ~/.config). Those are the bot's own, so they
+ * need no grant, and nothing in them is the runner's.
+ */
+export function onlyUnreadableBotFolders(stderr: string): boolean {
+  const lines = stderr.split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 && lines.every((l) => /^find: .+: Permission denied$/.test(l));
 }
 
 /** Like grantDir, but the (large) recursive pass only runs once per folder and uid. */

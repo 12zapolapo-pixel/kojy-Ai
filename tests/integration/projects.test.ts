@@ -140,6 +140,45 @@ describe("Python bot projects", () => {
   });
 });
 
+describe("Custom web address names", () => {
+  test("a bot's page is reachable at /b/<name>/, names are checked and can't be shared", async () => {
+    const a = await call("projects.create", { name: "Web name A" });
+    const b = await call("projects.create", { name: "Web name B" });
+    const [idA, idB] = [a.data.id as string, b.data.id as string];
+    try {
+      const name = `itest-web-${Date.now() % 1_000_000}`;
+      const set = await call("projects.setWebName", { id: idA, name });
+      expect(set.error).toBeUndefined();
+      expect(set.data.web).toMatchObject({ name, path: `/b/${name}/`, idPath: `/b/${idA}/` });
+
+      expect((await call("projects.setWebName", { id: idB, name })).error?.code).toBe("CONFLICT");
+      expect((await call("projects.setWebName", { id: idB, name: "kojyai-login" })).error?.code).toBe("BAD_REQUEST");
+      expect((await call("projects.setWebName", { id: idB, name: "x" })).error?.code).toBe("BAD_REQUEST");
+      expect((await call("projects.setWebName", { id: idB, name: idA })).error?.code).toBe("BAD_REQUEST");
+
+      // Off: nothing at either address. On: the name finds the bot (502: nothing listens in this stack).
+      expect((await fetch(`${apiUrl()}/b/${name}/`)).status).toBe(404);
+      await db.query("update bot_projects set web_enabled = true where uuid = $1", [idA]);
+      expect((await fetch(`${apiUrl()}/b/${name}/`)).status).toBe(502);
+      expect((await fetch(`${apiUrl()}/b/${idA}/`)).status).toBe(502);
+      const bare = await fetch(`${apiUrl()}/b/${name}`, { redirect: "manual" });
+      expect(bare.status).toBe(302);
+      expect(bare.headers.get("location")).toBe(`/b/${name}/`);
+      expect((await fetch(`${apiUrl()}/b/no-such-bot-name-here/`)).status).toBe(404);
+      expect((await fetch(`${apiUrl()}/b/Bad_Name/`)).status).toBe(404);
+
+      // Cleared: the name is free again and the id link is used.
+      const cleared = await call("projects.setWebName", { id: idA, name: null });
+      expect(cleared.data.web).toMatchObject({ name: null, path: `/b/${idA}/` });
+      expect((await fetch(`${apiUrl()}/b/${name}/`)).status).toBe(404);
+      expect((await call("projects.setWebName", { id: idB, name: name.toUpperCase() })).data.web.path).toBe(`/b/${name}/`);
+    } finally {
+      await call("projects.delete", { id: idA });
+      await call("projects.delete", { id: idB });
+    }
+  });
+});
+
 describe("Analytics and server status", () => {
   test("counts real bot activity", async () => {
     const p = await db.query("select id, org_id from bot_projects where uuid = $1", [projectId]);
