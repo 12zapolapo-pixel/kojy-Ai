@@ -11,10 +11,13 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { unzip, unzipSync, zip, zipSync, strFromU8, type Unzipped } from "fflate";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, writeFile } from "node:fs/promises";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createInflateRaw, crc32 as zlibCrc32 } from "node:zlib";
 import { lineDiff, type FileDiff } from "./diff.js";
 import { PROJECTS_DIR } from "./folders.js";
 
@@ -24,6 +27,10 @@ const SNAPSHOT_DIR = path.join(PROJECTS_DIR, ".snapshots");
 /** The code each bot last ran fine with (see saveKnownGood) — apart from Undo's snapshots. */
 const KNOWN_GOOD_DIR = path.join(PROJECTS_DIR, ".known-good");
 const MAX_SNAPSHOTS = 30;
+/** One undo copy (snapshot) holds at most this much code. */
+const SNAPSHOT_MAX_BYTES = 40 * 1024 * 1024;
+/** Files bigger than this (models, media) aren't put in undo copies. */
+const SNAPSHOT_FILE_MAX_BYTES = 5 * 1024 * 1024;
 
 /** Never shown, uploaded or zipped. */
 const SKIP_DIRS = new Set([
@@ -36,9 +43,14 @@ const KOJY_NOTES = /^\.kojy-(backup|snapshot|known-good)\.json$|^\.kojy-sandbox-
 /** The bot's own saved state — an upload never overwrites these. */
 export const isPersistentData = (rel: string) => rel === "data" || rel.startsWith("data/") || /\.(db|sqlite3?)(-wal|-shm|-journal)?$/i.test(rel);
 
+/** A zip sent inside a request (base64 in JSON): small ones only. */
 export const MAX_UPLOAD_BYTES = 30 * 1024 * 1024;
-const MAX_UNZIPPED_BYTES = 200 * 1024 * 1024;
-const MAX_FILES = 5000;
+/** A zip streamed to disk first (the website's uploads): up to 200 MB. */
+export const MAX_STREAM_UPLOAD_BYTES = Math.max(1, Number(process.env.KOJY_MAX_UPLOAD_MB ?? 200) || 200) * 1024 * 1024;
+const MAX_UNZIPPED_BYTES = Math.max(1, Number(process.env.KOJY_MAX_UNZIPPED_MB ?? 600) || 600) * 1024 * 1024;
+const MAX_FILES = 10000;
+/** Disk that must stay free after an upload is unpacked, so bots, logs and the database keep working. */
+const MIN_FREE_DISK_BYTES = 1024 * 1024 * 1024;
 export const MAX_EDIT_BYTES = 1024 * 1024;
 
 export class ProjectFileError extends Error {}
@@ -144,7 +156,7 @@ export async function extractZip(uuid: string, data: Uint8Array): Promise<Upload
       unzip(data, {
         filter: (f) => {
           total += f.originalSize;
-          if (total > MAX_UNZIPPED_BYTES) throw new ProjectFileError("Zip is too large once unpacked (200 MB max).");
+          if (total > MAX_UNZIPPED_BYTES) throw new ProjectFileError(`Zip is too large once unpacked (${mb(MAX_UNZIPPED_BYTES)} max).`);
           return !f.name.endsWith("/");
         },
       }, (err, out) => (err ? fail(err) : resolve(out)));
@@ -169,6 +181,151 @@ export async function extractZip(uuid: string, data: Uint8Array): Promise<Upload
     }
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, bytes);
+    result.written++;
+  }
+  return result;
+}
+
+const mb = (n: number) => `${Math.round(n / 1024 / 1024)} MB`;
+
+/** Free space where the bots live, in bytes (Infinity where it can't be read). */
+export function freeDiskBytes(dir = PROJECTS_DIR): number {
+  try { const st = statfsSync(existsSync(dir) ? dir : path.dirname(dir)); return Number(st.bavail) * Number(st.bsize); }
+  catch { return Infinity; }
+}
+
+interface ZipEntry { name: string; method: number; flags: number; crc: number; csize: number; usize: number; offset: number }
+
+/**
+ * The zip's table of contents (central directory), read from the end of the
+ * file: a few KB, however big the zip is. ZIP64 sizes and offsets are read too.
+ */
+async function zipEntries(file: string): Promise<ZipEntry[]> {
+  const fh = await open(file, "r");
+  try {
+    const { size } = await fh.stat();
+    const tailLen = Math.min(size, 65_557);
+    const tail = Buffer.alloc(tailLen);
+    await fh.read(tail, 0, tailLen, size - tailLen);
+    let eocd = -1;
+    for (let i = tailLen - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new ProjectFileError("That file isn't a valid zip.");
+    let count = tail.readUInt16LE(eocd + 10);
+    let cdSize = tail.readUInt32LE(eocd + 12);
+    let cdOffset = tail.readUInt32LE(eocd + 16);
+    if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      // ZIP64: the locator sits just before the end record and points at the ZIP64 end record.
+      const loc = eocd - 20;
+      if (loc < 0 || tail.readUInt32LE(loc) !== 0x07064b50) throw new ProjectFileError("That file isn't a valid zip.");
+      const rec = Buffer.alloc(56);
+      await fh.read(rec, 0, 56, Number(tail.readBigUInt64LE(loc + 8)));
+      if (rec.readUInt32LE(0) !== 0x06064b50) throw new ProjectFileError("That file isn't a valid zip.");
+      count = Number(rec.readBigUInt64LE(32)); cdSize = Number(rec.readBigUInt64LE(40)); cdOffset = Number(rec.readBigUInt64LE(48));
+    }
+    if (count > MAX_FILES) throw new ProjectFileError(`Zip has too many files (${MAX_FILES} max).`);
+    if (cdOffset + cdSize > size || cdSize > 64 * 1024 * 1024) throw new ProjectFileError("That file isn't a valid zip.");
+    const cd = Buffer.alloc(cdSize);
+    await fh.read(cd, 0, cdSize, cdOffset);
+    const out: ZipEntry[] = [];
+    let p = 0;
+    for (let n = 0; n < count; n++) {
+      if (p + 46 > cd.length || cd.readUInt32LE(p) !== 0x02014b50) throw new ProjectFileError("That file isn't a valid zip.");
+      const flags = cd.readUInt16LE(p + 8), method = cd.readUInt16LE(p + 10), crc = cd.readUInt32LE(p + 16);
+      let csize = cd.readUInt32LE(p + 20), usize = cd.readUInt32LE(p + 24);
+      const nameLen = cd.readUInt16LE(p + 28), extraLen = cd.readUInt16LE(p + 30), commentLen = cd.readUInt16LE(p + 32);
+      let offset = cd.readUInt32LE(p + 42);
+      const nameBuf = cd.subarray(p + 46, p + 46 + nameLen);
+      const name = nameBuf.toString(flags & 0x800 ? "utf8" : "latin1");
+      // ZIP64 extra field: the 8-byte values for whichever of the three were 0xFFFFFFFF, in this order.
+      let e = p + 46 + nameLen; const eEnd = e + extraLen;
+      while (e + 4 <= eEnd) {
+        const id = cd.readUInt16LE(e), len = cd.readUInt16LE(e + 2);
+        if (id === 0x0001) {
+          let q = e + 4;
+          if (usize === 0xffffffff) { usize = Number(cd.readBigUInt64LE(q)); q += 8; }
+          if (csize === 0xffffffff) { csize = Number(cd.readBigUInt64LE(q)); q += 8; }
+          if (offset === 0xffffffff) { offset = Number(cd.readBigUInt64LE(q)); }
+        }
+        e += 4 + len;
+      }
+      out.push({ name, method, flags, crc, csize, usize, offset });
+      p = eEnd + commentLen;
+    }
+    return out;
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Streams one entry's data out of the zip into `target` (stored or deflated), checking its size and CRC. */
+async function unpackEntry(zipFile: string, entry: ZipEntry, target: string): Promise<void> {
+  if (entry.flags & 0x1) throw new ProjectFileError(`${entry.name} is password-protected: zip it again without a password.`);
+  if (entry.method !== 0 && entry.method !== 8) throw new ProjectFileError(`${entry.name} uses a compression KojyAI can't unpack: zip it again with normal (deflate) compression.`);
+  const fh = await open(zipFile, "r");
+  let dataStart: number;
+  try {
+    const head = Buffer.alloc(30);
+    await fh.read(head, 0, 30, entry.offset);
+    if (head.readUInt32LE(0) !== 0x04034b50) throw new ProjectFileError("That file isn't a valid zip.");
+    dataStart = entry.offset + 30 + head.readUInt16LE(26) + head.readUInt16LE(28);
+  } finally {
+    await fh.close();
+  }
+  await mkdir(path.dirname(target), { recursive: true });
+  let size = 0;
+  let crc = 0;
+  const check = new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      size += chunk.length;
+      if (size > entry.usize) { done(new ProjectFileError(`${entry.name} is bigger than the zip says: the zip is damaged.`)); return; }
+      crc = zlibCrc32(chunk, crc);
+      done(null, chunk);
+    },
+  });
+  const source = entry.csize > 0
+    ? createReadStream(zipFile, { start: dataStart, end: dataStart + entry.csize - 1, highWaterMark: 256 * 1024 })
+    : Readable.from([]);
+  try {
+    if (entry.method === 8) await pipeline(source, createInflateRaw(), check, createWriteStream(target));
+    else await pipeline(source, check, createWriteStream(target));
+  } catch (err) {
+    throw err instanceof ProjectFileError ? err : new ProjectFileError(`${entry.name} couldn't be unpacked: the zip is damaged.`);
+  }
+  if (size !== entry.usize || (crc >>> 0) !== entry.crc) throw new ProjectFileError(`${entry.name} is damaged in the zip (its checksum doesn't match).`);
+}
+
+/**
+ * Unpacks a zip that is already on disk (a streamed upload, up to 200 MB) into
+ * the bot's folder without holding it in memory: the table of contents is
+ * read first (names, count and sizes are checked, and the free disk space,
+ * before anything is written), then each file is streamed through zlib to
+ * disk. Same rules as extractZip: data/ and databases already there are kept,
+ * junk is skipped.
+ */
+export async function extractZipFile(uuid: string, zipFile: string): Promise<UploadResult> {
+  const entries = (await zipEntries(zipFile)).filter((e) => !e.name.endsWith("/"));
+  if (!entries.length) throw new ProjectFileError("That zip is empty.");
+  const total = entries.reduce((n, e) => n + e.usize, 0);
+  if (total > MAX_UNZIPPED_BYTES) throw new ProjectFileError(`Zip is too large once unpacked (${mb(MAX_UNZIPPED_BYTES)} max).`);
+  if (freeDiskBytes() - total < MIN_FREE_DISK_BYTES) {
+    throw new ProjectFileError("The server is low on disk space, so this zip can't be unpacked right now. Delete old bots or files, or ask the site owner to add disk space.");
+  }
+  const names = entries.map((e) => e.name.replace(/\\/g, "/"));
+  const tops = new Set(names.map((n) => n.split("/")[0]));
+  const strip = tops.size === 1 && names.every((n) => n.includes("/")) ? `${[...tops][0]}/` : "";
+
+  const result: UploadResult = { written: 0, keptData: [], skipped: 0 };
+  for (const [i, entry] of entries.entries()) {
+    let rel: string;
+    try { rel = cleanRelPath(names[i]!.slice(strip.length)); }
+    catch { result.skipped++; continue; }
+    if (rel.split("/").some((part) => SKIP_DIRS.has(part)) || rel.endsWith(".pyc") || rel === ".DS_Store" || KOJY_NOTES.test(rel)) { result.skipped++; continue; }
+    const target = resolveInside(uuid, rel);
+    if (existsSync(target)) {
+      if (isPersistentData(rel)) { result.keptData.push(rel); continue; }
+      if (lstatSync(target).isSymbolicLink()) { result.skipped++; continue; }
+    }
+    await unpackEntry(zipFile, entry, target);
     result.written++;
   }
   return result;
@@ -295,8 +452,14 @@ export interface Snapshot { id: string; reason: string; createdAt: number; files
 export function snapshotProject(uuid: string, reason: string): Snapshot {
   const root = ensureProjectDir(uuid);
   const entries: Record<string, Uint8Array> = {};
-  for (const f of listFiles(uuid)) {
-    if (f.isDir || isPersistentData(f.path) || f.size > 5 * 1024 * 1024) continue;
+  // Code, not assets: files over 5 MB are left out, and the whole copy stays
+  // under SNAPSHOT_MAX_BYTES (smallest files first), since 30 are kept per bot.
+  let total = 0;
+  const skipped: string[] = [];
+  const candidates = listFiles(uuid).filter((f) => !f.isDir && !isPersistentData(f.path)).sort((a, b) => a.size - b.size);
+  for (const f of candidates) {
+    if (f.size > SNAPSHOT_FILE_MAX_BYTES || total + f.size > SNAPSHOT_MAX_BYTES) { skipped.push(f.path); continue; }
+    total += f.size;
     entries[f.path] = readFileSync(path.join(root, f.path));
   }
   const dir = path.join(SNAPSHOT_DIR, uuid);
@@ -306,7 +469,8 @@ export function snapshotProject(uuid: string, reason: string): Snapshot {
   let createdAt = Date.now();
   while (existsSync(path.join(dir, `${createdAt}.zip`))) createdAt++;
   const id = String(createdAt);
-  entries[".kojy-snapshot.json"] = new TextEncoder().encode(JSON.stringify({ reason, createdAt }));
+  // `skipped`: files too big to keep in the copy. A restore leaves them as they are.
+  entries[".kojy-snapshot.json"] = new TextEncoder().encode(JSON.stringify({ reason, createdAt, skipped }));
   writeFileSync(path.join(dir, `${id}.zip`), zipSync(entries, { level: 6 }));
   const all = readdirSync(dir).filter((n) => n.endsWith(".zip")).sort();
   for (const old of all.slice(0, Math.max(0, all.length - MAX_SNAPSHOTS))) rmSync(path.join(dir, old), { force: true });
@@ -356,10 +520,15 @@ export function restoreSnapshot(uuid: string, id: string): number {
   const file = path.join(SNAPSHOT_DIR, uuid, `${id}.zip`);
   if (!existsSync(file)) throw new ProjectFileError("That snapshot no longer exists");
   const files = unzipSync(readFileSync(file));
+  let leftOut = new Set<string>();
+  try { leftOut = new Set((JSON.parse(strFromU8(files[".kojy-snapshot.json"] ?? new Uint8Array())) as { skipped?: string[] }).skipped ?? []); } catch { /* an old snapshot */ }
   delete files[".kojy-snapshot.json"];
   const root = ensureProjectDir(uuid);
   let changed = 0;
   for (const f of listFiles(uuid)) {
+    // Files the snapshot left out (too big) stay as they are; older snapshots
+    // didn't list them, so a big file is never removed by a restore either.
+    if (leftOut.has(f.path) || f.size > SNAPSHOT_FILE_MAX_BYTES) continue;
     if (!f.isDir && !isPersistentData(f.path) && !(f.path in files)) {
       rmSync(path.join(root, f.path), { force: true });
       changed++;

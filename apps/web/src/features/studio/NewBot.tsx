@@ -10,6 +10,7 @@ import { clearIdea, pendingIdea } from "../../lib/idea";
 import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
 import { trpc, trpcClient } from "../../lib/trpc";
+import { MAX_ZIP_MB, uploadBotZip, zipProblem } from "../../lib/uploadZip";
 
 /** Line icons for the nine ready-made bots (by template id); the emoji is the fallback. */
 const TEMPLATE_ICONS: Record<string, string> = {
@@ -47,12 +48,13 @@ export function NewBot() {
   const [zip, setZip] = useState<File | null>(null);
   const [platformFilter, setPlatformFilter] = useState<"all" | "highrise" | "discord" | "telegram">("all");
   const [zipBusy, setZipBusy] = useState(false);
+  const [zipPct, setZipPct] = useState<number | null>(null);
   const [zipError, setZipError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const takeZip = (f: File | undefined) => {
     if (!f) return;
-    if (!/\.zip$/i.test(f.name)) { setZipError("That isn't a .zip file."); return; }
-    if (f.size > 30 * 1024 * 1024) { setZipError("The .zip is over 30 MB."); return; }
+    const problem = zipProblem(f);
+    if (problem) { setZipError(problem); return; }
     setZipError(null); setZip(f); setTemplateId(null); setFromGit(false);
   };
   const createFromZip = async (botName: string) => {
@@ -60,11 +62,10 @@ export function NewBot() {
     setZipBusy(true); setZipError(null);
     try {
       const p = await trpcClient.projects.create.mutate({ name: botName, ...(description.trim() ? { description: description.trim() } : {}) });
-      const bytes = new Uint8Array(await zip.arrayBuffer());
-      let bin = "";
-      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      try { await trpcClient.projects.uploadZip.mutate({ id: p.id, zipBase64: btoa(bin) }); }
-      catch (e) { setZipError(`The bot was created, but the upload didn't work: ${(e as Error).message}. Upload it again from its Settings.`); return; }
+      setZipPct(0);
+      try { await uploadBotZip(p.id, zip, setZipPct); }
+      catch (e) { setZipError(`The bot was created, but the upload didn't work: ${(e as Error).message} Upload it again from its Settings.`); return; }
+      finally { setZipPct(null); }
       clearIdea();
       void utils.studio.bots.invalidate();
       navigate(`/studio/p/${p.id}`);
@@ -211,7 +212,7 @@ export function NewBot() {
                 {zip
                   ? <><span className="font-semibold text-ink">{zip.name}</span><span className="text-[13px] text-ink-2">{(zip.size / 1048576).toFixed(1)} MB · Kojy reads it and tests it after you create the bot</span>
                       <button type="button" className="text-sm font-semibold text-co-ink hover:underline" onClick={(e) => { e.preventDefault(); setZip(null); }}>Remove</button></>
-                  : <><span className="font-semibold text-ink">Already have the code?</span><span className="text-[13.5px] text-ink-2">Drop a .zip here (from Replit or your computer), or click to choose one. Up to 30 MB.</span></>}
+                  : <><span className="font-semibold text-ink">Already have the code?</span><span className="text-[13.5px] text-ink-2">Drop a .zip here (from Replit or your computer), or click to choose one. Up to {MAX_ZIP_MB} MB.</span></>}
               </label>
               {zipError && <p className="mt-2 text-sm text-[#B42323]" role="alert">{zipError}</p>}
             </div>
@@ -228,7 +229,7 @@ export function NewBot() {
           <div className="flex flex-wrap items-center gap-x-5 gap-y-3 pt-6 border-t border-line">
             <button type="submit" disabled={!canCreate || create.isPending || zipBusy}
               className="inline-flex items-center gap-2 h-[52px] px-6 bg-co text-white text-base font-semibold rounded-[10px] shadow-glow-primary hover:bg-co-press disabled:opacity-45 disabled:shadow-none transition-colors">
-              {create.isPending || zipBusy ? (fromGit || zip ? "Uploading…" : "Creating…") : zip ? "Create bot from the .zip" : fromGit ? "Import bot" : templateId ? "Create bot" : "Build it with Kojy"}
+              {create.isPending || zipBusy ? (zipPct !== null ? (zipPct < 1 ? `Uploading… ${Math.round(zipPct * 100)}%` : "Unpacking…") : fromGit || zip ? "Uploading…" : "Creating…") : zip ? "Create bot from the .zip" : fromGit ? "Import bot" : templateId ? "Create bot" : "Build it with Kojy"}
             </button>
             <span className="text-sm text-ink-2">
               {fromGit ? "Kojy reads the code, tests it, then asks for its secrets." : templateId ? "It works right away. Kojy will ask for its secrets." : "Kojy writes it, tests it in a fake room, then asks for its secrets."}

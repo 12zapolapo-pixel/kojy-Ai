@@ -11,6 +11,7 @@ import { apiUrl } from "../helpers/liveStack.js";
 import pg from "pg";
 import { Redis } from "ioredis";
 import { zipSync, strToU8 } from "fflate";
+import { randomBytes } from "node:crypto";
 
 const DB_URL = process.env.DATABASE_URL ?? "";
 const REDIS_URL = process.env.REDIS_URL ?? "";
@@ -82,6 +83,33 @@ describe("Python bot projects", () => {
     expect(up.error).toBeUndefined();
     expect(up.data.written).toBe(2);
     expect(up.data.entrypoint).toBe("bot:ITestBot");
+  });
+
+  test("big zips are streamed to /uploads/zip first, then unpacked by uploadZip", async () => {
+    const base = apiUrl();
+    const zip = zipSync({ "big/bot.py": strToU8("from highrise import BaseBot\nclass ITestBot(BaseBot):\n    pass\n"), "big/assets/blob.bin": [randomBytes(3 * 1024 * 1024), { level: 0 }] });
+    expect(zip.length).toBeGreaterThan(3 * 1024 * 1024);
+    // Not signed in: refused.
+    const anon = await fetch(`${base}/uploads/zip`, { method: "POST", body: zip });
+    expect(anon.status).toBe(401);
+    // Not a zip: refused.
+    const text = await fetch(`${base}/uploads/zip`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "hello, not a zip" });
+    expect(text.status).toBe(400);
+    // Over the 2 MB JSON cap, which this route doesn't use.
+    const res = await fetch(`${base}/uploads/zip`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/zip" }, body: zip });
+    expect(res.status).toBe(200);
+    const { uploadId } = await res.json() as { uploadId: string };
+    expect(uploadId).toMatch(/^\d+-[0-9a-f-]{36}$/);
+    // Someone else's id (another user number) is refused.
+    const other = uploadId.replace(/^\d+/, "999999");
+    expect((await call("projects.uploadZip", { id: projectId, uploadId: other })).error?.code).toBe("BAD_REQUEST");
+    const up = await call("projects.uploadZip", { id: projectId, uploadId });
+    expect(up.error).toBeUndefined();
+    expect(up.data.written).toBe(2);
+    const listed = await call("projects.listFiles", { id: projectId }, "query");
+    expect(listed.data.find((f: { path: string }) => f.path === "assets/blob.bin")?.size).toBe(3 * 1024 * 1024);
+    // An upload is used once.
+    expect((await call("projects.uploadZip", { id: projectId, uploadId })).error?.code).toBe("BAD_REQUEST");
   });
 
   test("lists and reads files, and refuses paths outside the project", async () => {

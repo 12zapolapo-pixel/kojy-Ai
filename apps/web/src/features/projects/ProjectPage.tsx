@@ -10,6 +10,7 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { trpc, trpcClient, type RouterOutputs } from "../../lib/trpc";
+import { MAX_ZIP_MB, uploadBotZip, zipProblem } from "../../lib/uploadZip";
 import { StatusBadge } from "./StatusBadge";
 import { ProblemsButton } from "./Problems";
 import { ChecksTab } from "./ChecksTab";
@@ -543,13 +544,6 @@ function SavedTests({ projectId }: { projectId: string }) {
 
 // ── settings: upload / entrypoint / download / delete ────────────────────────
 
-async function fileToBase64(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-
 function saveZip(filename: string, zipBase64: string) {
   const bytes = Uint8Array.from(atob(zipBase64), (c) => c.charCodeAt(0));
   const url = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
@@ -664,13 +658,21 @@ export function SettingsTab({ project }: { project: Project }) {
   const refresh = () => { void utils.projects.get.invalidate({ id: project.id }); void utils.projects.listFiles.invalidate({ id: project.id }); void utils.projects.list.invalidate(); };
 
   const update = trpc.projects.update.useMutation({ onSuccess: refresh });
-  const upload = trpc.projects.uploadZip.useMutation({
-    onSuccess: (r) => {
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [uploadErr, setUploadErr] = useState<string | null>(null);
+  const uploadZip = async (f: File) => {
+    setUploadMsg(null); setUploadErr(null); setUploadPct(0);
+    try { upload.onSuccess(await uploadBotZip(project.id, f, setUploadPct)); }
+    catch (e) { setUploadErr((e as Error).message); }
+    finally { setUploadPct(null); }
+  };
+  const upload = {
+    onSuccess: (r: Awaited<ReturnType<typeof uploadBotZip>>) => {
       if (r.entrypoint) setEntry(r.entrypoint);
       setUploadMsg(`Uploaded ${r.written} files.${r.keptData.length ? ` Kept your bot's existing data (${r.keptData.length} files).` : ""}${r.entrypoint ? ` Entrypoint: ${r.entrypoint}` : " Couldn't find the bot class — set the entrypoint below."}${r.tokens.length ? ` Careful: ${r.tokens.length} token${r.tokens.length === 1 ? " is" : "s are"} written in the code (${r.tokens.slice(0, 3).map((t) => `${t.file}:${t.line}`).join(", ")}). Move ${r.tokens.length === 1 ? "it" : "them"} to Secrets in the Secrets tab.` : ""}`);
       refresh();
     },
-  });
+  };
   const detect = trpc.projects.detectEntrypoint.useQuery({ id: project.id }, { enabled: false });
   const remove = trpc.projects.delete.useMutation({ onSuccess: () => { void utils.projects.list.invalidate(); void utils.studio.bots.invalidate(); navigate("/projects"); } });
 
@@ -681,21 +683,21 @@ export function SettingsTab({ project }: { project: Project }) {
         <section className="space-y-2">
           <h2 className="text-sm font-medium text-ink">Upload code</h2>
           <p className="text-xs text-ink-3">
-            A .zip of your bot (up to 30 MB). Files with the same name are replaced; the bot's <span className="font-mono">data/</span> folder
+            A .zip of your bot (up to {MAX_ZIP_MB} MB). Files with the same name are replaced; the bot's <span className="font-mono">data/</span> folder
             and database files already here are always kept.
           </p>
-          <input type="file" accept=".zip,application/zip" disabled={upload.isPending}
+          <input type="file" accept=".zip,application/zip" disabled={uploadPct !== null}
             className="text-sm text-ink-2 file:mr-3 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-ink/[0.06] file:text-ink"
             onChange={async (e) => {
               const f = e.target.files?.[0];
               e.target.value = "";
               if (!f) return;
-              setUploadMsg(null);
-              if (f.size > 30 * 1024 * 1024) { setUploadMsg("That zip is over 30 MB."); return; }
-              upload.mutate({ id: project.id, zipBase64: await fileToBase64(f) });
+              const problem = zipProblem(f);
+              if (problem) { setUploadMsg(null); setUploadErr(problem); return; }
+              await uploadZip(f);
             }} />
-          {upload.isPending && <p className="text-xs text-ink-3">Uploading…</p>}
-          {upload.isError && <p className="text-xs text-red-700">{upload.error.message}</p>}
+          {uploadPct !== null && <p className="text-xs text-ink-3">{uploadPct < 1 ? `Uploading… ${Math.round(uploadPct * 100)}%` : "Unpacking…"}</p>}
+          {uploadErr && <p className="text-xs text-red-700">{uploadErr}</p>}
           {uploadMsg && <p className="text-xs text-co-ink">{uploadMsg}</p>}
         </section>
 
