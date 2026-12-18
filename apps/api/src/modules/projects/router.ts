@@ -35,7 +35,7 @@ import { listDatabases, describeDatabase, readTable } from "./data.js";
 import { listThread, addToThread, addOwnerMessage, attachmentsInput, agentProgress, noteOwnerEdit } from "./chat.js";
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
-import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, hashWebPassword, parseCron, nextRun, isTimeZone, alertText, deliverAlert, starterCommands, missingSecrets, publicSlugOf, PUBLIC_SLUG_RE, discordWebhookProblem, telegramProblem, timeZoneProblem, type AlertKind, type BotCommands, type BotReport } from "@kojyai/shared/projects";
+import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, hashWebPassword, webNameProblem, webNameOf, parseCron, nextRun, isTimeZone, alertText, deliverAlert, starterCommands, missingSecrets, publicSlugOf, PUBLIC_SLUG_RE, discordWebhookProblem, telegramProblem, timeZoneProblem, type AlertKind, type BotCommands, type BotReport } from "@kojyai/shared/projects";
 import { askRunner, inspectBot, reportAfterUpload, testRoom } from "./runner.js";
 import { discardUpload, uploadedZip } from "./uploads.js";
 import { HostApiError, botHostProvider } from "@kojyai/shared/bothost";
@@ -127,7 +127,7 @@ const publicProject = (p: typeof botProjects.$inferSelect) => ({
   id: p.uuid, name: p.name, entrypoint: p.entrypoint, desiredState: p.desiredState, status: p.status,
   // Whether it's really in its room (not just running), from the runner's latest room check.
   room: roomState(p), roomName: p.roomName, presenceNote: p.presenceNote, presenceAt: p.presenceAt,
-  statusMessage: p.statusMessage, lastExitCode: p.lastExitCode, restartCount: p.restartCount, pythonVersion: p.pythonVersion, memoryLimitMb: p.memoryLimitMb, alertsEnabled: p.alertsEnabled, web: { on: p.webEnabled, locked: !!p.webPassword, path: botWebPath(p.uuid), port: botWebPort(p.id) },
+  statusMessage: p.statusMessage, lastExitCode: p.lastExitCode, restartCount: p.restartCount, pythonVersion: p.pythonVersion, memoryLimitMb: p.memoryLimitMb, alertsEnabled: p.alertsEnabled, web: { on: p.webEnabled, locked: !!p.webPassword, path: botWebPath(p.uuid, p.webName), idPath: botWebPath(p.uuid), name: p.webName ?? null, suggestedName: webNameOf(p.name), port: botWebPort(p.id) },
   lastStartedAt: p.lastStartedAt, agentState: p.agentState, autoFix: p.autoFix, dailyCheckup: p.dailyCheckup, lastCheckupAt: p.lastCheckupAt, createdAt: p.createdAt, updatedAt: p.updatedAt,
   // Where it runs: no hostId = KojyAI's server; a hostId without a server = waiting for a free one.
   hostId: p.hostId, hostServer: p.hostServer,
@@ -483,6 +483,27 @@ export const projectsRouter = router({
         .set({ webEnabled: input.on, ...(input.password !== undefined && { webPassword: input.password === null ? null : hashWebPassword(input.password) }) })
         .where(eq(botProjects.id, project.id)).returning();
       return publicProject(row!);
+    }),
+
+  /** A custom name for the web address (/b/<name>/), or null to use the bot's id only. The id link keeps working. */
+  setWebName: permittedProc("bots:update")
+    .input(projectId.extend({ name: z.string().trim().toLowerCase().max(60).nullable() }))
+    .mutation(async ({ ctx, input }) => {
+      const project = await loadProject(ctx, input.id);
+      if (input.name !== null) {
+        const problem = webNameProblem(input.name);
+        if (problem) throw new TRPCError({ code: "BAD_REQUEST", message: problem });
+        const [taken] = await ctx.db.select({ id: botProjects.id }).from(botProjects).where(eq(botProjects.webName, input.name)).limit(1);
+        if (taken && taken.id !== project.id) throw new TRPCError({ code: "CONFLICT", message: `The link /b/${input.name}/ is taken. Try another.` });
+      }
+      try {
+        const [row] = await ctx.db.update(botProjects).set({ webName: input.name }).where(eq(botProjects.id, project.id)).returning();
+        return publicProject(row!);
+      } catch (e) {
+        // Two owners picking the same name at once: the unique index decides.
+        if ((e as { code?: string }).code === "23505") throw new TRPCError({ code: "CONFLICT", message: `The link /b/${input.name}/ is taken. Try another.` });
+        throw e;
+      }
     }),
 
   delete: permittedProc("bots:delete").input(projectId).mutation(async ({ ctx, input }) => {

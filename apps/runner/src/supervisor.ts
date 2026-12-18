@@ -533,7 +533,7 @@ export class Supervisor {
       KOJY_EXPECT_LISTED: project.roomListsBot ? "1" : "0",
       ...(process.env.HR_BOTAPI_URL ? { HR_BOTAPI_URL: process.env.HR_BOTAPI_URL } : {}),
       // Step 34: the port its web page listens on (its web address forwards there), and that address.
-      ...(isStartCommand(project.entrypoint) ? { PORT: String(botWebPort(project.id)), ...(project.webEnabled && process.env.FRONTEND_URL ? { KOJY_WEB_URL: `${process.env.FRONTEND_URL.replace(/\/$/, "")}${botWebPath(project.uuid)}` } : {}) } : {}),
+      ...(isStartCommand(project.entrypoint) ? { PORT: String(botWebPort(project.id)), ...(project.webEnabled && process.env.FRONTEND_URL ? { KOJY_WEB_URL: `${process.env.FRONTEND_URL.replace(/\/$/, "")}${botWebPath(project.uuid, project.webName)}` } : {}) } : {}),
       // Step 32: the optional music server (docker compose --profile music); music bots find it here.
       ...(process.env.LAVALINK_URL ? { LAVALINK_URL: process.env.LAVALINK_URL, LAVALINK_PASSWORD: process.env.LAVALINK_PASSWORD ?? "" } : {}),
     };

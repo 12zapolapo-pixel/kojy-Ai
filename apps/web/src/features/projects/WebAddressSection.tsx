@@ -6,13 +6,18 @@
 import { useState } from "react";
 import { trpc } from "../../lib/trpc";
 
-interface Props { project: { id: string; web: { on: boolean; locked: boolean; path: string; port: number } } }
+interface Props { project: { id: string; web: { on: boolean; locked: boolean; path: string; idPath: string; name: string | null; suggestedName: string; port: number } } }
 
 export function WebAddressSection({ project }: Props) {
   const utils = trpc.useUtils();
   const set = trpc.projects.setWeb.useMutation({ onSuccess: () => { void utils.projects.get.invalidate({ id: project.id }); setPassword(""); } });
   const [password, setPassword] = useState("");
+  const [name, setName] = useState(project.web.name ?? project.web.suggestedName);
+  const [copied, setCopied] = useState(false);
+  const setName_ = trpc.projects.setWebName.useMutation({ onSuccess: () => { void utils.projects.get.invalidate({ id: project.id }); } });
   const url = `${window.location.origin}${project.web.path}`;
+  const cleaned = name.trim().toLowerCase();
+  const copy = () => { void navigator.clipboard?.writeText(url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); };
   return (
     <section className="space-y-2">
       <h2 className="text-sm font-medium text-ink">Web address</h2>
@@ -23,7 +28,27 @@ export function WebAddressSection({ project }: Props) {
       </label>
       {project.web.on && (
         <>
-          <p className="text-sm"><a href={url} target="_blank" rel="noreferrer" className="font-mono text-co-ink hover:underline break-all">{url}</a></p>
+          <p className="text-sm flex flex-wrap items-center gap-2">
+            <a href={url} target="_blank" rel="noreferrer" className="font-mono text-co-ink hover:underline break-all">{url}</a>
+            <button type="button" onClick={copy} className="px-2 py-0.5 rounded-md border border-line-strong text-xs">{copied ? "Copied" : "Copy"}</button>
+          </p>
+          <div className="space-y-1">
+            <label htmlFor="web-name" className="text-xs font-medium text-ink-2">Custom link</label>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-mono text-ink-3 break-all">{window.location.origin}/b/</span>
+              <input id="web-name" value={name} maxLength={40} spellCheck={false} autoCapitalize="none" autoCorrect="off"
+                onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
+                className="w-44 px-3 py-1.5 rounded-lg border border-line-strong bg-transparent font-mono" />
+              <button type="button" disabled={cleaned.length < 3 || cleaned === project.web.name || setName_.isPending}
+                onClick={() => setName_.mutate({ id: project.id, name: cleaned })}
+                className="px-3 py-1.5 rounded-lg border border-line-strong disabled:opacity-50">Save link</button>
+              {project.web.name && <button type="button" disabled={setName_.isPending}
+                onClick={() => { setName_.mutate({ id: project.id, name: null }); setName(project.web.suggestedName); }}
+                className="px-3 py-1.5 rounded-lg border border-line-strong">Use the id link</button>}
+            </div>
+            <p className="text-xs text-ink-3">3–40 lowercase letters, numbers and dashes.{project.web.name ? <> The id link <span className="font-mono break-all">{project.web.idPath}</span> still works.</> : null}</p>
+            {setName_.error && <p className="text-xs text-red-700">{setName_.error.message}</p>}
+          </div>
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={project.web.locked ? "New password" : "Password (optional)"} minLength={6}
               className="px-3 py-1.5 rounded-lg border border-line-strong bg-transparent" />

@@ -1,5 +1,5 @@
 /**
- * Step 34: a bot's web address. /b/<uuid>/… is forwarded to the port the bot
+ * Step 34: a bot's web address. /b/<uuid>/… (or /b/<custom name>/…) is forwarded to the port the bot
  * listens on (PORT), when its owner turned the address on; with a password
  * set, the browser asks for it first. Plain HTTP only (no WebSockets).
  *
@@ -13,7 +13,7 @@
  */
 import { Hono } from "hono";
 import { eq } from "drizzle-orm";
-import { botWebPort, checkWebPassword } from "@kojyai/shared/projects";
+import { botWebPort, checkWebPassword, WEB_NAME_RE } from "@kojyai/shared/projects";
 import { checkRateLimit } from "@kojyai/security";
 import { db, schema } from "../../db/client.js";
 import { getRedis } from "../../utils/redis.js";
@@ -47,19 +47,26 @@ const text = (status: number, body: string, headers: Record<string, string> = {}
 
 export const botWebRoutes = new Hono();
 
-botWebRoutes.all("/:uuid/*", async (c) => {
-  const uuid = c.req.param("uuid");
-  if (!UUID.test(uuid)) return text(404, "Not found.");
+botWebRoutes.all("/:key/*", async (c) => {
+  // The bot's id, or the custom name its owner gave the address.
+  const key = c.req.param("key");
+  const byId = UUID.test(key);
+  if (!byId && !WEB_NAME_RE.test(key)) return text(404, "Not found.");
+  // "/b/<key>" without the last slash: the page's relative links (data/…) need it.
+  // 302: a custom name can be changed or given to another bot later, so browsers shouldn't remember this for good.
+  const visited = new URL(c.req.url);
+  if (visited.pathname.endsWith(`/b/${key}`)) return c.redirect(`/b/${key}/${visited.search}`, 302);
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
   const ip = resolveClientIp(env?.incoming?.socket?.remoteAddress, c.req.header("x-forwarded-for"));
-  const limit = await checkRateLimit(getRedis(), `${uuid}:${ip}`, { windowMs: 60_000, maxHits: PER_VISITOR, keyPrefix: "rl:botweb" });
+  const limit = await checkRateLimit(getRedis(), `${key}:${ip}`, { windowMs: 60_000, maxHits: PER_VISITOR, keyPrefix: "rl:botweb" });
   if (!limit.allowed) return text(429, "Too many requests: slow down.", { "retry-after": "60" });
-  const all = await checkRateLimit(getRedis(), uuid, { windowMs: 60_000, maxHits: PER_BOT, keyPrefix: "rl:botweb:all" });
-  if (!all.allowed) return text(429, "This bot's page is very busy right now. Try again in a minute.", { "retry-after": "60" });
 
-  const [p] = await db.select({ id: schema.botProjects.id, on: schema.botProjects.webEnabled, password: schema.botProjects.webPassword })
-    .from(schema.botProjects).where(eq(schema.botProjects.uuid, uuid)).limit(1);
+  const [p] = await db.select({ id: schema.botProjects.id, uuid: schema.botProjects.uuid, on: schema.botProjects.webEnabled, password: schema.botProjects.webPassword })
+    .from(schema.botProjects).where(byId ? eq(schema.botProjects.uuid, key) : eq(schema.botProjects.webName, key)).limit(1);
   if (!p || !p.on) return text(404, "This bot has no web address.");
+  // Counted per bot, whichever of its addresses (id or name) was used.
+  const all = await checkRateLimit(getRedis(), p.uuid, { windowMs: 60_000, maxHits: PER_BOT, keyPrefix: "rl:botweb:all" });
+  if (!all.allowed) return text(429, "This bot's page is very busy right now. Try again in a minute.", { "retry-after": "60" });
   const preflight = botPreflight(c.req.method, c.req.header("access-control-request-method"), c.req.header("access-control-request-headers"));
   if (preflight) return new Response(null, { status: 204, headers: { ...SAFE, ...preflight } });
 
@@ -72,7 +79,8 @@ botWebRoutes.all("/:uuid/*", async (c) => {
     headers.delete("authorization");
   }
 
-  const prefix = `/b/${uuid}`;
+  // The address the visitor used: links, redirects and cookies stay under it.
+  const prefix = `/b/${key}`;
   const url = new URL(c.req.url);
   const rest = url.pathname.slice(url.pathname.indexOf(prefix) + prefix.length) || "/";
   headers.set("x-forwarded-prefix", prefix);
@@ -112,4 +120,8 @@ botWebRoutes.all("/:uuid/*", async (c) => {
   }
 });
 
-botWebRoutes.all("/:uuid", (c) => c.redirect(`/b/${c.req.param("uuid")}/`, 301));
+botWebRoutes.all("/:key", (c) => {
+  const key = c.req.param("key");
+  if (!UUID.test(key) && !WEB_NAME_RE.test(key)) return text(404, "Not found.");
+  return c.redirect(`/b/${key}/`, 302);
+});

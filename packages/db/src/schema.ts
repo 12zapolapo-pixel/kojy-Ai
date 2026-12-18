@@ -895,6 +895,8 @@ export const botProjects = pgTable("bot_projects", {
   // Step 34: a web address for the bot (/b/<uuid>/ → its PORT), with an optional password (scrypt hash).
   webEnabled:    boolean("web_enabled").notNull().default(false),
   webPassword:   varchar("web_password", { length: 200 }),
+  // A custom name for the web address (/b/<name>/ as well as /b/<uuid>/); null: the id only.
+  webName:       varchar("web_name", { length: 40 }),
   // Step 35: the most memory the bot (with its child processes) may use, in MB.
   memoryLimitMb: integer("memory_limit_mb").default(512).notNull(),
   // Step 36: problems with this bot are sent to the owner's alert channels.
@@ -908,6 +910,7 @@ export const botProjects = pgTable("bot_projects", {
 }, (t) => ({
   uuidIdx: uniqueIndex("bot_projects_uuid_idx").on(t.uuid),
   orgIdx:  index("bot_projects_org_idx").on(t.orgId),
+  webNameIdx: uniqueIndex("bot_projects_web_name_idx").on(t.webName),
 }));
 
 export interface HostSync {

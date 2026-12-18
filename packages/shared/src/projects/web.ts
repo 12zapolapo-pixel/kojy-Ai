@@ -9,8 +9,29 @@ export function botWebPort(projectId: number): number {
   return 20_000 + (projectId % 40_000);
 }
 
-/** The path its address starts with. */
-export const botWebPath = (uuid: string) => `/b/${uuid}/`;
+/** The path its address starts with: its custom name when it has one, else its id. */
+export const botWebPath = (uuid: string, name?: string | null) => `/b/${name || uuid}/`;
+
+/** A custom web address name: 3-40 lowercase letters, numbers and single dashes. */
+export const WEB_NAME_RE = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,38}[a-z0-9]$/;
+const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Words a bot's page may not use: it is served from the website's own address, so these could pass for KojyAI's own pages. */
+const RESERVED_WORDS = ["kojy", "admin", "login", "logon", "signin", "sign-in", "signup", "sign-up", "password", "verify", "account", "support", "official", "billing", "payment", "secure", "auth", "oauth", "api", "staff", "moderator"];
+
+/** Why a custom web address name can't be used, or null when it can. */
+export function webNameProblem(name: string): string | null {
+  if (!WEB_NAME_RE.test(name)) return "Use 3–40 lowercase letters, numbers and single dashes, starting and ending with a letter or number.";
+  if (UUID_LIKE.test(name)) return "That looks like a bot id. Pick a name.";
+  const word = RESERVED_WORDS.find((w) => name.includes(w));
+  if (word) return `Names with "${word}" in them are kept for KojyAI's own pages. Pick another.`;
+  return null;
+}
+
+/** A starting suggestion from the bot's name ("Amazon world" → "amazon-world"). */
+export function webNameOf(botName: string): string {
+  const base = botName.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+  return base.length >= 3 ? base : `${base || "bot"}-site`;
+}
 
 export function hashWebPassword(password: string): string {
   const salt = randomBytes(16);

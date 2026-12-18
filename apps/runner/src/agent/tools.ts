@@ -32,7 +32,7 @@ import { queryData, roomActivity } from "./dataTools.js";
 import type { GitService } from "../git.js";
 import { VENVS_DIR } from "../supervisor.js";
 import { lockLines } from "../lockfile.js";
-import { addedTokens, tokenRefusal, envVarsIn, entrypointProblem, isStartCommand, botWebPath, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
+import { addedTokens, tokenRefusal, envVarsIn, entrypointProblem, isStartCommand, botWebPath, webNameProblem, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
 import { diagnoseDiscord, type CodeFile } from "./discord.js";
 import { applyEdit, applyEdits } from "./editing.js";
 import { fetchPublic } from "./webFetch.js";
@@ -1202,14 +1202,31 @@ ${next}`, 8000), cardKind: "report", card: { reportId: id, report },
           await ctx.db.update(botProjects).set({ webEnabled: on }).where(eq(botProjects.id, ctx.project.id));
           (ctx.project as { webEnabled?: boolean }).webEnabled = on;
         }
+        let named = "";
+        if (typeof args.name === "string") {
+          const name = args.name.trim().toLowerCase();
+          if (name) {
+            const problem = webNameProblem(name);
+            if (problem) return { ok: false, output: `Can't use "${name}" as the link: ${problem}`, summary: "Link name not allowed" };
+            const [taken] = await ctx.db.select({ id: botProjects.id }).from(botProjects).where(eq(botProjects.webName, name)).limit(1);
+            if (taken && taken.id !== ctx.project.id) return { ok: false, output: `The link /b/${name}/ is taken by another bot. Ask the owner for another name.`, summary: "Link name taken" };
+          }
+          try {
+            await ctx.db.update(botProjects).set({ webName: name || null }).where(eq(botProjects.id, ctx.project.id));
+          } catch {
+            return { ok: false, output: `The link /b/${name}/ was just taken. Ask the owner for another name.`, summary: "Link name taken" };
+          }
+          (ctx.project as { webName?: string | null }).webName = name || null;
+          named = name ? ` The custom link /b/${name}/ is set (the old id link still works). Restart the bot so KOJY_WEB_URL uses it.` : " The custom link was removed: the bot's id link is used.";
+        }
         const enabled = on ?? Boolean((ctx.project as { webEnabled?: boolean }).webEnabled);
         const base = (process.env.FRONTEND_URL ?? "").replace(/\/$/, "");
-        const link = `${base}${botWebPath(ctx.project.uuid)}`;
-        if (!enabled) return { ok: true, output: "The web address is off. Turn it on with web_address on=true when the site is ready.", summary: "Web address is off", cardKind: "ui", card: { panel: "settings" } };
+        const link = `${base}${botWebPath(ctx.project.uuid, (ctx.project as { webName?: string | null }).webName)}`;
+        if (!enabled) return { ok: true, output: `The web address is off.${named} Turn it on with web_address on=true when the site is ready.`, summary: named ? "Set the link name" : "Web address is off", cardKind: "ui", card: { panel: "settings" } };
         return {
           ok: true,
-          output: `The web address is on: ${link}\nGive the owner this exact link (it's also in Settings → Web address; there is no Preview button). Restart the bot (bot_control restart) so the site starts; if the link says the bot isn't answering, the server isn't listening on 0.0.0.0 at os.environ["PORT"].`,
-          summary: on === true ? "Turned on the web address" : "Checked the web address",
+          output: `The web address is on: ${link}${named}\nGive the owner this exact link (it's also in Settings → Web address; there is no Preview button). Restart the bot (bot_control restart) so the site starts; if the link says the bot isn't answering, the server isn't listening on 0.0.0.0 at os.environ["PORT"].`,
+          summary: named ? "Set the custom link" : on === true ? "Turned on the web address" : "Checked the web address",
           cardKind: "ui", card: { panel: "settings" },
         };
       }
