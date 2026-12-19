@@ -31,6 +31,7 @@ import { decryptApiKey, radioToken } from "@kojyai/shared/crypto";
 import { ActivityRecorder, notifyUser, sendAlert } from "@kojyai/db";
 import { createLogger } from "./logger.js";
 import { captureAs, grantDir, grantDirOnce, sandboxUid, spawnAs, type Sandboxed } from "./sandbox.js";
+import { markedUid, removeTree } from "./removeTree.js";
 import { LOCK_AFTER_MS, hasLock, lockLines, usableLock, writeLock } from "./lockfile.js";
 import { checkPackageSite, explainPipFailure, type PackageSiteStatus } from "./pipErrors.js";
 import { HIGHRISE_SDK, baseRequirementsFor, describeInstallCheck, parseBrokenImports, parsePipCheck, venvHasHighriseSdk, type InstallCheck } from "./baseRequirements.js";
@@ -42,7 +43,7 @@ import { askHighrise, highriseMessage, ownersRefusal, refusalAdvice, refusalKind
 import { ResourceWatch } from "./limits.js";
 import { PresenceTracker, SILENT_MS, parsePresence, type PresenceEvent } from "./presence.js";
 import { lastException } from "./agent/autoFix.js";
-import { botWebPath, botWebPort, isStartCommand, pythonFor, restoreKnownGood, saveKnownGood, startCommand, PROJECTS_DIR, VENVS_DIR } from "@kojyai/shared/projects";
+import { botSiteDomain, botSiteUrl, botWebPath, botWebPort, isStartCommand, pythonFor, restoreKnownGood, saveKnownGood, startCommand, PROJECTS_DIR, VENVS_DIR } from "@kojyai/shared/projects";
 
 const log = createLogger("supervisor");
 
@@ -533,7 +534,7 @@ export class Supervisor {
       KOJY_EXPECT_LISTED: project.roomListsBot ? "1" : "0",
       ...(process.env.HR_BOTAPI_URL ? { HR_BOTAPI_URL: process.env.HR_BOTAPI_URL } : {}),
       // Step 34: the port its web page listens on (its web address forwards there), and that address.
-      ...(isStartCommand(project.entrypoint) ? { PORT: String(botWebPort(project.id)), ...(project.webEnabled && process.env.FRONTEND_URL ? { KOJY_WEB_URL: `${process.env.FRONTEND_URL.replace(/\/$/, "")}${botWebPath(project.uuid, project.webName)}` } : {}) } : {}),
+      ...(isStartCommand(project.entrypoint) ? { PORT: String(botWebPort(project.id)), ...(project.webEnabled && process.env.FRONTEND_URL ? { KOJY_WEB_URL: botSiteUrl(project.uuid, project.webName, botSiteDomain()) ?? `${process.env.FRONTEND_URL.replace(/\/$/, "")}${botWebPath(project.uuid, project.webName)}` } : {}) } : {}),
       // Step 32: the optional music server (docker compose --profile music); music bots find it here.
       ...(process.env.LAVALINK_URL ? { LAVALINK_URL: process.env.LAVALINK_URL, LAVALINK_PASSWORD: process.env.LAVALINK_PASSWORD ?? "" } : {}),
     };
@@ -750,20 +751,13 @@ export class Supervisor {
       await this.hosts.purge(uuid, orgId, host, files).catch((err: unknown) => log.warn({ err, uuid }, "Couldn't clean up the bot on its bot host"));
     }
     await this.kill(uuid);
+    // Everything of the bot's goes: its code, its undo copies and its Python environment,
+    // including files the bot itself made (they belong to its own user).
+    const id = payload?.["projectId"];
     const venv = path.join(VENVS_DIR, uuid);
-    try {
-      rmSync(venv, { recursive: true, force: true });
-    } catch (err) {
-      // Files the bot's own user made unwritable: remove them as that user.
-      const marker = path.join(venv, ".kojy-sandbox-uid");
-      const uid = existsSync(marker) ? Number(readFileSync(marker, "utf8").trim()) : NaN;
-      if (!Number.isInteger(uid)) { log.warn({ err, uuid }, "Could not remove the Python environment"); return; }
-      await new Promise<void>((resolve) => {
-        const { child } = spawnAs(uid, "rm", ["-rf", "--", venv], { stdio: "ignore", env: baseEnv() });
-        child.once("exit", () => resolve());
-        child.once("error", () => resolve());
-      });
-      rmSync(venv, { recursive: true, force: true });
+    const uid = typeof id === "number" && Number.isInteger(id) && id > 0 ? sandboxUid(id) : markedUid(venv);
+    for (const dir of [venv, path.join(PROJECTS_DIR, uuid), path.join(PROJECTS_DIR, ".snapshots", uuid)]) {
+      if (!(await removeTree(dir, uid))) log.warn({ uuid, dir }, "Some files of the deleted bot are still there");
     }
   }
 

@@ -45,6 +45,11 @@ let state: { enabled: boolean; reason: string } | null = null;
 
 export class SandboxUnavailableError extends Error {}
 
+/** The lowest uid a bot runs as. */
+export function sandboxUidBase(): number {
+  return UID_BASE;
+}
+
 /** The Linux user a project's code runs as. */
 export function sandboxUid(projectId: number): number {
   if (!Number.isInteger(projectId) || projectId <= 0) throw new Error(`Bad project id ${projectId}`);

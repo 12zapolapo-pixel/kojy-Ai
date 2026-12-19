@@ -11,9 +11,9 @@
  * and errors never show addresses, ports or the bot's output.
  * OWNERSHIP: apps/api
  */
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { eq } from "drizzle-orm";
-import { botWebPort, checkWebPassword, WEB_NAME_RE } from "@kojyai/shared/projects";
+import { BOT_SITE_HEADERS, DROP_FROM_BOT_SITE, botHostKey, botSiteDomain, botWebPort, checkWebPassword, siteCookie, WEB_NAME_RE } from "@kojyai/shared/projects";
 import { checkRateLimit } from "@kojyai/security";
 import { db, schema } from "../../db/client.js";
 import { getRedis } from "../../utils/redis.js";
@@ -42,48 +42,79 @@ const SAFE: Record<string, string> = {
 /** Headers the bot may not send: they'd loosen what SAFE sets. Cookies are rewritten (scopeCookie). */
 const DROP_FROM_BOT = new Set(["set-cookie", "set-cookie2", "content-security-policy", "content-security-policy-report-only", "x-frame-options", "access-control-allow-origin", "access-control-allow-credentials", "strict-transport-security", "clear-site-data", "service-worker-allowed"]);
 
-const text = (status: number, body: string, headers: Record<string, string> = {}) =>
-  new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8", ...SAFE, ...headers } });
+const text = (status: number, body: string, headers: Record<string, string> = {}, safe: Record<string, string> = SAFE) =>
+  new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8", ...safe, ...headers } });
 
 export const botWebRoutes = new Hono();
 
-botWebRoutes.all("/:key/*", async (c) => {
+botWebRoutes.all("/:key/*", (c) => {
   // The bot's id, or the custom name its owner gave the address.
   const key = c.req.param("key");
-  const byId = UUID.test(key);
-  if (!byId && !WEB_NAME_RE.test(key)) return text(404, "Not found.");
+  if (!UUID.test(key) && !WEB_NAME_RE.test(key)) return text(404, "Not found.");
   // "/b/<key>" without the last slash: the page's relative links (data/…) need it.
   // 302: a custom name can be changed or given to another bot later, so browsers shouldn't remember this for good.
   const visited = new URL(c.req.url);
   if (visited.pathname.endsWith(`/b/${key}`)) return c.redirect(`/b/${key}/${visited.search}`, 302);
+  return serveBot(c, key, false);
+});
+
+/**
+ * A request to a bot's own address (https://<key>.<BOT_SITE_DOMAIN>/…), or null
+ * when the Host isn't one. boot.ts asks this first, before the website's routes.
+ */
+export function botSiteRequest(c: Context): Promise<Response> | null {
+  const key = botHostKey(c.req.header("host"), botSiteDomain());
+  return key ? serveBot(c, key, true) : null;
+}
+
+/**
+ * Caddy asks this before it gets an HTTPS certificate for a bot's own address
+ * (on-demand TLS): yes only for a bot whose web address is on, so nobody can
+ * make it fetch certificates for made-up names.
+ */
+export async function botSiteAllowed(domain: string | undefined): Promise<boolean> {
+  const key = botHostKey(domain, botSiteDomain());
+  if (!key) return false;
+  const [p] = await db.select({ on: schema.botProjects.webEnabled }).from(schema.botProjects)
+    .where(UUID.test(key) ? eq(schema.botProjects.uuid, key) : eq(schema.botProjects.webName, key)).limit(1);
+  return !!p?.on;
+}
+
+/** `own`: the bot's own address (its own origin, no sandbox, no /b/<key> prefix). */
+async function serveBot(c: Context, key: string, own: boolean): Promise<Response> {
+  const byId = UUID.test(key);
+  const SAFE_HERE = own ? BOT_SITE_HEADERS : SAFE;
+  const say = (status: number, body: string, headers: Record<string, string> = {}) => text(status, body, headers, SAFE_HERE);
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
   const ip = resolveClientIp(env?.incoming?.socket?.remoteAddress, c.req.header("x-forwarded-for"));
   const limit = await checkRateLimit(getRedis(), `${key}:${ip}`, { windowMs: 60_000, maxHits: PER_VISITOR, keyPrefix: "rl:botweb" });
-  if (!limit.allowed) return text(429, "Too many requests: slow down.", { "retry-after": "60" });
+  if (!limit.allowed) return say(429, "Too many requests: slow down.", { "retry-after": "60" });
 
   const [p] = await db.select({ id: schema.botProjects.id, uuid: schema.botProjects.uuid, on: schema.botProjects.webEnabled, password: schema.botProjects.webPassword })
     .from(schema.botProjects).where(byId ? eq(schema.botProjects.uuid, key) : eq(schema.botProjects.webName, key)).limit(1);
-  if (!p || !p.on) return text(404, "This bot has no web address.");
+  if (!p || !p.on) return say(404, "This bot has no web address.");
   // Counted per bot, whichever of its addresses (id or name) was used.
   const all = await checkRateLimit(getRedis(), p.uuid, { windowMs: 60_000, maxHits: PER_BOT, keyPrefix: "rl:botweb:all" });
-  if (!all.allowed) return text(429, "This bot's page is very busy right now. Try again in a minute.", { "retry-after": "60" });
+  if (!all.allowed) return say(429, "This bot's page is very busy right now. Try again in a minute.", { "retry-after": "60" });
   const preflight = botPreflight(c.req.method, c.req.header("access-control-request-method"), c.req.header("access-control-request-headers"));
-  if (preflight) return new Response(null, { status: 204, headers: { ...SAFE, ...preflight } });
+  // At its own address the page reads its own files from its own origin; cross-site checks are the bot's to answer.
+  if (preflight && !own) return new Response(null, { status: 204, headers: { ...SAFE, ...preflight } });
 
   const headers = new Headers();
   c.req.raw.headers.forEach((v, k) => { if (!HOP.has(k.toLowerCase())) headers.set(k, v); });
   if (p.password) {
     const auth = c.req.header("authorization") ?? "";
     const given = auth.startsWith("Basic ") ? Buffer.from(auth.slice(6), "base64").toString("utf8").split(":").slice(1).join(":") : "";
-    if (!given || !checkWebPassword(given, p.password)) return text(401, "This bot's page needs its password.", { "www-authenticate": 'Basic realm="KojyAI bot", charset="UTF-8"' });
+    if (!given || !checkWebPassword(given, p.password)) return say(401, "This bot's page needs its password.", { "www-authenticate": 'Basic realm="KojyAI bot", charset="UTF-8"' });
     headers.delete("authorization");
   }
 
   // The address the visitor used: links, redirects and cookies stay under it.
-  const prefix = `/b/${key}`;
+  const prefix = own ? "" : `/b/${key}`;
   const url = new URL(c.req.url);
   const rest = url.pathname.slice(url.pathname.indexOf(prefix) + prefix.length) || "/";
-  headers.set("x-forwarded-prefix", prefix);
+  if (prefix) headers.set("x-forwarded-prefix", prefix);
+  if (own) headers.set("x-forwarded-proto", "https");
   headers.set("x-forwarded-host", url.host);
   const target = `http://${process.env.RUNNER_BOT_HOST ?? "127.0.0.1"}:${botWebPort(p.id)}${rest}${url.search}`;
   try {
@@ -91,9 +122,9 @@ botWebRoutes.all("/:key/*", async (c) => {
     // A body is read whole (webhooks are small): simple servers need its length, not chunks.
     let body: ArrayBuffer | undefined;
     if (method !== "GET" && method !== "HEAD") {
-      if (Number(c.req.header("content-length") ?? 0) > MAX_BODY) return text(413, "That's too big for a bot's web address (2 MB at most).");
+      if (Number(c.req.header("content-length") ?? 0) > MAX_BODY) return say(413, "That's too big for a bot's web address (2 MB at most).");
       body = await c.req.arrayBuffer();
-      if (body.byteLength > MAX_BODY) return text(413, "That's too big for a bot's web address (2 MB at most).");
+      if (body.byteLength > MAX_BODY) return say(413, "That's too big for a bot's web address (2 MB at most).");
     }
     // The bot gets ANSWER_MS to start answering; the answer itself may then stream for up to TRANSFER_MS.
     const stop = new AbortController();
@@ -106,19 +137,20 @@ botWebRoutes.all("/:key/*", async (c) => {
     }
     setTimeout(() => stop.abort(), TRANSFER_MS).unref();
     const out = new Headers();
-    res.headers.forEach((v, k) => { const key = k.toLowerCase(); if (!HOP.has(key) && !DROP_FROM_BOT.has(key)) out.set(k, v); });
-    for (const cookie of res.headers.getSetCookie()) out.append("set-cookie", scopeCookie(cookie, prefix));
-    for (const [k, v] of Object.entries(SAFE)) out.set(k, v);
+    const drop = own ? DROP_FROM_BOT_SITE : DROP_FROM_BOT;
+    res.headers.forEach((v, k) => { const key = k.toLowerCase(); if (!HOP.has(key) && !drop.has(key)) out.set(k, v); });
+    for (const cookie of res.headers.getSetCookie()) out.append("set-cookie", own ? siteCookie(cookie) : scopeCookie(cookie, prefix));
+    for (const [k, v] of Object.entries(SAFE_HERE)) out.set(k, v);
     // Password-protected pages stay private: other sites (and the page's own sandboxed reads) can't read them.
-    if (!p.password) for (const [k, v] of Object.entries(BOT_PAGE_CORS)) out.set(k, v);
+    if (!p.password && !own) for (const [k, v] of Object.entries(BOT_PAGE_CORS)) out.set(k, v);
     // A redirect to "/x" stays under the bot's address.
     const loc = out.get("location");
-    if (loc?.startsWith("/") && !loc.startsWith("//")) out.set("location", `${prefix}${loc}`);
+    if (prefix && loc?.startsWith("/") && !loc.startsWith("//")) out.set("location", `${prefix}${loc}`);
     return new Response(res.body, { status: res.status, headers: out });
   } catch {
-    return text(502, "The bot isn't answering on its web port. Is it running, and listening on 0.0.0.0 at the port in the PORT variable?");
+    return say(502, "The bot isn't answering on its web port. Is it running, and listening on 0.0.0.0 at the port in the PORT variable?");
   }
-});
+}
 
 botWebRoutes.all("/:key", (c) => {
   const key = c.req.param("key");

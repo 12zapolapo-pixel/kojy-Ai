@@ -5,6 +5,14 @@
 #   123-45-67-89.sslip.io        free hostname for your IP → Caddy fetches a
 #                                real HTTPS certificate automatically
 #   kojy.example.com             your own domain later
+{
+	# Each bot's own address gets its HTTPS certificate when first visited, and
+	# only when the API says a bot with that address has its web page on.
+	on_demand_tls {
+		ask http://api:3001/bot-site-allowed
+	}
+}
+
 {$SITE_ADDRESS::80} {
 	encode zstd gzip
 
@@ -53,4 +61,20 @@
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
 		-Server
 	}
+}
+
+# Each bot's own address: https://<name or id>.<BOT_SITE_DOMAIN>/ (unset: a name
+# that never resolves). Its own website, so official players (YouTube, maps)
+# work in it; the API serves it from the Host and sets its headers.
+https://*.{$BOT_SITE_DOMAIN:bots.invalid} {
+	tls {
+		on_demand
+	}
+	encode zstd gzip
+	header -Server
+	reverse_proxy api:3001
+}
+
+http://*.{$BOT_SITE_DOMAIN:bots.invalid} {
+	redir https://{host}{uri} 308
 }

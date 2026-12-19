@@ -21,6 +21,7 @@ x-node-env: &node-env
   APP_URL: ${FRONTEND_URL}
   TRUSTED_PROXY_IPS: 172.28.0.10 # the web container below
   SQLITE_DIR: /app/data/sqlite
+  BOT_SITE_DOMAIN: ${BOT_SITE_DOMAIN:-} # each bot's own address: <name>.<this>
 
 services:
   postgres:
@@ -131,6 +132,7 @@ services:
     restart: unless-stopped
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+      BOT_SITE_DOMAIN: ${BOT_SITE_DOMAIN:-}
     ports:
       - "80:80"
       - "443:443"

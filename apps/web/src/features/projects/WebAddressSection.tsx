@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { trpc } from "../../lib/trpc";
 
-interface Props { project: { id: string; web: { on: boolean; locked: boolean; path: string; idPath: string; name: string | null; suggestedName: string; port: number } } }
+interface Props { project: { id: string; web: { on: boolean; locked: boolean; path: string; idPath: string; siteUrl?: string | null; siteDomain?: string | null; name: string | null; suggestedName: string; port: number } } }
 
 export function WebAddressSection({ project }: Props) {
   const utils = trpc.useUtils();
@@ -15,7 +15,10 @@ export function WebAddressSection({ project }: Props) {
   const [name, setName] = useState(project.web.name ?? project.web.suggestedName);
   const [copied, setCopied] = useState(false);
   const setName_ = trpc.projects.setWebName.useMutation({ onSuccess: () => { void utils.projects.get.invalidate({ id: project.id }); } });
-  const url = `${window.location.origin}${project.web.path}`;
+  // Its own address when the server has one (its own website: YouTube and map players work there), else /b/<name>/.
+  const pathUrl = `${window.location.origin}${project.web.path}`;
+  const url = project.web.siteUrl ?? pathUrl;
+  const domain = project.web.siteDomain ?? null;
   const cleaned = name.trim().toLowerCase();
   const copy = () => { void navigator.clipboard?.writeText(url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); };
   return (
@@ -32,13 +35,15 @@ export function WebAddressSection({ project }: Props) {
             <a href={url} target="_blank" rel="noreferrer" className="font-mono text-co-ink hover:underline break-all">{url}</a>
             <button type="button" onClick={copy} className="px-2 py-0.5 rounded-md border border-line-strong text-xs">{copied ? "Copied" : "Copy"}</button>
           </p>
+          {domain && <p className="text-xs text-ink-3">Also works at <span className="font-mono break-all">{pathUrl}</span>, but videos and maps from other sites (YouTube, Google Maps) only play at the link above.</p>}
           <div className="space-y-1">
             <label htmlFor="web-name" className="text-xs font-medium text-ink-2">Custom link</label>
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="font-mono text-ink-3 break-all">{window.location.origin}/b/</span>
+              <span className="font-mono text-ink-3 break-all">{domain ? "https://" : `${window.location.origin}/b/`}</span>
               <input id="web-name" value={name} maxLength={40} spellCheck={false} autoCapitalize="none" autoCorrect="off"
                 onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
                 className="w-44 px-3 py-1.5 rounded-lg border border-line-strong bg-transparent font-mono" />
+              {domain && <span className="font-mono text-ink-3 break-all">.{domain}</span>}
               <button type="button" disabled={cleaned.length < 3 || cleaned === project.web.name || setName_.isPending}
                 onClick={() => setName_.mutate({ id: project.id, name: cleaned })}
                 className="px-3 py-1.5 rounded-lg border border-line-strong disabled:opacity-50">Save link</button>
@@ -46,7 +51,7 @@ export function WebAddressSection({ project }: Props) {
                 onClick={() => { setName_.mutate({ id: project.id, name: null }); setName(project.web.suggestedName); }}
                 className="px-3 py-1.5 rounded-lg border border-line-strong">Use the id link</button>}
             </div>
-            <p className="text-xs text-ink-3">3–40 lowercase letters, numbers and dashes.{project.web.name ? <> The id link <span className="font-mono break-all">{project.web.idPath}</span> still works.</> : null}</p>
+            <p className="text-xs text-ink-3">3–40 lowercase letters, numbers and dashes.{project.web.name ? <> The id link <span className="font-mono break-all">{domain ? `https://${project.web.idPath.split("/")[2]}.${domain}/` : project.web.idPath}</span> still works.</> : null}</p>
             {setName_.error && <p className="text-xs text-red-700">{setName_.error.message}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-2 text-sm">

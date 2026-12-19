@@ -58,6 +58,7 @@ jobs:
       BILLING_DISABLED: "true"
       SIGNUPS: open
       API_TEST_URL: http://localhost:3001
+      BOT_SITE_DOMAIN: kojy.test # each bot's own address (projects.test.ts asks by Host)
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4

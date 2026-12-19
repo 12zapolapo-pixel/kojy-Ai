@@ -35,7 +35,7 @@ import { listDatabases, describeDatabase, readTable } from "./data.js";
 import { listThread, addToThread, addOwnerMessage, attachmentsInput, agentProgress, noteOwnerEdit } from "./chat.js";
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
-import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, hashWebPassword, webNameProblem, webNameOf, parseCron, nextRun, isTimeZone, alertText, deliverAlert, starterCommands, missingSecrets, publicSlugOf, PUBLIC_SLUG_RE, discordWebhookProblem, telegramProblem, timeZoneProblem, type AlertKind, type BotCommands, type BotReport } from "@kojyai/shared/projects";
+import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, botSiteDomain, botSiteUrl, hashWebPassword, webNameProblem, webNameOf, parseCron, nextRun, isTimeZone, alertText, deliverAlert, starterCommands, missingSecrets, publicSlugOf, PUBLIC_SLUG_RE, discordWebhookProblem, telegramProblem, timeZoneProblem, type AlertKind, type BotCommands, type BotReport } from "@kojyai/shared/projects";
 import { askRunner, inspectBot, reportAfterUpload, testRoom } from "./runner.js";
 import { discardUpload, uploadedZip } from "./uploads.js";
 import { HostApiError, botHostProvider } from "@kojyai/shared/bothost";
@@ -127,7 +127,7 @@ const publicProject = (p: typeof botProjects.$inferSelect) => ({
   id: p.uuid, name: p.name, entrypoint: p.entrypoint, desiredState: p.desiredState, status: p.status,
   // Whether it's really in its room (not just running), from the runner's latest room check.
   room: roomState(p), roomName: p.roomName, presenceNote: p.presenceNote, presenceAt: p.presenceAt,
-  statusMessage: p.statusMessage, lastExitCode: p.lastExitCode, restartCount: p.restartCount, pythonVersion: p.pythonVersion, memoryLimitMb: p.memoryLimitMb, alertsEnabled: p.alertsEnabled, web: { on: p.webEnabled, locked: !!p.webPassword, path: botWebPath(p.uuid, p.webName), idPath: botWebPath(p.uuid), name: p.webName ?? null, suggestedName: webNameOf(p.name), port: botWebPort(p.id) },
+  statusMessage: p.statusMessage, lastExitCode: p.lastExitCode, restartCount: p.restartCount, pythonVersion: p.pythonVersion, memoryLimitMb: p.memoryLimitMb, alertsEnabled: p.alertsEnabled, web: { on: p.webEnabled, locked: !!p.webPassword, path: botWebPath(p.uuid, p.webName), idPath: botWebPath(p.uuid), siteUrl: botSiteUrl(p.uuid, p.webName, botSiteDomain()), siteDomain: botSiteDomain(), name: p.webName ?? null, suggestedName: webNameOf(p.name), port: botWebPort(p.id) },
   lastStartedAt: p.lastStartedAt, agentState: p.agentState, autoFix: p.autoFix, dailyCheckup: p.dailyCheckup, lastCheckupAt: p.lastCheckupAt, createdAt: p.createdAt, updatedAt: p.updatedAt,
   // Where it runs: no hostId = KojyAI's server; a hostId without a server = waiting for a free one.
   hostId: p.hostId, hostServer: p.hostServer,
@@ -513,7 +513,8 @@ export const projectsRouter = router({
     // On a bot host: everything KojyAI put there goes too — the code it uploaded and the bot's
     // data/ and database files (the server itself is the owner's and stays).
     const hostFiles = where ? hostFilesOf(project) : [];
-    await control(project.uuid, "purge", where ? { host: where, orgId: project.orgId, files: hostFiles } : undefined).catch(() => undefined);
+    // The runner removes its folders too, files the bot itself made included (the API's user can't).
+    await control(project.uuid, "purge", where ? { projectId: project.id, host: where, orgId: project.orgId, files: hostFiles } : { projectId: project.id }).catch(() => undefined);
     stopRadio(project.uuid);
     await ctx.db.delete(projectSecrets).where(eq(projectSecrets.projectId, project.id));
     await ctx.db.delete(schema.botIncidents).where(eq(schema.botIncidents.projectId, project.id));
@@ -530,9 +531,10 @@ export const projectsRouter = router({
       await ctx.db.update(botProjects).set({ copyOf: orphans[0]!.id }).where(eq(botProjects.copyOf, project.id));
       await ctx.db.update(botProjects).set({ copyOf: null }).where(eq(botProjects.id, orphans[0]!.id));
     }
-    removeProjectDir(project.uuid);
-    removeSnapshots(project.uuid);
-    removeBotBackups(project.uuid);
+    // What the API's user can remove; the runner removes the bot's own files. Never fails the delete.
+    for (const remove of [removeProjectDir, removeSnapshots, removeBotBackups]) {
+      try { remove(project.uuid); } catch { /* the runner removes the rest */ }
+    }
     await getRedis()?.hdel(GIT_WATCH_KEY, project.uuid).catch(() => undefined); // step 27: no watching a deleted bot
     await ctx.db.delete(schema.botJobs).where(eq(schema.botJobs.projectId, project.id)); // step 34: its scheduled jobs
     await ctx.db.delete(schema.botAlerts).where(eq(schema.botAlerts.projectId, project.id)); // step 36: its alerts
