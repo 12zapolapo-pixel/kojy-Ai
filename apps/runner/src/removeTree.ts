@@ -5,6 +5,7 @@
  * the runner's user; those are removed as the user that owns them.
  */
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { createLogger } from "./logger.js";
 import { spawnAs, sandboxUidBase } from "./sandbox.js";
@@ -51,7 +52,10 @@ function runAs(uid: number, args: string[]): Promise<void> {
  */
 export async function removeTree(dir: string, uid?: number): Promise<boolean> {
   if (!existsSync(dir)) return true;
-  try { rmSync(dir, { recursive: true, force: true }); return true; } catch { /* some files are the bot's */ }
+  try { rmSync(dir, { recursive: true, force: true }); return true; } catch { /* read-only folders, or files that are the bot's */ }
+  // Folders of the runner's own made read-only: writable again, then gone.
+  spawnSync("chmod", ["-R", "u+rwX", "--", dir], { stdio: "ignore" });
+  try { rmSync(dir, { recursive: true, force: true }); return true; } catch { /* the bot's own files */ }
   const owners = new Set(botOwners(dir));
   if (uid !== undefined && Number.isInteger(uid)) owners.add(uid);
   for (const owner of owners) {
