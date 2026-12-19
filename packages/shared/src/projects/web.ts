@@ -12,6 +12,31 @@ export function botWebPort(projectId: number): number {
 /** The path its address starts with: its custom name when it has one, else its id. */
 export const botWebPath = (uuid: string, name?: string | null) => `/b/${name || uuid}/`;
 
+/**
+ * Each bot's own address: https://<name or id>.<BOT_SITE_DOMAIN>/. A page there
+ * is its own website (its own origin), so it runs without the sandbox that
+ * /b/<key>/ needs, and official players (YouTube, maps) work in it. Null when
+ * the server has no such domain (then only /b/<key>/ links exist).
+ */
+export function botSiteDomain(env: Record<string, string | undefined> = process.env): string | null {
+  const d = (env.BOT_SITE_DOMAIN ?? "").trim().toLowerCase().replace(/^\*\./, "").replace(/\.$/, "");
+  return /^(?=.{4,200}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(d) ? d : null;
+}
+
+/** The bot's own address, or null when the server has none. */
+export function botSiteUrl(uuid: string, name: string | null | undefined, domain: string | null): string | null {
+  return domain ? `https://${name || uuid}.${domain}/` : null;
+}
+
+/** The bot key (id or custom name) a request's Host names, or null when it isn't a bot's own address. */
+export function botHostKey(host: string | null | undefined, domain: string | null): string | null {
+  if (!host || !domain) return null;
+  const h = host.trim().toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+  if (!h.endsWith(`.${domain}`)) return null;
+  const label = h.slice(0, -domain.length - 1);
+  return UUID_LIKE.test(label) || WEB_NAME_RE.test(label) ? label : null;
+}
+
 /** A custom web address name: 3-40 lowercase letters, numbers and single dashes. */
 export const WEB_NAME_RE = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,38}[a-z0-9]$/;
 const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

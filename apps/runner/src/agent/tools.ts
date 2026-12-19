@@ -32,7 +32,7 @@ import { queryData, roomActivity } from "./dataTools.js";
 import type { GitService } from "../git.js";
 import { VENVS_DIR } from "../supervisor.js";
 import { lockLines } from "../lockfile.js";
-import { addedTokens, tokenRefusal, envVarsIn, entrypointProblem, isStartCommand, botWebPath, webNameProblem, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
+import { addedTokens, tokenRefusal, envVarsIn, entrypointProblem, isStartCommand, botWebPath, botSiteDomain, botSiteUrl, webNameProblem, isPersistentData, describeCommandTests, describeReport, isGreen, kojyReds, type CommandTestReport } from "@kojyai/shared/projects";
 import { diagnoseDiscord, type CodeFile } from "./discord.js";
 import { applyEdit, applyEdits } from "./editing.js";
 import { fetchPublic } from "./webFetch.js";
@@ -1217,15 +1217,18 @@ ${next}`, 8000), cardKind: "report", card: { reportId: id, report },
             return { ok: false, output: `The link /b/${name}/ was just taken. Ask the owner for another name.`, summary: "Link name taken" };
           }
           (ctx.project as { webName?: string | null }).webName = name || null;
-          named = name ? ` The custom link /b/${name}/ is set (the old id link still works). Restart the bot so KOJY_WEB_URL uses it.` : " The custom link was removed: the bot's id link is used.";
+          named = name ? ` The custom link ${botSiteUrl(ctx.project.uuid, name, botSiteDomain()) ?? `/b/${name}/`} is set (the old id link still works). Restart the bot so KOJY_WEB_URL uses it.` : " The custom link was removed: the bot's id link is used.";
         }
         const enabled = on ?? Boolean((ctx.project as { webEnabled?: boolean }).webEnabled);
         const base = (process.env.FRONTEND_URL ?? "").replace(/\/$/, "");
-        const link = `${base}${botWebPath(ctx.project.uuid, (ctx.project as { webName?: string | null }).webName)}`;
+        const webName = (ctx.project as { webName?: string | null }).webName;
+        // Its own address when the server has a domain for bots (its own website: YouTube and map players work there).
+        const own = botSiteUrl(ctx.project.uuid, webName, botSiteDomain());
+        const link = own ?? `${base}${botWebPath(ctx.project.uuid, webName)}`;
         if (!enabled) return { ok: true, output: `The web address is off.${named} Turn it on with web_address on=true when the site is ready.`, summary: named ? "Set the link name" : "Web address is off", cardKind: "ui", card: { panel: "settings" } };
         return {
           ok: true,
-          output: `The web address is on: ${link}${named}\nGive the owner this exact link (it's also in Settings → Web address; there is no Preview button), never a localhost or port address. The site lives under /b/…/, so its pages must use relative paths (fetch("api/x"), not "/api/x"). Before saying it works, check it with screenshot route="/" (it opens the page as at this link) and fix every ✗. Restart the bot (bot_control restart) so the site starts; if the link says the bot isn't answering, the server isn't listening on 0.0.0.0 at os.environ["PORT"].`,
+          output: `The web address is on: ${link}${named}\nGive the owner this exact link (it's also in Settings → Web address; there is no Preview button), never a localhost or port address.${own ? "" : " The site lives under /b/…/, so its pages must use relative paths (fetch(\"api/x\"), not \"/api/x\")."} Before saying it works, check it with screenshot route="/" (it opens the page as at this link) and fix every ✗. Restart the bot (bot_control restart) so the site starts; if the link says the bot isn't answering, the server isn't listening on 0.0.0.0 at os.environ["PORT"].`,
           summary: named ? "Set the custom link" : on === true ? "Turned on the web address" : "Checked the web address",
           cardKind: "ui", card: { panel: "settings" },
         };

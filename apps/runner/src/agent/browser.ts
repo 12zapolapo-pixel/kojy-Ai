@@ -21,7 +21,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { Browser, BrowserContext } from "playwright-core";
-import { BOT_PAGE_CORS, BOT_PAGE_HEADERS, DROP_FROM_BOT, botPreflight } from "@kojyai/shared/projects";
+import { BOT_PAGE_CORS, BOT_PAGE_HEADERS, BOT_SITE_HEADERS, DROP_FROM_BOT, botPreflight } from "@kojyai/shared/projects";
 import { isPrivateAddress, publicOnly } from "./webFetch.js";
 
 const MIME: Record<string, string> = {
@@ -70,7 +70,8 @@ export const OUTSIDE_BOT_ADDRESS = "Not found: this is outside the bot's web add
  * open this, not the bare port, so a page that only works at the bare port
  * (e.g. fetch("/api/…") from the site's root) fails here too.
  */
-export function startBotMirror(botPort: number, key: string): Promise<{ port: number; close: () => void }> {
+export function startBotMirror(botPort: number, key: string | null): Promise<{ port: number; close: () => void }> {
+  if (key === null) return startOwnSiteMirror(botPort);
   const prefix = `/b/${key}`;
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
@@ -91,6 +92,35 @@ export function startBotMirror(botPort: number, key: string): Promise<{ port: nu
       Object.assign(back, BOT_PAGE_HEADERS, BOT_PAGE_CORS);
       const loc = typeof back.location === "string" ? back.location : "";
       if (loc.startsWith("/") && !loc.startsWith("//")) back.location = `${prefix}${loc}`;
+      res.writeHead(r.statusCode ?? 502, back);
+      r.pipe(res);
+    });
+    out.on("timeout", () => out.destroy(new Error("timeout")));
+    out.on("error", () => { if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain; charset=utf-8" }); res.end("The bot isn't answering on its web port."); });
+    req.pipe(out);
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve({ port: (server.address() as net.AddressInfo).port, close: () => server.close() }));
+  });
+}
+
+/** Headers the bot may not send at its own address. */
+const DROP_AT_OWN_SITE = new Set(["set-cookie2", "strict-transport-security"]);
+
+/**
+ * The bot's own address (https://<key>.<BOT_SITE_DOMAIN>/): its pages at the
+ * root, as their own website (no sandbox), with the headers the API sets there.
+ */
+function startOwnSiteMirror(botPort: number): Promise<{ port: number; close: () => void }> {
+  const server = http.createServer((req, res) => {
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && !HOP.has(k)) headers[k] = v;
+    headers["x-forwarded-proto"] = "https";
+    const out = http.request({ host: "127.0.0.1", port: botPort, path: req.url ?? "/", method: req.method, headers, timeout: 30_000 }, (r) => {
+      const back: Record<string, string | string[]> = {};
+      for (const [k, v] of Object.entries(r.headers)) if (v !== undefined && !HOP.has(k) && !DROP_AT_OWN_SITE.has(k)) back[k] = v;
+      Object.assign(back, BOT_SITE_HEADERS);
       res.writeHead(r.statusCode ?? 502, back);
       r.pipe(res);
     });
@@ -200,7 +230,8 @@ export interface BrowserSession {
   /** Origin of the project's static server, once started. */
   staticOrigin: () => Promise<string>;
   /** Origin of a copy of the bot's real web address (open `${origin}/b/<key>/…`). */
-  botOrigin: (botPort: number, key: string) => Promise<string>;
+  /** `key` null: as at the bot's own address (its pages at the root, no sandbox). */
+  botOrigin: (botPort: number, key: string | null) => Promise<string>;
   newContext: (opts?: Parameters<Browser["newContext"]>[0]) => Promise<BrowserContext>;
   blocked: string[];
   close: () => Promise<void>;

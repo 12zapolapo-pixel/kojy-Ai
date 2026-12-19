@@ -1,20 +1,20 @@
 /**
- * Step 37: a tidy disk. Package folders (virtualenvs) whose bot no longer
- * exists are removed: they're rebuilt from requirements anyway, and a
- * deleted bot's can be hundreds of MB. Only folders named like a bot (a
+ * Step 37: a tidy disk. Package folders (virtualenvs), code and undo copies
+ * whose bot no longer exists are removed: a deleted bot's can be hundreds of MB. Only folders named like a bot (a
  * uuid) and untouched for a day are removed, so one being made right now
  * isn't. When the bots' disk is 80% full, the server's admins are told
  * (once a day), and the Status page shows it.
  * OWNERSHIP: apps/runner
  */
 
-import { readdirSync, rmSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import path from "node:path";
 import { sendAlert, type Database } from "@kojyai/db";
 import { botProjects } from "@kojyai/db/schema";
 import { folderMb } from "./limits.js";
 import { createLogger } from "./logger.js";
+import { markedUid, removeTree } from "./removeTree.js";
 
 const log = createLogger("tidy");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -23,26 +23,40 @@ export const DISK_WARN_SHARE = 0.8;
 
 export interface TidyResult { at: number; removed: number; freedMb: number }
 
-/** Removes package folders of bots that don't exist (any more). */
-export async function tidyLeftovers(db: Database, venvsDir: string, now = Date.now()): Promise<TidyResult> {
+/**
+ * Removes folders of bots that don't exist (any more): package folders, and
+ * (in `codeDirs`) code and undo copies left from before deleting a bot removed
+ * everything. The bots' code is the owners' work, so those go only when the
+ * list of bots looks right: not empty, and not outnumbered by the leftovers.
+ */
+export async function tidyLeftovers(db: Database, venvsDir: string, now = Date.now(), codeDirs: string[] = []): Promise<TidyResult> {
   const known = new Set((await db.select({ uuid: botProjects.uuid }).from(botProjects)).map((r) => r.uuid));
   let removed = 0, freedMb = 0;
-  let names: string[] = [];
-  try { names = readdirSync(venvsDir); } catch { return { at: now, removed, freedMb }; }
-  for (const name of names) {
-    if (!UUID.test(name) || known.has(name)) continue;
-    const dir = path.join(venvsDir, name);
+  const leftovers = (parent: string): string[] => {
+    let names: string[] = [];
+    try { names = readdirSync(parent); } catch { return []; }
+    return names.filter((n) => UUID.test(n) && !known.has(n)).map((n) => path.join(parent, n)).filter((dir) => {
+      try { return statSync(dir).isDirectory() && now - statSync(dir).mtimeMs >= DAY; } catch { return false; }
+    });
+  };
+  const dirs = leftovers(venvsDir);
+  for (const parent of codeDirs) {
+    const found = leftovers(parent);
+    if (found.length && (known.size === 0 || found.length > known.size)) {
+      log.warn({ parent, found: found.length, bots: known.size }, "Not removing bot folders: more leftovers than bots, so the list of bots may be wrong");
+      continue;
+    }
+    dirs.push(...found);
+  }
+  for (const dir of dirs) {
     try {
-      if (now - statSync(dir).mtimeMs < DAY) continue;
       const mb = folderMb(dir);
-      rmSync(dir, { recursive: true, force: true });
-      removed++;
-      freedMb += mb;
+      if (await removeTree(dir, markedUid(dir))) { removed++; freedMb += mb; }
     } catch (err) {
-      log.warn({ err, dir }, "Couldn't remove a leftover package folder");
+      log.warn({ err, dir }, "Couldn't remove a leftover folder");
     }
   }
-  if (removed) log.info({ removed, freedMb }, "Removed package folders of deleted bots");
+  if (removed) log.info({ removed, freedMb }, "Removed folders of deleted bots");
   return { at: now, removed, freedMb: Math.round(freedMb) };
 }
 
@@ -64,7 +78,7 @@ export function startTidy(db: Database, venvsDir: string, projectsDir: string, o
   let warnedAt = 0;
   const run = async (): Promise<void> => {
     try {
-      onResult(await tidyLeftovers(db, venvsDir));
+      onResult(await tidyLeftovers(db, venvsDir, Date.now(), [projectsDir, path.join(projectsDir, ".snapshots")]));
       const disk = await diskUse(projectsDir);
       if (disk?.warn && Date.now() - warnedAt > DAY) {
         warnedAt = Date.now();

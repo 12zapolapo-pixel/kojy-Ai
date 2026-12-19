@@ -13,7 +13,7 @@
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright-core";
-import { botWebPort, cleanRelPath, projectDir } from "@kojyai/shared/projects";
+import { botSiteDomain, botWebPort, cleanRelPath, projectDir } from "@kojyai/shared/projects";
 import type { ToolSpec } from "./groq.js";
 import type { ToolContext, ToolResult } from "./tools.js";
 import { BrowserUnavailable, withBrowser, type BrowserSession } from "./browser.js";
@@ -98,9 +98,11 @@ export async function resolveTarget(session: BrowserSession, ctx: ToolContext, a
   const route = s(args.route).trim();
   if (route) {
     if (!route.startsWith("/")) return { error: "route starts with /, e.g. /about." };
-    // Opened as at the owner's real link (/b/<key>/…, same sandbox and headers), not the bare port.
-    const origin = await session.botOrigin(botWebPort(ctx.project.id), botWebKey(ctx));
-    return { url: `${origin}/b/${botWebKey(ctx)}${route}`, label: `the bot's web page ${route}` };
+    // Opened as at the owner's real link, not the bare port: its own address (no sandbox) when
+    // the server gives bots one, else /b/<key>/… with the same sandbox and headers.
+    const own = botSiteDomain() !== null;
+    const origin = await session.botOrigin(botWebPort(ctx.project.id), own ? null : botWebKey(ctx));
+    return { url: `${origin}${own ? "" : `/b/${botWebKey(ctx)}`}${route}`, label: `the bot's web page ${route}` };
   }
   let file = s(args.file).trim() || "index.html";
   try { file = cleanRelPath(file); } catch { return { error: "That file path isn't inside the project." }; }
@@ -292,7 +294,7 @@ export async function runPageTool(name: string, args: Args, ctx: ToolContext): P
         const look = args.look === false ? undefined : (await makeLookCopy(uuid, file)) ?? undefined;
         media.push({ path: file, kind: "image", name: path.basename(file), bytes: buf.length, show, ...(look ? { look } : {}), ...(info?.width ? { width: info.width, height: info.height } : {}), caption: `${device} · ${target.label}` });
         images.push(file);
-        const outside = args.route ? outsideAddressNote(failed, botWebKey(ctx)) : null;
+        const outside = args.route && botSiteDomain() === null ? outsideAddressNote(failed, botWebKey(ctx)) : null;
         reports.push(`${device.toUpperCase()} (${info?.width}×${info?.height}) ${file}\n${inspection ? describeInspection(inspection, device, { console: consoleErrors, failed }) : "(the page checks could not run)"}${outside ? `\n${outside}` : ""}${actionNotes.length ? `\n${actionNotes.join("\n")}` : ""}`);
         await context.close();
       }

@@ -46,7 +46,7 @@ import { connectRedis, getRedis } from "./utils/redis.js";
 import { FOLDER_KEY, PROJECTS_DIR, folderId, type FolderAnnouncement } from "@kojyai/shared/projects";
 import { handleStripeWebhook } from "./modules/billing/webhook.js";
 import { radioRoutes } from "./modules/radio/routes.js";
-import { botWebRoutes } from "./modules/projects/web.js";
+import { botSiteAllowed, botSiteRequest, botWebRoutes } from "./modules/projects/web.js";
 import { mediaRoutes } from "./modules/projects/media.js";
 import { uploadRoutes } from "./modules/projects/uploads.js";
 import { allowedOrigins } from "./utils/origins.js";
@@ -191,6 +191,12 @@ const app = new Hono();
 
 // Logger — structured Pino in production, pretty in dev
 app.use("*", logger());
+
+// A bot's own address (https://<name>.<BOT_SITE_DOMAIN>/): the whole request is the bot's,
+// with its own headers (web.ts), before any of the website's.
+app.use("*", (c, next) => botSiteRequest(c) ?? next());
+// Caddy asks this before getting an HTTPS certificate for such an address (on-demand TLS).
+app.get("/bot-site-allowed", async (c) => (await botSiteAllowed(c.req.query("domain")) ? c.text("ok") : c.text("no", 404)));
 
 // Security headers — X-Content-Type-Options, X-Frame-Options, Referrer-Policy,
 // etc. This API previously set none of these at all.

@@ -44,3 +44,25 @@ export const BOT_PAGE_HEADERS: Record<string, string> = {
 
 /** Headers a bot may not send: they would loosen the ones above. */
 export const DROP_FROM_BOT = new Set(["set-cookie2", "content-security-policy", "content-security-policy-report-only", "x-frame-options", "access-control-allow-origin", "access-control-allow-credentials", "strict-transport-security", "clear-site-data", "service-worker-allowed"]);
+
+/**
+ * A bot's own address (https://<key>.<BOT_SITE_DOMAIN>/) is its own website, a
+ * different origin from KojyAI's: it can't read the website's storage, so no
+ * sandbox. The referrer stays on (as on any site): YouTube's player refuses to
+ * play in a page that sends none.
+ */
+export const BOT_SITE_HEADERS: Record<string, string> = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "cross-origin-opener-policy": "same-origin-allow-popups",
+  "cross-origin-resource-policy": "cross-origin",
+};
+
+/** Headers a bot may not send from its own address (its cookies are rewritten instead). */
+export const DROP_FROM_BOT_SITE = new Set(["set-cookie", "set-cookie2", "strict-transport-security"]);
+
+/** A bot's cookie at its own address: kept to that address (any Domain removed, so it can't reach the website or other bots). */
+export function siteCookie(raw: string): string {
+  const [pair = "", ...attrs] = raw.split(";");
+  return [pair.trim(), ...attrs.map((a) => a.trim()).filter((a) => a && !/^domain\s*=/i.test(a))].join("; ");
+}

@@ -6,6 +6,7 @@
  * check what the API stores and returns). Skips when the stack isn't up.
  */
 
+import http from "node:http";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { apiUrl } from "../helpers/liveStack.js";
 import pg from "pg";
@@ -175,6 +176,46 @@ describe("Custom web address names", () => {
     } finally {
       await call("projects.delete", { id: idA });
       await call("projects.delete", { id: idB });
+    }
+  });
+});
+
+describe("Each bot's own address", () => {
+  const domain = process.env.BOT_SITE_DOMAIN;
+  /** A request as to https://<host>/<path> (the API reads the Host; Caddy passes it on). */
+  const asHost = (host: string, p = "/") => new Promise<{ status: number; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
+    const u = new URL(apiUrl());
+    const req = http.request({ hostname: u.hostname, port: u.port, path: p, headers: { host } }, (res) => { res.resume(); resolve({ status: res.statusCode ?? 0, headers: res.headers }); });
+    req.on("error", reject);
+    req.end();
+  });
+
+  test.skipIf(!domain)("a bot is served at <name>.<domain>, without the sandbox, and only bots that are on get a certificate", async () => {
+    const a = await call("projects.create", { name: "Own address" });
+    const id = a.data.id as string;
+    try {
+      const name = `itest-own-${Date.now() % 1_000_000}`;
+      const set = await call("projects.setWebName", { id, name });
+      expect(set.data.web).toMatchObject({ siteUrl: `https://${name}.${domain}/`, siteDomain: domain });
+      const allowed = (host: string) => fetch(`${apiUrl()}/bot-site-allowed?domain=${host}`).then((r) => r.status);
+
+      expect(await allowed(`${name}.${domain}`)).toBe(404); // off
+      expect((await asHost(`${name}.${domain}`)).status).toBe(404);
+      await db.query("update bot_projects set web_enabled = true where uuid = $1", [id]);
+      expect(await allowed(`${name}.${domain}`)).toBe(200);
+      expect(await allowed(`${id}.${domain}`)).toBe(200);
+      expect(await allowed(`someone-else.${domain}`)).toBe(404);
+      expect(await allowed(`${name}.example.com`)).toBe(404);
+
+      // On: the Host finds the bot (502: nothing listens in this stack), with no sandbox.
+      const r = await asHost(`${name}.${domain}`, "/watch?v=1");
+      expect(r.status).toBe(502);
+      expect(r.headers["content-security-policy"]).toBeUndefined();
+      expect(r.headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+      // The website itself is unchanged at its own Host.
+      expect((await asHost(`${domain}`, "/health")).status).toBe(200);
+    } finally {
+      await call("projects.delete", { id });
     }
   });
 });
