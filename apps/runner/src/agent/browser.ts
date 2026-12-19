@@ -21,6 +21,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { Browser, BrowserContext } from "playwright-core";
+import { BOT_PAGE_CORS, BOT_PAGE_HEADERS, DROP_FROM_BOT, botPreflight } from "@kojyai/shared/projects";
 import { isPrivateAddress, publicOnly } from "./webFetch.js";
 
 const MIME: Record<string, string> = {
@@ -49,6 +50,53 @@ export function startStaticServer(root: string): Promise<{ port: number; close: 
       res.writeHead(200, { "content-type": MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream", "cache-control": "no-store" });
       res.end(readFileSync(file));
     } catch { res.writeHead(400).end("Bad request"); }
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve({ port: (server.address() as net.AddressInfo).port, close: () => server.close() }));
+  });
+}
+
+/** Not passed either way: they describe one hop, not the request. */
+const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-authorization", "proxy-connection", "te", "trailer", "host", "content-length", "content-encoding"]);
+
+/** What a request outside the bot's address gets: on the real site it reaches KojyAI's website, not the bot. */
+export const OUTSIDE_BOT_ADDRESS = "Not found: this is outside the bot's web address";
+
+/**
+ * The bot's web server as the owner sees it at its real link: under
+ * /b/<key>/ (anything outside it is "not found", as it is on the website), with
+ * the same sandbox and headers the API's bot pages get. Kojy's page checks
+ * open this, not the bare port, so a page that only works at the bare port
+ * (e.g. fetch("/api/…") from the site's root) fails here too.
+ */
+export function startBotMirror(botPort: number, key: string): Promise<{ port: number; close: () => void }> {
+  const prefix = `/b/${key}`;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    if (url.pathname === prefix) { res.writeHead(302, { location: `${prefix}/${url.search}` }).end(); return; }
+    if (!url.pathname.startsWith(`${prefix}/`)) {
+      // Readable by the sandboxed page, so its checks see a plain 404 (not a cross-site block).
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8", ...BOT_PAGE_CORS }).end(`${OUTSIDE_BOT_ADDRESS} (${prefix}/), so on the real site it goes to KojyAI's website, not the bot.`);
+      return;
+    }
+    const preflight = botPreflight(req.method ?? "GET", req.headers["access-control-request-method"], req.headers["access-control-request-headers"]);
+    if (preflight) { res.writeHead(204, { ...BOT_PAGE_HEADERS, ...preflight }).end(); return; }
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && !HOP.has(k)) headers[k] = v;
+    headers["x-forwarded-prefix"] = prefix;
+    const out = http.request({ host: "127.0.0.1", port: botPort, path: url.pathname.slice(prefix.length) + url.search, method: req.method, headers, timeout: 30_000 }, (r) => {
+      const back: Record<string, string | string[]> = {};
+      for (const [k, v] of Object.entries(r.headers)) if (v !== undefined && !HOP.has(k) && !DROP_FROM_BOT.has(k)) back[k] = v;
+      Object.assign(back, BOT_PAGE_HEADERS, BOT_PAGE_CORS);
+      const loc = typeof back.location === "string" ? back.location : "";
+      if (loc.startsWith("/") && !loc.startsWith("//")) back.location = `${prefix}${loc}`;
+      res.writeHead(r.statusCode ?? 502, back);
+      r.pipe(res);
+    });
+    out.on("timeout", () => out.destroy(new Error("timeout")));
+    out.on("error", () => { if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain; charset=utf-8" }); res.end("The bot isn't answering on its web port."); });
+    req.pipe(out);
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -151,6 +199,8 @@ export interface BrowserSession {
   allowPort: (port: number) => void;
   /** Origin of the project's static server, once started. */
   staticOrigin: () => Promise<string>;
+  /** Origin of a copy of the bot's real web address (open `${origin}/b/<key>/…`). */
+  botOrigin: (botPort: number, key: string) => Promise<string>;
   newContext: (opts?: Parameters<Browser["newContext"]>[0]) => Promise<BrowserContext>;
   blocked: string[];
   close: () => Promise<void>;
@@ -172,12 +222,14 @@ export function withBrowser<T>(projectRoot: string, fn: (s: BrowserSession) => P
     const ports = new Set<number>();
     const proxy = await startEgressProxy(ports);
     let stat: Awaited<ReturnType<typeof startStaticServer>> | null = null;
+    let mirror: Awaited<ReturnType<typeof startBotMirror>> | null = null;
     let browser: Browser | null = null;
     let timer: NodeJS.Timeout | undefined;
     const cleanup = async () => {
       clearTimeout(timer);
       await browser?.close().catch(() => undefined);
       stat?.close();
+      mirror?.close();
       proxy.close();
     };
     try {
@@ -192,6 +244,7 @@ export function withBrowser<T>(projectRoot: string, fn: (s: BrowserSession) => P
         browser, blocked: proxy.blocked,
         allowPort: (p) => ports.add(p),
         staticOrigin: async () => { stat ??= await startStaticServer(projectRoot); ports.add(stat.port); return `http://127.0.0.1:${stat.port}`; },
+        botOrigin: async (botPort, key) => { mirror ??= await startBotMirror(botPort, key); ports.add(mirror.port); return `http://127.0.0.1:${mirror.port}`; },
         newContext: (o) => browser!.newContext({ serviceWorkers: "block", acceptDownloads: false, ...(o ?? {}) }),
         close: cleanup,
       };
