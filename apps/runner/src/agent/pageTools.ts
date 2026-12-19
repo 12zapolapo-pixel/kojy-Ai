@@ -74,6 +74,20 @@ const DEVICES = {
 } as const;
 type Device = keyof typeof DEVICES;
 
+/** The part after /b/ in the bot's real link: its custom name, else its id. */
+const botWebKey = (ctx: ToolContext) => (ctx.project as { webName?: string | null }).webName || ctx.project.uuid;
+
+/**
+ * Requests that left the bot's web address (they started with "/", so at the
+ * real link they reach KojyAI's website, not the bot): what to tell Kojy.
+ */
+export function outsideAddressNote(failed: string[], key: string): string | null {
+  const outside = [...new Set(failed.map((f) => /^\S+ (\/\S*)/.exec(f)?.[1]?.split("?")[0]).filter((p): p is string => !!p && !p.startsWith(`/b/${key}/`) && p !== `/b/${key}`))];
+  if (!outside.length) return null;
+  return `✗ ${outside.slice(0, 4).join(", ")} ${outside.length === 1 ? "was" : "were"} asked for from the site's root, outside the bot's address /b/${key}/: at the owner's link that reaches KojyAI's website, not the bot, so it fails for them even though it works at the bare port. `
+    + `Use relative paths in the page (fetch("api/x"), src="static/a.png", no leading "/"), or build absolute ones from the X-Forwarded-Prefix header / KOJY_WEB_URL. Don't tell the owner it works until this check is clean.`;
+}
+
 /** The address to open, and what's wrong with the choice (if anything). */
 export async function resolveTarget(session: BrowserSession, ctx: ToolContext, args: Args): Promise<{ url: string; label: string } | { error: string }> {
   const url = s(args.url).trim();
@@ -84,9 +98,9 @@ export async function resolveTarget(session: BrowserSession, ctx: ToolContext, a
   const route = s(args.route).trim();
   if (route) {
     if (!route.startsWith("/")) return { error: "route starts with /, e.g. /about." };
-    const port = botWebPort(ctx.project.id);
-    session.allowPort(port);
-    return { url: `http://127.0.0.1:${port}${route}`, label: `the bot's web page ${route}` };
+    // Opened as at the owner's real link (/b/<key>/…, same sandbox and headers), not the bare port.
+    const origin = await session.botOrigin(botWebPort(ctx.project.id), botWebKey(ctx));
+    return { url: `${origin}/b/${botWebKey(ctx)}${route}`, label: `the bot's web page ${route}` };
   }
   let file = s(args.file).trim() || "index.html";
   try { file = cleanRelPath(file); } catch { return { error: "That file path isn't inside the project." }; }
@@ -226,7 +240,7 @@ export async function runPageTool(name: string, args: Args, ctx: ToolContext): P
         page.on("pageerror", (e) => consoleErrors.push(e.message.slice(0, 160)));
         page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) consoleErrors.push(m.text().slice(0, 160)); });
         page.on("response", (r) => { if (r.status() >= 400) failed.push(`${r.status()} ${r.url().replace(/^https?:\/\/(127\.0\.0\.1:\d+)?/, "").slice(0, 90)}`); });
-        page.on("requestfailed", (r) => failed.push(`${r.failure()?.errorText ?? "failed"} ${r.url().slice(0, 90)}`));
+        page.on("requestfailed", (r) => failed.push(`${r.failure()?.errorText ?? "failed"} ${r.url().replace(/^https?:\/\/127\.0\.0\.1:\d+/, "").slice(0, 90)}`));
         const response = await page.goto(target.url, { waitUntil: "load", timeout: 25_000 }).catch((e: Error) => { throw new Error(`The page didn't open (${e.message.split("\n")[0]}). ${args.route ? "Is the bot running and listening on PORT?" : ""}`); });
         if (response && response.status() >= 400) { reports.push(`⚠ ${device}: the page answered HTTP ${response.status()}.`); }
         await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => undefined);
@@ -249,7 +263,8 @@ export async function runPageTool(name: string, args: Args, ctx: ToolContext): P
         const look = args.look === false ? undefined : (await makeLookCopy(uuid, file)) ?? undefined;
         media.push({ path: file, kind: "image", name: path.basename(file), bytes: buf.length, show, ...(look ? { look } : {}), ...(info?.width ? { width: info.width, height: info.height } : {}), caption: `${device} · ${target.label}` });
         images.push(file);
-        reports.push(`${device.toUpperCase()} (${info?.width}×${info?.height}) ${file}\n${inspection ? describeInspection(inspection, device, { console: consoleErrors, failed }) : "(the page checks could not run)"}${actionNotes.length ? `\n${actionNotes.join("\n")}` : ""}`);
+        const outside = args.route ? outsideAddressNote(failed, botWebKey(ctx)) : null;
+        reports.push(`${device.toUpperCase()} (${info?.width}×${info?.height}) ${file}\n${inspection ? describeInspection(inspection, device, { console: consoleErrors, failed }) : "(the page checks could not run)"}${outside ? `\n${outside}` : ""}${actionNotes.length ? `\n${actionNotes.join("\n")}` : ""}`);
         await context.close();
       }
       const blocked = session.blocked.length ? `\n(The browser blocked: ${[...new Set(session.blocked)].slice(0, 4).join("; ")} — pages can only load public https/http resources.)` : "";

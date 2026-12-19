@@ -1225,7 +1225,7 @@ ${next}`, 8000), cardKind: "report", card: { reportId: id, report },
         if (!enabled) return { ok: true, output: `The web address is off.${named} Turn it on with web_address on=true when the site is ready.`, summary: named ? "Set the link name" : "Web address is off", cardKind: "ui", card: { panel: "settings" } };
         return {
           ok: true,
-          output: `The web address is on: ${link}${named}\nGive the owner this exact link (it's also in Settings → Web address; there is no Preview button). Restart the bot (bot_control restart) so the site starts; if the link says the bot isn't answering, the server isn't listening on 0.0.0.0 at os.environ["PORT"].`,
+          output: `The web address is on: ${link}${named}\nGive the owner this exact link (it's also in Settings → Web address; there is no Preview button), never a localhost or port address. The site lives under /b/…/, so its pages must use relative paths (fetch("api/x"), not "/api/x"). Before saying it works, check it with screenshot route="/" (it opens the page as at this link) and fix every ✗. Restart the bot (bot_control restart) so the site starts; if the link says the bot isn't answering, the server isn't listening on 0.0.0.0 at os.environ["PORT"].`,
           summary: named ? "Set the custom link" : on === true ? "Turned on the web address" : "Checked the web address",
           cardKind: "ui", card: { panel: "settings" },
         };
