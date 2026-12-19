@@ -157,6 +157,15 @@ const INSPECT = `() => {
   out.loadedFonts = [...new Set([...document.fonts].filter(f => f.status === 'loaded').map(f => f.family.replace(/["']/g, '')))].slice(0, 8);
   out.noAlt = [...document.images].filter(i => !i.hasAttribute('alt')).length;
   out.sections = document.querySelectorAll('section, header, footer, main, article').length;
+  out.media = [...document.querySelectorAll('video, audio')].slice(0, 10).map(m => ({ tag: m.tagName.toLowerCase(), src: (m.currentSrc || m.src || (m.querySelector('source') || {}).src || '').slice(0, 90), error: m.error ? m.error.code : 0, ready: m.readyState, net: m.networkState }));
+  const shown = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && +cs.opacity > 0; };
+  const errs = [];
+  for (const el of document.querySelectorAll('body *')) {
+    if (errs.length >= 4 || el.children.length > 2 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName)) continue;
+    const t = (el.textContent || '').trim().replace(/\\s+/g, ' ');
+    if (t.length > 3 && t.length < 160 && /\\b(error|failed|failure|couldn['’]t|could not|can['’]t load|unable to|went wrong|not available|unavailable)\\b/i.test(t) && shown(el) && !errs.some(e => e.includes(t) || t.includes(e))) errs.push(t);
+  }
+  out.errorText = errs;
   return out;
 }`;
 
@@ -164,6 +173,7 @@ interface Inspection {
   title: string; lang: string; viewport: boolean; h1: number; overflowX: number; height: number;
   images: { src: string; ok: boolean; alt: boolean; w: number }[]; lowContrast: number; worstContrast: { ratio: number; text: string; tag: string }[];
   tinyText: number; smallTargets: number; bodyFont: string | null; headingFont: string | null; loadedFonts: string[]; noAlt: number; sections: number;
+  media?: { tag: string; src: string; error: number; ready: number; net: number }[]; errorText?: string[];
 }
 
 const GENERIC_FONTS = /^(serif|sans-serif|system-ui|ui-sans-serif|-apple-system|blinkmacsystemfont|times new roman|times|arial|helvetica|segoe ui|monospace|liberation serif|dejavu sans|roboto)$/i;
@@ -178,6 +188,8 @@ export function describeInspection(i: Inspection, device: string, issues: { cons
   if (i.tinyText > 3) lines.push(`✗ ${i.tinyText} pieces of text are smaller than 12px.`);
   if (device === "mobile" && i.smallTargets > 3) lines.push(`⚠ ${i.smallTargets} buttons/links are smaller than 32px: hard to tap.`);
   if (!i.viewport) lines.push("✗ No <meta name=\"viewport\">: phones show a shrunken desktop page.");
+  for (const m of mediaProblems(i.media ?? [])) lines.push(m);
+  if (i.errorText?.length) lines.push(`✗ The page shows an error: ${i.errorText.map((t) => `"${t}"`).join(" · ")} — the owner sees this.`);
   if (issues.console.length) lines.push(`✗ Console errors: ${issues.console.slice(0, 4).join(" | ")}`);
   if (issues.failed.length) lines.push(`✗ Requests that failed: ${issues.failed.slice(0, 5).join(" | ")}`);
   if (i.bodyFont && GENERIC_FONTS.test(i.bodyFont) && !i.loadedFonts.length) lines.push(`⚠ The text uses the browser's default font (${i.bodyFont}) — it will look plain. Pick real fonts (design_direction suggests pairs).`);
@@ -186,6 +198,23 @@ export function describeInspection(i: Inspection, device: string, issues: { cons
   const facts = `Title "${i.title || "(none)"}" · ${i.height}px tall · ${i.sections} sections · fonts: ${[i.headingFont, i.bodyFont].filter(Boolean).join(" / ") || "?"}${i.loadedFonts.length ? ` (loaded: ${i.loadedFonts.join(", ")})` : ""} · ${i.images.length} images`;
   return `${lines.length ? lines.join("\n") : "✓ No problems found by the automatic checks (still look at the picture: layout, spacing and style are yours to judge)."}\n${facts}`;
 }
+
+const MEDIA_ERRORS: Record<number, string> = { 1: "loading was stopped", 2: "a network error", 3: "it couldn't be decoded", 4: "the source can't be played (blocked, missing or an unsupported format)" };
+
+/** Video and audio players that failed, or have nothing to play. */
+export function mediaProblems(media: { tag: string; src: string; error: number; ready: number; net: number }[]): string[] {
+  const out: string[] = [];
+  for (const m of media) {
+    const what = `A <${m.tag}>${m.src ? ` (${m.src})` : ""}`;
+    if (m.error) out.push(`✗ ${what} failed to load: ${MEDIA_ERRORS[m.error] ?? `error ${m.error}`}. It won't play for the owner.`);
+    else if (m.net === 3) out.push(`✗ ${what} has no playable source. It won't play for the owner.`);
+    else if (m.src && m.ready === 0) out.push(`⚠ ${what} hasn't loaded any data yet: check it plays (wait_ms, or a click on play) before saying it works.`);
+  }
+  return out.slice(0, 4);
+}
+
+/** What Kojy must do before calling a page fixed (in the tool's answer: the instructions have no room). */
+export const FIX_CHECK_NOTE = "When the owner reported a problem on this page, this check must repeat what they did (actions: click the video, button or link they used) and come back without that ✗ before you say it's fixed. A fallback, sample, placeholder or \"simulated\" result is not a fix: if the real thing still fails, tell the owner what fails and why.";
 
 async function runActions(page: Page, actions: unknown): Promise<string[]> {
   const notes: string[] = [];
@@ -270,7 +299,7 @@ export async function runPageTool(name: string, args: Args, ctx: ToolContext): P
       const blocked = session.blocked.length ? `\n(The browser blocked: ${[...new Set(session.blocked)].slice(0, 4).join("; ")} — pages can only load public https/http resources.)` : "";
       return {
         ok: true,
-        output: `Screenshot of ${target.label}:\n${reports.join("\n\n")}${blocked}\n${show ? "It was posted in the chat for the owner." : "It was not posted to the chat."}`,
+        output: `Screenshot of ${target.label}:\n${reports.join("\n\n")}${blocked}\n${show ? "It was posted in the chat for the owner." : "It was not posted to the chat."}${args.route || args.file ? `\n${FIX_CHECK_NOTE}` : ""}`,
         summary: `Screenshot of ${target.label}${wanted.length > 1 ? " (desktop + phone)" : ""}`,
         media,
       } satisfies ToolResult;

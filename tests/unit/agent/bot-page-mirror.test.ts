@@ -55,3 +55,16 @@ describe("telling Kojy a request left the bot's address", () => {
     expect(outsideAddressNote([], "my-site")).toBeNull();
   });
 });
+
+describe("players that won't play", async () => {
+  const { mediaProblems, FIX_CHECK_NOTE } = await import("../../../apps/runner/src/agent/pageTools.js");
+  it("reports failed, empty and not-yet-loaded players, and nothing for working ones", () => {
+    expect(mediaProblems([{ tag: "video", src: "/b/x/v.mp4", error: 4, ready: 0, net: 3 }])[0]).toMatch(/^✗ A <video> \(\/b\/x\/v\.mp4\) failed to load: the source can't be played/);
+    expect(mediaProblems([{ tag: "video", src: "", error: 0, ready: 0, net: 3 }])[0]).toMatch(/no playable source/);
+    expect(mediaProblems([{ tag: "audio", src: "a.wav", error: 0, ready: 0, net: 2 }])[0]).toMatch(/^⚠ A <audio> \(a\.wav\) hasn't loaded any data yet/);
+    expect(mediaProblems([{ tag: "audio", src: "a.wav", error: 0, ready: 4, net: 1 }])).toEqual([]);
+  });
+  it("tells Kojy a fallback or sample isn't a fix", () => {
+    expect(FIX_CHECK_NOTE).toMatch(/fallback, sample, placeholder or "simulated" result is not a fix/);
+  });
+});
