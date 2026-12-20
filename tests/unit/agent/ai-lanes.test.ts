@@ -52,6 +52,8 @@ beforeAll(async () => {
   process.env.MISTRAL_BASE_URL = `http://127.0.0.1:${port}`;
   process.env.MISTRAL_MODELS = "mistral-large-4,mistral-large-2512";
   process.env.MISTRAL_MIN_INTERVAL_MS = "250";
+  process.env.GEMINI_QUICK_MODELS = ""; // no quick-only models unless a test adds them
+  process.env.MISTRAL_QUICK_MODELS = "";
 });
 
 afterAll(() => new Promise<void>((r) => server.close(() => r())));

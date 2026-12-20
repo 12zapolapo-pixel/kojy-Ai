@@ -53,7 +53,7 @@ import { projectMap } from "./projectMap.js";
 import { CONNECTED_PREFIX } from "./botHealth.js";
 import { changesSinceGood, codeAround } from "./crashContext.js";
 import { dataUrl } from "./media.js";
-import { PAGE_CHECK_TOOLS, pageClaimGate } from "./honesty.js";
+import { PAGE_CHECK_TOOLS, newWorkState, noteTool, pageClaimGate, workClaimGate } from "./honesty.js";
 import { AUTOMATIC_LIMIT_NOTE, AUTOMATIC_REFUSAL_SUMMARY, type Attachment, BIG_ARG_TOOLS, RETRY_SPACING_WINDOW_MS, REVIEW_NOTE, badArguments, describeCall, historyRows, missingArguments, normalizeTurns, pairToolCalls, parseToolArguments, retrySpacingMs, reviewText, shrinkArgs, toolsForStep } from "./turns.js";
 import { AUTOMATED_KINDS, automaticRefusal, automaticTools, crashExcerpt, crashLocation, crashSignature, isNetworkFailure, lastException, readableError, type AutomatedKind } from "./autoFix.js";
 
@@ -574,6 +574,9 @@ export class Agent {
     // The newest check of a bot's page in this request, and whether a "works" it contradicts was already sent back.
     let lastPageCheck: string | null = null;
     let pageClaimSentBack = false;
+    // What this request changed and checked, and whether a "works" without a check was already sent back.
+    const work = newWorkState();
+    let workClaimSentBack = false;
     try {
       for (let step = 0; step < MAX_STEPS; step++) {
         if (signal.aborted) { await this.add(scope, "assistant", "Stopped.", "event"); outcome = "done"; ended = "stopped"; break; }
@@ -633,6 +636,17 @@ export class Agent {
             continue;
           }
         }
+        if (!calls.length && !automated && !workClaimSentBack) {
+          // "It's running" after a change it never ran or checked, or while the bot's status says it crashed.
+          const note = workClaimGate(work, draft);
+          if (note) {
+            workClaimSentBack = true;
+            review = { draft, note };
+            stream.end();
+            log.info({ uuid }, "Kojy said it works without checking since its change — asking again");
+            continue;
+          }
+        }
         if (!calls.length && !automated && draft.trim() && !draft.trim().endsWith("?")) {
           // Done with code changes: one look over them before telling the owner (bugs a test didn't catch).
           const changes: string | null | undefined = review ? null : scope.review?.();
@@ -674,6 +688,7 @@ export class Agent {
             ...(result.media?.length ? { media: result.media } : {}),
           });
           if (PAGE_CHECK_TOOLS.has(name)) lastPageCheck = result.output;
+          if (!bad && !refusal) noteTool(work, name, args, result.output);
           if (result.pause) pause = true;
         }
         if (pause) { finalState = "waiting"; outcome = "waiting"; break; }

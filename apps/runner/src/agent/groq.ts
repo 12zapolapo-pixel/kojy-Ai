@@ -62,15 +62,26 @@ export class RequestTooLargeError extends AiUnavailableError {}
 const usable = (k: string | undefined): k is string => !!k && k.trim() !== "" && !k.includes("placeholder");
 
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL ?? "https://generativelanguage.googleapis.com/v1beta/openai").replace(/\/$/, "");
-const GEMINI_MODELS = (process.env.GEMINI_MODELS ?? "gemini-3.6-flash,gemini-3.5-flash,gemini-3-flash-preview,gemini-3.5-flash-lite,gemini-3.1-flash-lite")
-  .split(",").map((s) => s.trim()).filter(Boolean);
+// Strongest first. Each model has its own free daily quota per Google project (Flash models: about 20
+// requests), so more of them means more of the day on strong models. Lite ones last (titles and summaries only).
+const list = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+/** Models for code (Think and Work), strongest first. */
+const GEMINI_MODELS = list(process.env.GEMINI_MODELS || "gemini-3.8-flash,gemini-4-helium,gemini-3.7-flash,gemini-4-hydrogen");
+/**
+ * <PROVIDER>_QUICK_MODELS: models for quick jobs only (titles, summaries). They
+ * never write code, and the coding models aren't spent on quick jobs first.
+ */
+const quickModels = (name: string, fallback = "") => list(process.env[`${name}_QUICK_MODELS`] ?? fallback);
+const GEMINI_QUICK = quickModels("GEMINI", "gemini-3.6-flash");
 const GEMINI_KEYS = [...new Set([process.env.AGENT_API_KEY, ...(process.env.AGENT_API_KEYS ?? "").split(",")]
   .map((k) => k?.trim()).filter(usable))];
 
 const MISTRAL_BASE = (process.env.MISTRAL_BASE_URL ?? "https://api.mistral.ai/v1").replace(/\/$/, "");
 // Mistral Large (3, 4, "latest") is refused on the free plan ("not available in your
 // subscription tier"); Medium is the strongest model it includes.
-const MISTRAL_MODELS = (process.env.MISTRAL_MODELS ?? "mistral-medium-latest,codestral-latest").split(",").map((s) => s.trim()).filter(Boolean);
+// Medium now has no free requests either (its per-minute limit is 0); Codestral and Mistral Code do.
+const MISTRAL_MODELS = list(process.env.MISTRAL_MODELS || "codestral-latest,mistral-code-latest");
+const MISTRAL_QUICK = quickModels("MISTRAL", "ministral-8b-latest");
 const MISTRAL_KEY = usable(process.env.MISTRAL_API_KEY) ? process.env.MISTRAL_API_KEY.trim() : "";
 
 /** Mistral's free plan: about one request per second… */
@@ -80,8 +91,10 @@ const MISTRAL_TOKENS_PER_MINUTE = Number(process.env.MISTRAL_TOKENS_PER_MINUTE ?
 
 const GROQ_BASE = (process.env.GROQ_BASE_URL ?? "https://api.groq.com/openai/v1").replace(/\/$/, "");
 const GROQ_KEY = usable(process.env.GROQ_API_KEY) ? process.env.GROQ_API_KEY.trim() : "";
-const GROQ_SMART = process.env.AGENT_MODEL ?? process.env.GROQ_MODEL_SMART ?? "openai/gpt-oss-120b";
-const GROQ_FAST = process.env.AGENT_FALLBACK_MODEL ?? process.env.GROQ_MODEL_FAST ?? "openai/gpt-oss-20b";
+// `||`: a setting left empty in .env ("AGENT_MODEL=") means the default, not a model called "".
+const GROQ_SMART = process.env.AGENT_MODEL || process.env.GROQ_MODEL_SMART || "openai/gpt-oss-120b";
+const GROQ_FAST = process.env.AGENT_FALLBACK_MODEL || process.env.GROQ_MODEL_FAST || "openai/gpt-oss-20b";
+const GROQ_QUICK = quickModels("GROQ");
 const TOKENS_PER_MINUTE = Number(process.env.AGENT_TOKENS_PER_MINUTE ?? 7500);
 /** One AI call (headers and body) gives up after this; the next AI is tried. */
 const REQUEST_TIMEOUT_MS = Number(process.env.AGENT_REQUEST_TIMEOUT_MS ?? 180_000);
@@ -105,6 +118,7 @@ const LANE_ORDER = (process.env.AGENT_LANE_ORDER ?? "").split(",").map((s) => s.
  * key in .env:
  *   <NAME>_API_KEY      the key (LiteLLM: a virtual key or its master key)
  *   <NAME>_MODELS       models to use, comma-separated, best first
+ *   <NAME>_QUICK_MODELS models for quick jobs only (titles, summaries), never for code
  *   <NAME>_BASE_URL     the endpoint (required for LiteLLM; the others have a default)
  *   <NAME>_TOKENS_PER_MINUTE  the plan's per-minute token budget (optional)
  *   <NAME>_MAX_OUTPUT_TOKENS  the most output its models give per answer (optional)
@@ -137,6 +151,8 @@ interface Lane {
   keyNo: number;
   /** "gemini", "mistral", "groq", or a gateway's name in lower case ("litellm", "cerebras"…). */
   provider: string;
+  /** From <PROVIDER>_QUICK_MODELS: used for quick jobs only, never for code. */
+  quickOnly?: boolean;
   model: string;
   key: string;
   base: string;
@@ -144,37 +160,45 @@ interface Lane {
   label: string;
 }
 
+/** A provider's coding models, then its quick-only ones (a model in both lists counts as a coding one). */
+export function withQuick(code: string[], quick: string[]): { model: string; quickOnly: boolean }[] {
+  return [
+    ...code.map((model) => ({ model, quickOnly: false })),
+    ...quick.filter((m) => !code.includes(m)).map((model) => ({ model, quickOnly: true })),
+  ];
+}
+
 function buildLanes(): Lane[] {
   // Gemini and Mistral take far longer chats than Kojy sends; Groq's free plan
   // can't take a request over its tokens-per-minute limit at all.
-  const gemini = GEMINI_MODELS.flatMap((model) =>
+  const gemini = withQuick(GEMINI_MODELS, GEMINI_QUICK).flatMap(({ model, quickOnly }) =>
     GEMINI_KEYS.map((key, i): Lane => ({
       id: `gemini:${model}:${i}`, order: 0, maxRequestTokens: Infinity, tokensPerMinute: Infinity, maxOutput: RETRY_OUTPUT_TOKENS, thinks: true,
-      keyNo: i + 1, provider: "gemini", model, key, base: GEMINI_BASE, label: `Gemini ${model} (key ${i + 1})`,
+      keyNo: i + 1, provider: "gemini", model, quickOnly, key, base: GEMINI_BASE, label: `Gemini ${model} (key ${i + 1})`,
     })),
   );
   const mistral = MISTRAL_KEY
-    ? MISTRAL_MODELS.map((model): Lane => ({
+    ? withQuick(MISTRAL_MODELS, MISTRAL_QUICK).map(({ model, quickOnly }): Lane => ({
         id: `mistral:${model}`, order: 0, maxRequestTokens: MISTRAL_TOKENS_PER_MINUTE, tokensPerMinute: MISTRAL_TOKENS_PER_MINUTE, maxOutput: RETRY_OUTPUT_TOKENS, thinks: false,
-        keyNo: 1, provider: "mistral", model, key: MISTRAL_KEY, base: MISTRAL_BASE, label: `Mistral ${model}`,
+        keyNo: 1, provider: "mistral", model, quickOnly, key: MISTRAL_KEY, base: MISTRAL_BASE, label: `Mistral ${model}`,
       }))
     : [];
   const gateways = GATEWAYS.flatMap(({ name, label, base: defaultBase, maxOutput }): Lane[] => {
     const key = process.env[`${name}_API_KEY`];
     const base = (process.env[`${name}_BASE_URL`] || defaultBase || "").trim().replace(/\/$/, "");
-    const models = (process.env[`${name}_MODELS`] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    const models = withQuick(list(process.env[`${name}_MODELS`]), quickModels(name));
     if (!usable(key) || !base || !models.length) return [];
     const perMinute = Number(process.env[`${name}_TOKENS_PER_MINUTE`]) || Infinity;
     const output = Number(process.env[`${name}_MAX_OUTPUT_TOKENS`]) || maxOutput || GATEWAY_OUTPUT_TOKENS;
-    return models.map((model): Lane => ({
+    return models.map(({ model, quickOnly }): Lane => ({
       id: `${name.toLowerCase()}:${model}`, order: 0, maxRequestTokens: perMinute, tokensPerMinute: perMinute, maxOutput: output, thinks: false, keyNo: 1,
-      provider: name.toLowerCase(), model, key: key.trim(), base, label: `${label} ${model}`,
+      provider: name.toLowerCase(), model, quickOnly, key: key.trim(), base, label: `${label} ${model}`,
     }));
   });
-  const groqModels = GROQ_KEY ? [...new Set([GROQ_SMART, GROQ_FAST])] : [];
-  const groq = groqModels.map((model): Lane => ({
+  const groqModels = GROQ_KEY ? withQuick([...new Set([GROQ_SMART, GROQ_FAST])], GROQ_QUICK) : [];
+  const groq = groqModels.map(({ model, quickOnly }): Lane => ({
     id: `groq:${model}`, order: 0, maxRequestTokens: TOKENS_PER_MINUTE, tokensPerMinute: TOKENS_PER_MINUTE, maxOutput: RETRY_OUTPUT_TOKENS, thinks: false,
-    keyNo: 1, provider: "groq", model, key: GROQ_KEY, base: GROQ_BASE, label: `Groq ${model}`,
+    keyNo: 1, provider: "groq", model, quickOnly, key: GROQ_KEY, base: GROQ_BASE, label: `Groq ${model}`,
   }));
   return orderLanes([...mistral, ...gemini, ...gateways, ...groq], LANE_ORDER);
 }
@@ -204,6 +228,31 @@ const FAST = /(?<![a-z])(?:flash|mini|small|lite|nano|instant|haiku)|\b(?:7|8|9|
 const CHEAP = /(?<![a-z])(?:lite|mini|nano|small|instant)|\b(?:7|8|9|20)b\b/i;
 const FAST_PROVIDERS = new Set(["groq", "cerebras", "sambanova"]);
 
+/**
+ * The small "lite" models (flash-lite, mini, nano, 20B…): fine for titles and
+ * summaries, but in a long job with tools they stop early, skip checking and
+ * say it's done. They don't write code while a stronger AI is set up
+ * (AGENT_WEAK_FOR_CODE=1 lets them).
+ */
+const WEAK_WORD = /(?<![a-z])(?:lite|nano|mini|instant)(?![a-z])/i;
+const SIZE = /(?<![a-z0-9.])(\d+(?:\.\d+)?)b(?![a-z0-9])/gi;
+export const isWeakModel = (model: string) => WEAK_WORD.test(model) || [...model.matchAll(SIZE)].some((m) => Number(m[1]) <= 20);
+/** The lanes a job may use: no weak ones for code (think/work) while a stronger one is set up. */
+export function lanesForCode<T extends { model: string; quickOnly?: boolean }>(lanes: T[], job: Job): T[] {
+  // Quick jobs: the quick-only models first, so the coding models' small daily limits go on code.
+  if (job === "quick") return [...lanes.filter((l) => l.quickOnly), ...lanes.filter((l) => !l.quickOnly)];
+  const forCode = lanes.filter((l) => !l.quickOnly);
+  if (process.env.AGENT_WEAK_FOR_CODE === "1") return forCode.length ? forCode : lanes;
+  const strong = forCode.filter((l) => !isWeakModel(l.model));
+  return strong.length ? strong : forCode.length ? forCode : lanes;
+}
+
+/** "about 3 h 20 min" / "about 4 min". */
+export function roughly(ms: number): string {
+  const min = Math.max(1, Math.round(ms / 60_000));
+  return min < 60 ? `about ${min} min` : `about ${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
+}
+
 /** The default order for a job, from the main order (stable: ties keep it). */
 export function defaultJobOrder<T extends { provider: string; model: string }>(lanes: T[], job: Job): T[] {
   if (job === "think") return lanes;
@@ -229,6 +278,10 @@ export function lanesFor(job: Job): Lane[] {
   if (saved?.length) return applySavedOrder(LANES, saved);
   const env = envJobOrder(job);
   if (env.length) return orderLanes(LANES.map((l) => ({ ...l, provider: env.includes(l.model.toLowerCase()) ? l.model.toLowerCase() : l.provider })), env).map((x) => LANES.find((l) => l.id === x.id)!);
+  // With models set for quick jobs (<NAME>_QUICK_MODELS) the split is already chosen: every
+  // job keeps the main order (AGENT_LANE_ORDER, each provider's models best first), and
+  // quick jobs try the quick-only models first, in that same order.
+  if (LANES.some((l) => l.quickOnly)) return job === "quick" ? [...LANES.filter((l) => l.quickOnly), ...LANES.filter((l) => !l.quickOnly)] : LANES;
   return defaultJobOrder(LANES, job);
 }
 
@@ -662,12 +715,12 @@ export async function readStream(body: ReadableStream<Uint8Array>, onText?: (soF
   let content = "";
   let finish: unknown = null;
   let usage: Completion["usage"];
-  const calls: { id?: string; type?: string; function: { name: string; arguments: string } }[] = [];
+  const calls: { id?: string; type?: string; function: { name: string; arguments: string }; extra_content?: ToolCall["extra_content"] }[] = [];
   const take = (line: string) => {
     if (!line.startsWith("data:")) return;
     const payload = line.slice(5).trim();
     if (!payload || payload === "[DONE]") return;
-    let chunk: { choices?: { delta?: { content?: unknown; tool_calls?: { index?: number; id?: string; type?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason?: unknown }[]; usage?: Completion["usage"] };
+    let chunk: { choices?: { delta?: { content?: unknown; tool_calls?: { index?: number; id?: string; type?: string; function?: { name?: string; arguments?: string }; extra_content?: ToolCall["extra_content"] }[] }; finish_reason?: unknown }[]; usage?: Completion["usage"] };
     try { chunk = JSON.parse(payload) as typeof chunk; } catch { return; }
     if (chunk.usage) usage = chunk.usage;
     const choice = chunk.choices?.[0];
@@ -687,6 +740,9 @@ export async function readStream(body: ReadableStream<Uint8Array>, onText?: (soF
       if (t.type) c.type = t.type;
       if (t.function?.name) c.function.name += t.function.name;
       if (t.function?.arguments) c.function.arguments += t.function.arguments;
+      // Gemini 3's thought signature: kept, so its next step continues its own reasoning (without it,
+      // the placeholder in prepareMessages makes it start each step from scratch).
+      if (t.extra_content) c.extra_content = { ...c.extra_content, ...t.extra_content, google: { ...c.extra_content?.google, ...t.extra_content.google } };
     }
   };
   for (;;) {
@@ -701,14 +757,14 @@ export async function readStream(body: ReadableStream<Uint8Array>, onText?: (soF
   }
   take(buf.trim());
   return {
-    choices: [{ message: { content, tool_calls: calls.filter(Boolean).map((c) => ({ id: c.id ?? "", type: c.type ?? "function", function: c.function })) }, finish_reason: finish }],
+    choices: [{ message: { content, tool_calls: calls.filter(Boolean).map((c) => ({ id: c.id ?? "", type: c.type ?? "function", function: c.function, ...(c.extra_content ? { extra_content: c.extra_content } : {}) })) }, finish_reason: finish }],
     ...(usage ? { usage } : {}),
   };
 }
 
 export async function chat(opts: ChatOptions): Promise<ChatResult> {
   // This job's order of the AIs (the module's LANES, reordered).
-  let LANES = lanesFor(opts.job ?? "think").filter((l) => !opts.avoidProviders?.includes(l.provider));
+  let LANES = lanesForCode(lanesFor(opts.job ?? "think"), opts.job ?? "think").filter((l) => !opts.avoidProviders?.includes(l.provider));
   if (!LANES.length && opts.avoidProviders?.length) throw new AiUnavailableError("No other AI provider is set up.");
   if (opts.preferNot?.length) LANES = [...LANES.filter((l) => !opts.preferNot!.includes(l.provider)), ...LANES.filter((l) => opts.preferNot!.includes(l.provider))];
   // Screenshots go only to AIs that can see; with none, they become a note.
@@ -778,7 +834,9 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
       if (LANES.some((l) => !isCooling(l))) {
         throw new AiUnavailableError(`The AI rejected this request: ${firstRejection.slice(0, 300) || "unknown reason"}`);
       }
-      throw new AiUnavailableError("The AI keys are all at their limit right now. They reset within a few hours, or add another key.");
+      // Say when the first coding AI is back (the small "lite" ones aren't used for code: they leave work half done).
+      const back = later.length && Number.isFinite(soonest) ? ` The first one is back in ${roughly(soonest)}.` : " They reset within a day.";
+      throw new AiUnavailableError(`Kojy's coding AIs have all used their free limits for now.${back} (The small "lite" AIs aren't used for code: they leave work half done and say it's finished.) Adding another key, from a separate Google project or another provider, gives more.`);
     }
 
     if (lane.provider === "mistral") {
@@ -894,6 +952,11 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
       log.warn({ lane: lane.label }, `${lane.label}: request too large — trying the next AI`);
       continue;
     }
+    if (res.status === 429 && res.headers.get("x-ratelimit-limit-req-minute") === "0") {
+      // Mistral: a model the plan gives no requests at all. Waiting a minute won't help.
+      cool(lane, DAY, `${lane.label} isn't included in this plan (0 requests a minute)`, "unavailable");
+      continue;
+    }
     if (res.status === 429) {
       const google = lane.provider === "gemini" ? googleQuota(text) : null;
       if (google?.noFreeTier) cool(lane, DAY, `${lane.label} has no free use on this plan`, "unavailable");
@@ -920,6 +983,8 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
     }
     // A model the plan doesn't include won't start working in an hour: rest it for a day.
     if (res.status === 403 && /tier_not_allowed|not available in your subscription tier/i.test(text)) { cool(lane, DAY, `${lane.label} isn't included in this plan`, "refused"); continue; }
+    // A paid gateway with nothing left on the account: nothing changes until the owner tops it up.
+    if (res.status === 402 || /insufficient_balance|balance is zero|insufficient (?:credits|funds|balance)/i.test(text)) { cool(lane, DAY, `${lane.label} has no balance left on its account (top it up, or remove its key)`, "refused"); continue; }
     if (res.status === 401 || res.status === 403) { cool(lane, 60 * 60_000, `${lane.label} was refused (check the key or plan)`, "refused"); continue; }
     if (res.status === 404) { cool(lane, 24 * 60 * 60_000, `${lane.label} isn't available`, "unavailable"); continue; }
     if (res.status >= 500) { cool(lane, 30_000, `${lane.label} had a server error (${res.status})`, "unavailable"); continue; }
@@ -956,8 +1021,9 @@ export function _resetAiStateForTests(): void {
  */
 export function aiReadyAt(size = 6000): number | null {
   if (!LANES.length) return null;
-  const fit = LANES.filter((l) => size <= l.maxRequestTokens);
-  return Math.min(...(fit.length ? fit : LANES).map((l) => readyAt(l, size)));
+  const coding = lanesForCode(LANES, "work");
+  const fit = coding.filter((l) => size <= l.maxRequestTokens);
+  return Math.min(...(fit.length ? fit : coding).map((l) => readyAt(l, size)));
 }
 
 /**
@@ -1018,7 +1084,7 @@ export async function syncJobOrders(redis: { hgetall(key: string): Promise<Recor
     if (ids.length) saved[job] = ids;
   }
   setSavedJobOrders(saved);
-  await Promise.all(JOBS.map((job) => redis.hset("ai_job_orders", job, lanesFor(job).map((l) => l.id).join(",")))).catch(() => undefined);
+  await Promise.all(JOBS.map((job) => redis.hset("ai_job_orders", job, lanesForCode(lanesFor(job), job).map((l) => l.id).join(",")))).catch(() => undefined);
 }
 
 /** How many different providers are set up (a second opinion needs two). */
