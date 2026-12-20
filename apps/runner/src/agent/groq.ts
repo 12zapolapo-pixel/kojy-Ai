@@ -66,7 +66,7 @@ const GEMINI_BASE = (process.env.GEMINI_BASE_URL ?? "https://generativelanguage.
 // requests), so more of them means more of the day on strong models. Lite ones last (titles and summaries only).
 const list = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 /** Models for code (Think and Work), strongest first. */
-const GEMINI_MODELS = list(process.env.GEMINI_MODELS || "gemini-3.8-flash,gemini-4-helium,gemini-3.7-flash");
+const GEMINI_MODELS = list(process.env.GEMINI_MODELS || "gemini-3.8-flash,gemini-4-helium,gemini-3.7-flash,gemini-4-hydrogen");
 /**
  * <PROVIDER>_QUICK_MODELS: models for quick jobs only (titles, summaries). They
  * never write code, and the coding models aren't spent on quick jobs first.
