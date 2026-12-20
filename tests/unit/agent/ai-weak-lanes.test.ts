@@ -36,6 +36,8 @@ beforeAll(async () => {
   process.env.AGENT_API_KEYS = "AQ.fake-key";
   delete process.env.AGENT_API_KEY;
   process.env.GEMINI_MODELS = "gemini-9-flash,gemini-9-flash-lite";
+  process.env.GEMINI_QUICK_MODELS = ""; // no quick-only models unless a test adds them
+  process.env.MISTRAL_QUICK_MODELS = "";
   delete process.env.GROQ_API_KEY;
   delete process.env.MISTRAL_API_KEY;
   delete process.env.AGENT_WEAK_FOR_CODE;
@@ -105,6 +107,33 @@ describe("weak AIs and code", () => {
       expect(seen).toEqual(["gemini-9-flash"]);
     } finally {
       delete process.env.MISTRAL_API_KEY; delete process.env.MISTRAL_BASE_URL; delete process.env.MISTRAL_MODELS; delete process.env.MISTRAL_MIN_INTERVAL_MS;
+    }
+  });
+  it("keeps quick-only models off code, and tries them first for quick jobs", async () => {
+    const { lanesForCode, withQuick } = await load();
+    expect(withQuick(["gemini-3.8-flash", "gemini-4-helium"], ["gemini-3.6-flash", "gemini-4-helium"])).toEqual([
+      { model: "gemini-3.8-flash", quickOnly: false }, { model: "gemini-4-helium", quickOnly: false }, { model: "gemini-3.6-flash", quickOnly: true },
+    ]);
+    const code = { model: "gemini-3.8-flash", quickOnly: false };
+    const quick = { model: "gemini-3.6-flash", quickOnly: true };
+    expect(lanesForCode([code, quick], "work")).toEqual([code]);
+    expect(lanesForCode([code, quick], "think")).toEqual([code]);
+    expect(lanesForCode([code, quick], "quick")).toEqual([quick, code]);
+    expect(lanesForCode([quick], "work")).toEqual([quick]); // nothing else set up
+  });
+
+  it("uses GEMINI_QUICK_MODELS for quick jobs and never for code", async () => {
+    process.env.GEMINI_MODELS = "gemini-9-flash";
+    process.env.GEMINI_QUICK_MODELS = "gemini-9-small";
+    try {
+      const ai = await load();
+      expect((await ask(ai, "quick")).message.content).toBe("hello from gemini-9-small");
+      strongOut = true;
+      seen = [];
+      await expect(ask(ai, "work")).rejects.toThrow(/back in about 2 h/);
+      expect(seen).toEqual(["gemini-9-flash"]);
+    } finally {
+      process.env.GEMINI_MODELS = "gemini-9-flash,gemini-9-flash-lite"; process.env.GEMINI_QUICK_MODELS = "";
     }
   });
 });

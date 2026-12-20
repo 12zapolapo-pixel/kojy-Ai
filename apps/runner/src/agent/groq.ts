@@ -64,15 +64,24 @@ const usable = (k: string | undefined): k is string => !!k && k.trim() !== "" &&
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL ?? "https://generativelanguage.googleapis.com/v1beta/openai").replace(/\/$/, "");
 // Strongest first. Each model has its own free daily quota per Google project (Flash models: about 20
 // requests), so more of them means more of the day on strong models. Lite ones last (titles and summaries only).
-const GEMINI_MODELS = (process.env.GEMINI_MODELS ?? "gemini-3.8-flash,gemini-4-helium,gemini-3.7-flash,gemini-3.6-flash,gemini-3.5-flash,gemini-3-flash-preview,gemini-4-hydrogen,gemma-4-31b-it,gemini-3.5-flash-lite,gemini-3.1-flash-lite")
-  .split(",").map((s) => s.trim()).filter(Boolean);
+const list = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+/** Models for code (Think and Work), strongest first. */
+const GEMINI_MODELS = list(process.env.GEMINI_MODELS || "gemini-3.8-flash,gemini-4-helium,gemini-3.7-flash");
+/**
+ * <PROVIDER>_QUICK_MODELS: models for quick jobs only (titles, summaries). They
+ * never write code, and the coding models aren't spent on quick jobs first.
+ */
+const quickModels = (name: string, fallback = "") => list(process.env[`${name}_QUICK_MODELS`] ?? fallback);
+const GEMINI_QUICK = quickModels("GEMINI", "gemini-3.6-flash");
 const GEMINI_KEYS = [...new Set([process.env.AGENT_API_KEY, ...(process.env.AGENT_API_KEYS ?? "").split(",")]
   .map((k) => k?.trim()).filter(usable))];
 
 const MISTRAL_BASE = (process.env.MISTRAL_BASE_URL ?? "https://api.mistral.ai/v1").replace(/\/$/, "");
 // Mistral Large (3, 4, "latest") is refused on the free plan ("not available in your
 // subscription tier"); Medium is the strongest model it includes.
-const MISTRAL_MODELS = (process.env.MISTRAL_MODELS ?? "mistral-medium-latest,codestral-latest").split(",").map((s) => s.trim()).filter(Boolean);
+// Medium now has no free requests either (its per-minute limit is 0); Codestral and Mistral Code do.
+const MISTRAL_MODELS = list(process.env.MISTRAL_MODELS || "codestral-latest,mistral-code-latest");
+const MISTRAL_QUICK = quickModels("MISTRAL", "ministral-8b-latest");
 const MISTRAL_KEY = usable(process.env.MISTRAL_API_KEY) ? process.env.MISTRAL_API_KEY.trim() : "";
 
 /** Mistral's free plan: about one request per second… */
@@ -82,8 +91,10 @@ const MISTRAL_TOKENS_PER_MINUTE = Number(process.env.MISTRAL_TOKENS_PER_MINUTE ?
 
 const GROQ_BASE = (process.env.GROQ_BASE_URL ?? "https://api.groq.com/openai/v1").replace(/\/$/, "");
 const GROQ_KEY = usable(process.env.GROQ_API_KEY) ? process.env.GROQ_API_KEY.trim() : "";
-const GROQ_SMART = process.env.AGENT_MODEL ?? process.env.GROQ_MODEL_SMART ?? "openai/gpt-oss-120b";
-const GROQ_FAST = process.env.AGENT_FALLBACK_MODEL ?? process.env.GROQ_MODEL_FAST ?? "openai/gpt-oss-20b";
+// `||`: a setting left empty in .env ("AGENT_MODEL=") means the default, not a model called "".
+const GROQ_SMART = process.env.AGENT_MODEL || process.env.GROQ_MODEL_SMART || "openai/gpt-oss-120b";
+const GROQ_FAST = process.env.AGENT_FALLBACK_MODEL || process.env.GROQ_MODEL_FAST || "openai/gpt-oss-20b";
+const GROQ_QUICK = quickModels("GROQ");
 const TOKENS_PER_MINUTE = Number(process.env.AGENT_TOKENS_PER_MINUTE ?? 7500);
 /** One AI call (headers and body) gives up after this; the next AI is tried. */
 const REQUEST_TIMEOUT_MS = Number(process.env.AGENT_REQUEST_TIMEOUT_MS ?? 180_000);
@@ -107,6 +118,7 @@ const LANE_ORDER = (process.env.AGENT_LANE_ORDER ?? "").split(",").map((s) => s.
  * key in .env:
  *   <NAME>_API_KEY      the key (LiteLLM: a virtual key or its master key)
  *   <NAME>_MODELS       models to use, comma-separated, best first
+ *   <NAME>_QUICK_MODELS models for quick jobs only (titles, summaries), never for code
  *   <NAME>_BASE_URL     the endpoint (required for LiteLLM; the others have a default)
  *   <NAME>_TOKENS_PER_MINUTE  the plan's per-minute token budget (optional)
  *   <NAME>_MAX_OUTPUT_TOKENS  the most output its models give per answer (optional)
@@ -139,6 +151,8 @@ interface Lane {
   keyNo: number;
   /** "gemini", "mistral", "groq", or a gateway's name in lower case ("litellm", "cerebras"…). */
   provider: string;
+  /** From <PROVIDER>_QUICK_MODELS: used for quick jobs only, never for code. */
+  quickOnly?: boolean;
   model: string;
   key: string;
   base: string;
@@ -146,37 +160,45 @@ interface Lane {
   label: string;
 }
 
+/** A provider's coding models, then its quick-only ones (a model in both lists counts as a coding one). */
+export function withQuick(code: string[], quick: string[]): { model: string; quickOnly: boolean }[] {
+  return [
+    ...code.map((model) => ({ model, quickOnly: false })),
+    ...quick.filter((m) => !code.includes(m)).map((model) => ({ model, quickOnly: true })),
+  ];
+}
+
 function buildLanes(): Lane[] {
   // Gemini and Mistral take far longer chats than Kojy sends; Groq's free plan
   // can't take a request over its tokens-per-minute limit at all.
-  const gemini = GEMINI_MODELS.flatMap((model) =>
+  const gemini = withQuick(GEMINI_MODELS, GEMINI_QUICK).flatMap(({ model, quickOnly }) =>
     GEMINI_KEYS.map((key, i): Lane => ({
       id: `gemini:${model}:${i}`, order: 0, maxRequestTokens: Infinity, tokensPerMinute: Infinity, maxOutput: RETRY_OUTPUT_TOKENS, thinks: true,
-      keyNo: i + 1, provider: "gemini", model, key, base: GEMINI_BASE, label: `Gemini ${model} (key ${i + 1})`,
+      keyNo: i + 1, provider: "gemini", model, quickOnly, key, base: GEMINI_BASE, label: `Gemini ${model} (key ${i + 1})`,
     })),
   );
   const mistral = MISTRAL_KEY
-    ? MISTRAL_MODELS.map((model): Lane => ({
+    ? withQuick(MISTRAL_MODELS, MISTRAL_QUICK).map(({ model, quickOnly }): Lane => ({
         id: `mistral:${model}`, order: 0, maxRequestTokens: MISTRAL_TOKENS_PER_MINUTE, tokensPerMinute: MISTRAL_TOKENS_PER_MINUTE, maxOutput: RETRY_OUTPUT_TOKENS, thinks: false,
-        keyNo: 1, provider: "mistral", model, key: MISTRAL_KEY, base: MISTRAL_BASE, label: `Mistral ${model}`,
+        keyNo: 1, provider: "mistral", model, quickOnly, key: MISTRAL_KEY, base: MISTRAL_BASE, label: `Mistral ${model}`,
       }))
     : [];
   const gateways = GATEWAYS.flatMap(({ name, label, base: defaultBase, maxOutput }): Lane[] => {
     const key = process.env[`${name}_API_KEY`];
     const base = (process.env[`${name}_BASE_URL`] || defaultBase || "").trim().replace(/\/$/, "");
-    const models = (process.env[`${name}_MODELS`] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    const models = withQuick(list(process.env[`${name}_MODELS`]), quickModels(name));
     if (!usable(key) || !base || !models.length) return [];
     const perMinute = Number(process.env[`${name}_TOKENS_PER_MINUTE`]) || Infinity;
     const output = Number(process.env[`${name}_MAX_OUTPUT_TOKENS`]) || maxOutput || GATEWAY_OUTPUT_TOKENS;
-    return models.map((model): Lane => ({
+    return models.map(({ model, quickOnly }): Lane => ({
       id: `${name.toLowerCase()}:${model}`, order: 0, maxRequestTokens: perMinute, tokensPerMinute: perMinute, maxOutput: output, thinks: false, keyNo: 1,
-      provider: name.toLowerCase(), model, key: key.trim(), base, label: `${label} ${model}`,
+      provider: name.toLowerCase(), model, quickOnly, key: key.trim(), base, label: `${label} ${model}`,
     }));
   });
-  const groqModels = GROQ_KEY ? [...new Set([GROQ_SMART, GROQ_FAST])] : [];
-  const groq = groqModels.map((model): Lane => ({
+  const groqModels = GROQ_KEY ? withQuick([...new Set([GROQ_SMART, GROQ_FAST])], GROQ_QUICK) : [];
+  const groq = groqModels.map(({ model, quickOnly }): Lane => ({
     id: `groq:${model}`, order: 0, maxRequestTokens: TOKENS_PER_MINUTE, tokensPerMinute: TOKENS_PER_MINUTE, maxOutput: RETRY_OUTPUT_TOKENS, thinks: false,
-    keyNo: 1, provider: "groq", model, key: GROQ_KEY, base: GROQ_BASE, label: `Groq ${model}`,
+    keyNo: 1, provider: "groq", model, quickOnly, key: GROQ_KEY, base: GROQ_BASE, label: `Groq ${model}`,
   }));
   return orderLanes([...mistral, ...gemini, ...gateways, ...groq], LANE_ORDER);
 }
@@ -216,10 +238,13 @@ const WEAK_WORD = /(?<![a-z])(?:lite|nano|mini|instant)(?![a-z])/i;
 const SIZE = /(?<![a-z0-9.])(\d+(?:\.\d+)?)b(?![a-z0-9])/gi;
 export const isWeakModel = (model: string) => WEAK_WORD.test(model) || [...model.matchAll(SIZE)].some((m) => Number(m[1]) <= 20);
 /** The lanes a job may use: no weak ones for code (think/work) while a stronger one is set up. */
-export function lanesForCode<T extends { model: string }>(lanes: T[], job: Job): T[] {
-  if (job === "quick" || process.env.AGENT_WEAK_FOR_CODE === "1") return lanes;
-  const strong = lanes.filter((l) => !isWeakModel(l.model));
-  return strong.length ? strong : lanes;
+export function lanesForCode<T extends { model: string; quickOnly?: boolean }>(lanes: T[], job: Job): T[] {
+  // Quick jobs: the quick-only models first, so the coding models' small daily limits go on code.
+  if (job === "quick") return [...lanes.filter((l) => l.quickOnly), ...lanes.filter((l) => !l.quickOnly)];
+  const forCode = lanes.filter((l) => !l.quickOnly);
+  if (process.env.AGENT_WEAK_FOR_CODE === "1") return forCode.length ? forCode : lanes;
+  const strong = forCode.filter((l) => !isWeakModel(l.model));
+  return strong.length ? strong : forCode.length ? forCode : lanes;
 }
 
 /** "about 3 h 20 min" / "about 4 min". */
@@ -1055,7 +1080,7 @@ export async function syncJobOrders(redis: { hgetall(key: string): Promise<Recor
     if (ids.length) saved[job] = ids;
   }
   setSavedJobOrders(saved);
-  await Promise.all(JOBS.map((job) => redis.hset("ai_job_orders", job, lanesFor(job).map((l) => l.id).join(",")))).catch(() => undefined);
+  await Promise.all(JOBS.map((job) => redis.hset("ai_job_orders", job, lanesForCode(lanesFor(job), job).map((l) => l.id).join(",")))).catch(() => undefined);
 }
 
 /** How many different providers are set up (a second opinion needs two). */
