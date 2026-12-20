@@ -136,4 +136,21 @@ describe("weak AIs and code", () => {
       process.env.GEMINI_MODELS = "gemini-9-flash,gemini-9-flash-lite"; process.env.GEMINI_QUICK_MODELS = "";
     }
   });
+
+  it("with quick models set, every job keeps the chosen order", async () => {
+    Object.assign(process.env, {
+      GEMINI_MODELS: "gemini-9-flash,gemini-9-pro", GEMINI_QUICK_MODELS: "gemini-9-small",
+      MISTRAL_API_KEY: "mstrl-fake", MISTRAL_MODELS: "codestral-latest", MISTRAL_QUICK_MODELS: "ministral-8b-latest", AGENT_LANE_ORDER: "gemini,mistral",
+    });
+    try {
+      const { lanesFor, lanesForCode } = await load();
+      const ids = (job: "think" | "work" | "quick") => lanesForCode(lanesFor(job), job).map((l) => l.id);
+      expect(ids("work")).toEqual(["gemini:gemini-9-flash:0", "gemini:gemini-9-pro:0", "mistral:codestral-latest"]);
+      expect(ids("think")).toEqual(ids("work"));
+      expect(ids("quick").slice(0, 3)).toEqual(["gemini:gemini-9-small:0", "mistral:ministral-8b-latest", "gemini:gemini-9-flash:0"]);
+    } finally {
+      process.env.GEMINI_MODELS = "gemini-9-flash,gemini-9-flash-lite"; process.env.GEMINI_QUICK_MODELS = ""; process.env.MISTRAL_QUICK_MODELS = "";
+      delete process.env.MISTRAL_API_KEY; delete process.env.MISTRAL_MODELS; delete process.env.AGENT_LANE_ORDER;
+    }
+  });
 });

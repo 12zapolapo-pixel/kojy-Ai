@@ -278,6 +278,10 @@ export function lanesFor(job: Job): Lane[] {
   if (saved?.length) return applySavedOrder(LANES, saved);
   const env = envJobOrder(job);
   if (env.length) return orderLanes(LANES.map((l) => ({ ...l, provider: env.includes(l.model.toLowerCase()) ? l.model.toLowerCase() : l.provider })), env).map((x) => LANES.find((l) => l.id === x.id)!);
+  // With models set for quick jobs (<NAME>_QUICK_MODELS) the split is already chosen: every
+  // job keeps the main order (AGENT_LANE_ORDER, each provider's models best first), and
+  // quick jobs try the quick-only models first, in that same order.
+  if (LANES.some((l) => l.quickOnly)) return job === "quick" ? [...LANES.filter((l) => l.quickOnly), ...LANES.filter((l) => !l.quickOnly)] : LANES;
   return defaultJobOrder(LANES, job);
 }
 
