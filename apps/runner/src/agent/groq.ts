@@ -62,7 +62,9 @@ export class RequestTooLargeError extends AiUnavailableError {}
 const usable = (k: string | undefined): k is string => !!k && k.trim() !== "" && !k.includes("placeholder");
 
 const GEMINI_BASE = (process.env.GEMINI_BASE_URL ?? "https://generativelanguage.googleapis.com/v1beta/openai").replace(/\/$/, "");
-const GEMINI_MODELS = (process.env.GEMINI_MODELS ?? "gemini-3.6-flash,gemini-3.5-flash,gemini-3-flash-preview,gemini-3.5-flash-lite,gemini-3.1-flash-lite")
+// Strongest first. Each model has its own free daily quota per Google project (Flash models: about 20
+// requests), so more of them means more of the day on strong models. Lite ones last (titles and summaries only).
+const GEMINI_MODELS = (process.env.GEMINI_MODELS ?? "gemini-3.8-flash,gemini-4-helium,gemini-3.7-flash,gemini-3.6-flash,gemini-3.5-flash,gemini-3-flash-preview,gemini-4-hydrogen,gemma-4-31b-it,gemini-3.5-flash-lite,gemini-3.1-flash-lite")
   .split(",").map((s) => s.trim()).filter(Boolean);
 const GEMINI_KEYS = [...new Set([process.env.AGENT_API_KEY, ...(process.env.AGENT_API_KEYS ?? "").split(",")]
   .map((k) => k?.trim()).filter(usable))];
@@ -919,6 +921,11 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
       // Too big for this lane (Groq's per-minute size, a context window); a bigger one may take it.
       tooBig.add(lane.id);
       log.warn({ lane: lane.label }, `${lane.label}: request too large — trying the next AI`);
+      continue;
+    }
+    if (res.status === 429 && res.headers.get("x-ratelimit-limit-req-minute") === "0") {
+      // Mistral: a model the plan gives no requests at all. Waiting a minute won't help.
+      cool(lane, DAY, `${lane.label} isn't included in this plan (0 requests a minute)`, "unavailable");
       continue;
     }
     if (res.status === 429) {

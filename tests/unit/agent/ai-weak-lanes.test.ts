@@ -23,6 +23,7 @@ beforeAll(async () => {
     req.on("end", () => {
       const { model } = JSON.parse(body || "{}") as { model: string };
       seen.push(model);
+      if (model === "no-plan-model") { res.writeHead(429, { "content-type": "application/json", "x-ratelimit-limit-req-minute": "0", "x-ratelimit-remaining-req-minute": "0" }); res.end(JSON.stringify({ object: "error", message: "Rate limit exceeded", type: "rate_limited" })); return; }
       if (model === "paid-model") { res.writeHead(403, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { code: "insufficient_balance", message: "balance is zero, please deposit first" } })); return; }
       if (strongOut && model === "gemini-9-flash") { res.writeHead(429, { "content-type": "application/json" }); res.end(dailyQuota); return; }
       res.writeHead(200, { "content-type": "application/json" });
@@ -88,6 +89,22 @@ describe("weak AIs and code", () => {
       expect(seen).toEqual(["gemini-9-flash"]); // the empty account isn't asked again
     } finally {
       delete process.env.OPENROUTER_API_KEY; delete process.env.OPENROUTER_BASE_URL; delete process.env.OPENROUTER_MODELS; delete process.env.AGENT_LANE_ORDER;
+    }
+  });
+
+  it("rests a model the plan gives 0 requests a minute for a day, not a minute", async () => {
+    process.env.MISTRAL_API_KEY = "mstrl-fake";
+    process.env.MISTRAL_BASE_URL = process.env.GEMINI_BASE_URL;
+    process.env.MISTRAL_MODELS = "no-plan-model";
+    process.env.MISTRAL_MIN_INTERVAL_MS = "0";
+    try {
+      const ai = await load();
+      expect((await ask(ai, "think")).message.content).toBe("hello from gemini-9-flash");
+      seen = [];
+      await ask(ai, "think");
+      expect(seen).toEqual(["gemini-9-flash"]);
+    } finally {
+      delete process.env.MISTRAL_API_KEY; delete process.env.MISTRAL_BASE_URL; delete process.env.MISTRAL_MODELS; delete process.env.MISTRAL_MIN_INTERVAL_MS;
     }
   });
 });
