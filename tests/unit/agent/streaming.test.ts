@@ -34,6 +34,17 @@ describe("readStream", () => {
     expect(seen).toEqual(["Héllo", "Héllo there"]);
   });
 
+  it("keeps Gemini's thought signature on a streamed tool call", async () => {
+    const r = await readStream(sse([
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"read_file","arguments":"{}"},"extra_content":{"google":{"thought_signature":"SIG=="}}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","type":"function","function":{"name":"get_logs","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+      "data: [DONE]\n\n",
+    ]));
+    const calls = r.choices?.[0]?.message?.tool_calls as { extra_content?: unknown }[];
+    expect(calls[0]?.extra_content).toEqual({ google: { thought_signature: "SIG==" } });
+    expect(calls[1]).not.toHaveProperty("extra_content");
+  });
+
   it("puts tool calls together from their pieces, by index", async () => {
     const r = await readStream(sse([
       'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"read_file","arguments":"{\\"pa"}}]}}]}\n\n',

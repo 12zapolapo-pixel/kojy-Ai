@@ -204,6 +204,28 @@ const FAST = /(?<![a-z])(?:flash|mini|small|lite|nano|instant|haiku)|\b(?:7|8|9|
 const CHEAP = /(?<![a-z])(?:lite|mini|nano|small|instant)|\b(?:7|8|9|20)b\b/i;
 const FAST_PROVIDERS = new Set(["groq", "cerebras", "sambanova"]);
 
+/**
+ * The small "lite" models (flash-lite, mini, nano, 20B…): fine for titles and
+ * summaries, but in a long job with tools they stop early, skip checking and
+ * say it's done. They don't write code while a stronger AI is set up
+ * (AGENT_WEAK_FOR_CODE=1 lets them).
+ */
+const WEAK_WORD = /(?<![a-z])(?:lite|nano|mini|instant)(?![a-z])/i;
+const SIZE = /(?<![a-z0-9.])(\d+(?:\.\d+)?)b(?![a-z0-9])/gi;
+export const isWeakModel = (model: string) => WEAK_WORD.test(model) || [...model.matchAll(SIZE)].some((m) => Number(m[1]) <= 20);
+/** The lanes a job may use: no weak ones for code (think/work) while a stronger one is set up. */
+export function lanesForCode<T extends { model: string }>(lanes: T[], job: Job): T[] {
+  if (job === "quick" || process.env.AGENT_WEAK_FOR_CODE === "1") return lanes;
+  const strong = lanes.filter((l) => !isWeakModel(l.model));
+  return strong.length ? strong : lanes;
+}
+
+/** "about 3 h 20 min" / "about 4 min". */
+export function roughly(ms: number): string {
+  const min = Math.max(1, Math.round(ms / 60_000));
+  return min < 60 ? `about ${min} min` : `about ${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
+}
+
 /** The default order for a job, from the main order (stable: ties keep it). */
 export function defaultJobOrder<T extends { provider: string; model: string }>(lanes: T[], job: Job): T[] {
   if (job === "think") return lanes;
@@ -662,12 +684,12 @@ export async function readStream(body: ReadableStream<Uint8Array>, onText?: (soF
   let content = "";
   let finish: unknown = null;
   let usage: Completion["usage"];
-  const calls: { id?: string; type?: string; function: { name: string; arguments: string } }[] = [];
+  const calls: { id?: string; type?: string; function: { name: string; arguments: string }; extra_content?: ToolCall["extra_content"] }[] = [];
   const take = (line: string) => {
     if (!line.startsWith("data:")) return;
     const payload = line.slice(5).trim();
     if (!payload || payload === "[DONE]") return;
-    let chunk: { choices?: { delta?: { content?: unknown; tool_calls?: { index?: number; id?: string; type?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason?: unknown }[]; usage?: Completion["usage"] };
+    let chunk: { choices?: { delta?: { content?: unknown; tool_calls?: { index?: number; id?: string; type?: string; function?: { name?: string; arguments?: string }; extra_content?: ToolCall["extra_content"] }[] }; finish_reason?: unknown }[]; usage?: Completion["usage"] };
     try { chunk = JSON.parse(payload) as typeof chunk; } catch { return; }
     if (chunk.usage) usage = chunk.usage;
     const choice = chunk.choices?.[0];
@@ -687,6 +709,9 @@ export async function readStream(body: ReadableStream<Uint8Array>, onText?: (soF
       if (t.type) c.type = t.type;
       if (t.function?.name) c.function.name += t.function.name;
       if (t.function?.arguments) c.function.arguments += t.function.arguments;
+      // Gemini 3's thought signature: kept, so its next step continues its own reasoning (without it,
+      // the placeholder in prepareMessages makes it start each step from scratch).
+      if (t.extra_content) c.extra_content = { ...c.extra_content, ...t.extra_content, google: { ...c.extra_content?.google, ...t.extra_content.google } };
     }
   };
   for (;;) {
@@ -701,14 +726,14 @@ export async function readStream(body: ReadableStream<Uint8Array>, onText?: (soF
   }
   take(buf.trim());
   return {
-    choices: [{ message: { content, tool_calls: calls.filter(Boolean).map((c) => ({ id: c.id ?? "", type: c.type ?? "function", function: c.function })) }, finish_reason: finish }],
+    choices: [{ message: { content, tool_calls: calls.filter(Boolean).map((c) => ({ id: c.id ?? "", type: c.type ?? "function", function: c.function, ...(c.extra_content ? { extra_content: c.extra_content } : {}) })) }, finish_reason: finish }],
     ...(usage ? { usage } : {}),
   };
 }
 
 export async function chat(opts: ChatOptions): Promise<ChatResult> {
   // This job's order of the AIs (the module's LANES, reordered).
-  let LANES = lanesFor(opts.job ?? "think").filter((l) => !opts.avoidProviders?.includes(l.provider));
+  let LANES = lanesForCode(lanesFor(opts.job ?? "think"), opts.job ?? "think").filter((l) => !opts.avoidProviders?.includes(l.provider));
   if (!LANES.length && opts.avoidProviders?.length) throw new AiUnavailableError("No other AI provider is set up.");
   if (opts.preferNot?.length) LANES = [...LANES.filter((l) => !opts.preferNot!.includes(l.provider)), ...LANES.filter((l) => opts.preferNot!.includes(l.provider))];
   // Screenshots go only to AIs that can see; with none, they become a note.
@@ -778,7 +803,9 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
       if (LANES.some((l) => !isCooling(l))) {
         throw new AiUnavailableError(`The AI rejected this request: ${firstRejection.slice(0, 300) || "unknown reason"}`);
       }
-      throw new AiUnavailableError("The AI keys are all at their limit right now. They reset within a few hours, or add another key.");
+      // Say when the first coding AI is back (the small "lite" ones aren't used for code: they leave work half done).
+      const back = later.length && Number.isFinite(soonest) ? ` The first one is back in ${roughly(soonest)}.` : " They reset within a day.";
+      throw new AiUnavailableError(`Kojy's coding AIs have all used their free limits for now.${back} (The small "lite" AIs aren't used for code: they leave work half done and say it's finished.) Adding another key, from a separate Google project or another provider, gives more.`);
     }
 
     if (lane.provider === "mistral") {
@@ -920,6 +947,8 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
     }
     // A model the plan doesn't include won't start working in an hour: rest it for a day.
     if (res.status === 403 && /tier_not_allowed|not available in your subscription tier/i.test(text)) { cool(lane, DAY, `${lane.label} isn't included in this plan`, "refused"); continue; }
+    // A paid gateway with nothing left on the account: nothing changes until the owner tops it up.
+    if (res.status === 402 || /insufficient_balance|balance is zero|insufficient (?:credits|funds|balance)/i.test(text)) { cool(lane, DAY, `${lane.label} has no balance left on its account (top it up, or remove its key)`, "refused"); continue; }
     if (res.status === 401 || res.status === 403) { cool(lane, 60 * 60_000, `${lane.label} was refused (check the key or plan)`, "refused"); continue; }
     if (res.status === 404) { cool(lane, 24 * 60 * 60_000, `${lane.label} isn't available`, "unavailable"); continue; }
     if (res.status >= 500) { cool(lane, 30_000, `${lane.label} had a server error (${res.status})`, "unavailable"); continue; }
@@ -956,8 +985,9 @@ export function _resetAiStateForTests(): void {
  */
 export function aiReadyAt(size = 6000): number | null {
   if (!LANES.length) return null;
-  const fit = LANES.filter((l) => size <= l.maxRequestTokens);
-  return Math.min(...(fit.length ? fit : LANES).map((l) => readyAt(l, size)));
+  const coding = lanesForCode(LANES, "work");
+  const fit = coding.filter((l) => size <= l.maxRequestTokens);
+  return Math.min(...(fit.length ? fit : coding).map((l) => readyAt(l, size)));
 }
 
 /**

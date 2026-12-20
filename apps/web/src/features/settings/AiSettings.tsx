@@ -39,8 +39,8 @@ export function AiSettings() {
 }
 
 const JOB_TEXT: Record<string, { name: string; what: string }> = {
-  think: { name: "Think", what: "Plans, hard bugs and the final review. Put your strongest model first." },
-  work: { name: "Work", what: "The many small steps: read, edit, test. Put your fastest model first." },
+  think: { name: "Think", what: "Plans, hard bugs and the final review. Put your strongest model first. Small \"lite\", mini and nano models are skipped here while a stronger one is set up." },
+  work: { name: "Work", what: "The many small steps: read, edit, test. Put your fastest strong model first. Small \"lite\", mini and nano models are skipped here while a stronger one is set up: they leave work half done." },
   quick: { name: "Quick", what: "Short answers like explaining an error. Put your cheapest model first." },
 };
 

@@ -105,10 +105,12 @@ describe("a model that calls a tool that wasn't sent", () => {
   });
   afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
-  it("gets the tool added and is asked again on the same AI", async () => {
+  it("gets the tool added and is asked again", async () => {
     const saved = { ...process.env };
     for (const k of Object.keys(process.env)) if (/^(AGENT_API_KEYS?|MISTRAL_API_KEY|LITELLM_|CEREBRAS_|SAMBANOVA_|GITHUB_MODELS_|OPENROUTER_|GONKAROUTER_)/.test(k)) delete process.env[k];
     process.env.GROQ_API_KEY = "gsk-test-not-real";
+    // A strong second model: the small 20B one doesn't write code (groq.ts isWeakModel), so the retry goes here.
+    process.env.GROQ_MODEL_FAST = "openai/gpt-oss-120b-second";
     process.env.GROQ_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     try {
       vi.resetModules();

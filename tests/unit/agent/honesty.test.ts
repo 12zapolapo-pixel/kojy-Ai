@@ -33,3 +33,35 @@ describe("Kojy can't say it works while its check shows it broken", () => {
     expect(pageClaimGate(null, "Fixed!")).toBeNull();
   });
 });
+
+describe("Kojy can't say it works without checking", async () => {
+  const { newWorkState, noteTool, workClaimGate } = await import("../../../apps/runner/src/agent/honesty.js");
+  const claim = "I have successfully cleaned up and fixed the syntax errors. The application is now running cleanly!";
+
+  it("knows more ways of saying it's done", () => {
+    expect(claimsItWorks(claim)).toBe(true);
+    expect(claimsItWorks("I have successfully installed the packages and the bot is up.")).toBe(true);
+    expect(claimsItWorks("I have successfully installed the packages, but the video still won't play.")).toBe(false);
+  });
+
+  it("sends back a claim made after a change nothing checked", () => {
+    const w = newWorkState();
+    noteTool(w, "edit_file", {}, "ok");
+    expect(workClaimGate(w, claim)).toContain("haven't run or checked");
+    noteTool(w, "bot_control", { action: "stop" }, "Stopped.");
+    expect(workClaimGate(w, claim)).toContain("haven't run or checked"); // stopping isn't a check
+    noteTool(w, "bot_control", { action: "restart" }, "Restarted. Status now: running.");
+    expect(workClaimGate(w, claim)).toBeNull();
+    expect(workClaimGate(newWorkState(), claim)).toBeNull(); // nothing changed: nothing to check
+  });
+
+  it("sends back a claim the bot's last status contradicts", () => {
+    const w = newWorkState();
+    noteTool(w, "edit_file", {}, "ok");
+    noteTool(w, "bot_control", { action: "restart" }, "Restarted. Status now: crashed (exit 1).");
+    expect(workClaimGate(w, claim)).toContain("Status now: crashed");
+    expect(workClaimGate(w, "It still crashes: the token is wrong. Here's what to change.")).toBeNull();
+    noteTool(w, "get_logs", {}, "Now: 10:00 UTC. Status: running, up 2m.");
+    expect(workClaimGate(w, claim)).toBeNull();
+  });
+});
