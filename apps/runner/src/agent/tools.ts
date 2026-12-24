@@ -5,7 +5,7 @@
  * OWNERSHIP: apps/runner/src/agent
  */
 
-import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync, rmSync, mkdtempSync, cpSync, appendFileSync, renameSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync, rmSync, mkdtempSync, appendFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { Worker } from "node:worker_threads";
 import path from "node:path";
@@ -25,6 +25,7 @@ import { runReport } from "./report.js";
 import { CommandListError } from "./commands.js";
 import { runRoomTest, normalizeEvents, chatToEvents, type RoomEvent, type RoomTestResult } from "./mockRoom.js";
 import { captureAs, grantDir, sandboxUid, unsandboxedCommandsAllowed } from "../sandbox.js";
+import { copyProject } from "./copyProject.js";
 import { connectionReport, duration, formatConsole, stamp } from "./botHealth.js";
 import { IncidentLedger, describeIncidents } from "../incidents.js";
 import { untrusted } from "./prompt.js";
@@ -303,8 +304,7 @@ export async function runDiscordSteps(ctx: ToolContext, target: string[], steps:
   const uid = sandboxUid(ctx.project.id);
   const work = mkdtempSync(path.join(tmpdir(), `kojy-${platform}-`));
   try {
-    cpSync(dir, work, { recursive: true, filter: (src) => !/[/\\](\.git|node_modules|__pycache__)$/.test(src) });
-    grantDir(work, uid);
+    await copyProject(dir, work, uid);
     const r = await runCapture(uid, python, [platform === "telegram" ? TELEGRAMTEST : DISCORDTEST, ...target], work, { ...env, HOME: work }, timeoutMs);
     const events = r.out.split("\n").filter((l) => l.startsWith("KOJY_EVENT ")).map((l) => { try { return JSON.parse(l.slice(11)) as DiscordEvent; } catch { return null; } }).filter((e): e is DiscordEvent => !!e);
     return { events, raw: r.out };
@@ -702,8 +702,7 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         }
         const work = mkdtempSync(path.join(tmpdir(), "kojy-check-"));
         try {
-          cpSync(dir, work, { recursive: true, filter: (src) => !/[/\\](\.git|node_modules|__pycache__|data)$/.test(src) });
-          grantDir(work, uid);
+          await copyProject(dir, work, uid, ["data"]);
           // loads_only (verifying an automatic fix): only what decides whether the code loads, as before the
           // newer checks — a problem the bot already had must not make every fix look like a failure.
           const loadsOnly = args.loads_only === true;

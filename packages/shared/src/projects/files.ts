@@ -11,7 +11,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, lstatSync, readFileSync, writeFileSync, type Dirent } from "node:fs";
 import path from "node:path";
 import { unzip, unzipSync, zip, zipSync, strFromU8, type Unzipped } from "fflate";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
@@ -27,6 +27,9 @@ const SNAPSHOT_DIR = path.join(PROJECTS_DIR, ".snapshots");
 /** The code each bot last ran fine with (see saveKnownGood) — apart from Undo's snapshots. */
 const KNOWN_GOOD_DIR = path.join(PROJECTS_DIR, ".known-good");
 const MAX_SNAPSHOTS = 30;
+/** All undo copies of one bot together; the oldest go first, the newest few always stay. */
+const SNAPSHOTS_TOTAL_BYTES = Math.max(20, Number(process.env.KOJY_SNAPSHOTS_MB ?? 300) || 300) * 1024 * 1024;
+const MIN_SNAPSHOTS = 3;
 /** One undo copy (snapshot) holds at most this much code. */
 const SNAPSHOT_MAX_BYTES = 40 * 1024 * 1024;
 /** Files bigger than this (models, media) aren't put in undo copies. */
@@ -94,11 +97,30 @@ export function resolveInside(uuid: string, rel: string): string {
 
 export interface FileEntry { path: string; size: number; isDir: boolean }
 
-export function listFiles(uuid: string): FileEntry[] {
+/**
+ * A file or folder KojyAI may not open: a bot runs as its own user and can
+ * make something private (a browser's ~/.config, a file saved as 0600).
+ */
+export const isNoAccess = (err: unknown) => ["EACCES", "EPERM"].includes((err as NodeJS.ErrnoException | null)?.code ?? "");
+const isGone = (err: unknown) => ["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException | null)?.code ?? "");
+
+/**
+ * The bot's files and folders. One that can't be opened (private to the bot)
+ * or that disappears meanwhile is left out, never a reason for the whole list
+ * to fail (2026-12-19: one private .config stopped a bot's backup and Kojy's
+ * tests). `unreadable`, when given, gets the private ones.
+ */
+export function listFiles(uuid: string, unreadable?: string[]): FileEntry[] {
   const root = ensureProjectDir(uuid);
   const out: FileEntry[] = [];
   const walk = (dir: string, prefix: string) => {
-    for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    let entries: Dirent[];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch (err) {
+      if (!prefix || !(isNoAccess(err) || isGone(err))) throw err;
+      if (isNoAccess(err)) unreadable?.push(`${prefix}/`);
+      return;
+    }
+    for (const ent of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (out.length >= MAX_FILES) return;
       if (ent.isSymbolicLink()) continue;
       const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
@@ -107,7 +129,12 @@ export function listFiles(uuid: string): FileEntry[] {
         out.push({ path: rel, size: 0, isDir: true });
         walk(path.join(dir, ent.name), rel);
       } else if (ent.isFile()) {
-        out.push({ path: rel, size: statSync(path.join(dir, ent.name)).size, isDir: false });
+        try {
+          out.push({ path: rel, size: statSync(path.join(dir, ent.name)).size, isDir: false });
+        } catch (err) {
+          if (isNoAccess(err)) unreadable?.push(rel);
+          else if (!isGone(err)) throw err;
+        }
       }
     }
   };
@@ -336,7 +363,10 @@ export async function zipProject(uuid: string): Promise<Uint8Array> {
   // V-04: async reads + fflate's worker-thread zip keep the API responsive.
   const root = ensureProjectDir(uuid);
   const entries: Record<string, Uint8Array> = {};
-  for (const f of listFiles(uuid)) if (!f.isDir) entries[f.path] = await readFile(path.join(root, f.path));
+  for (const f of listFiles(uuid)) {
+    if (f.isDir) continue;
+    try { entries[f.path] = await readFile(path.join(root, f.path)); } catch (err) { if (!isNoAccess(err) && !isGone(err)) throw err; }
+  }
   return new Promise((resolve, reject) => zip(entries, { level: 6 }, (err, out) => (err ? reject(err) : resolve(out))));
 }
 
@@ -448,7 +478,28 @@ export function searchLogs(uuid: string, query: string, limit = 500): { lines: L
 
 export interface Snapshot { id: string; reason: string; createdAt: number; files: number }
 
-/** Zips the project's code (not its data/ or database files). Keeps the last 30. */
+/**
+ * Keeps a bot's newest undo copies: at most 30, and at most
+ * SNAPSHOTS_TOTAL_BYTES of them together (one bot's took 2.4 GB of the
+ * server's disk), but always the newest 3. Returns the bytes freed.
+ */
+export function pruneSnapshots(uuid: string, maxBytes = SNAPSHOTS_TOTAL_BYTES): number {
+  const dir = path.join(SNAPSHOT_DIR, uuid);
+  if (!existsSync(dir)) return 0;
+  let total = 0, freed = 0;
+  readdirSync(dir).filter((n) => n.endsWith(".zip")).sort().reverse().forEach((name, i) => {
+    const file = path.join(dir, name);
+    let size: number;
+    try { size = statSync(file).size; } catch { return; }
+    if (i < MIN_SNAPSHOTS || (i < MAX_SNAPSHOTS && total + size <= maxBytes)) { total += size; return; }
+    rmSync(file, { force: true });
+    total = Math.max(total, maxBytes); // everything older goes too: no gaps in the history
+    freed += size;
+  });
+  return freed;
+}
+
+/** Zips the project's code (not its data/ or database files). Keeps the last 30 (see pruneSnapshots). */
 export function snapshotProject(uuid: string, reason: string): Snapshot {
   const root = ensureProjectDir(uuid);
   const entries: Record<string, Uint8Array> = {};
@@ -459,8 +510,13 @@ export function snapshotProject(uuid: string, reason: string): Snapshot {
   const candidates = listFiles(uuid).filter((f) => !f.isDir && !isPersistentData(f.path)).sort((a, b) => a.size - b.size);
   for (const f of candidates) {
     if (f.size > SNAPSHOT_FILE_MAX_BYTES || total + f.size > SNAPSHOT_MAX_BYTES) { skipped.push(f.path); continue; }
+    try { entries[f.path] = readFileSync(path.join(root, f.path)); } catch (err) {
+      if (isGone(err)) continue;
+      if (!isNoAccess(err)) throw err;
+      skipped.push(f.path); // private to the bot: an undo leaves it as it is
+      continue;
+    }
     total += f.size;
-    entries[f.path] = readFileSync(path.join(root, f.path));
   }
   const dir = path.join(SNAPSHOT_DIR, uuid);
   mkdirSync(dir, { recursive: true });
@@ -472,8 +528,7 @@ export function snapshotProject(uuid: string, reason: string): Snapshot {
   // `skipped`: files too big to keep in the copy. A restore leaves them as they are.
   entries[".kojy-snapshot.json"] = new TextEncoder().encode(JSON.stringify({ reason, createdAt, skipped }));
   writeFileSync(path.join(dir, `${id}.zip`), zipSync(entries, { level: 6 }));
-  const all = readdirSync(dir).filter((n) => n.endsWith(".zip")).sort();
-  for (const old of all.slice(0, Math.max(0, all.length - MAX_SNAPSHOTS))) rmSync(path.join(dir, old), { force: true });
+  pruneSnapshots(uuid);
   return { id, reason, createdAt, files: Object.keys(entries).length - 1 };
 }
 
@@ -573,7 +628,9 @@ export function compareSnapshot(uuid: string, id: string, maxFiles = 30, against
   } else {
     const root = ensureProjectDir(uuid);
     now = new Map(listFiles(uuid).filter((f) => !f.isDir && !isPersistentData(f.path) && f.size <= 5 * 1024 * 1024)
-      .map((f) => [f.path, readFileSync(path.join(root, f.path))] as const));
+      .flatMap((f) => {
+        try { return [[f.path, readFileSync(path.join(root, f.path))] as const]; } catch (err) { if (isNoAccess(err) || isGone(err)) return []; throw err; }
+      }));
   }
   const text = (b: Uint8Array): string | null => (b.length > MAX_EDIT_BYTES || b.includes(0) ? null : strFromU8(b));
   const out: FileDiff[] = [];

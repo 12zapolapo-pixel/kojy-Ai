@@ -9,6 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDb, type Database } from "../../../packages/db/src/index.js";
 import { projectMessages } from "../../../packages/db/src/schema.js";
 import { recordWork, recentWork, runMemoryTool } from "../../../apps/runner/src/agent/workLog.js";
+import { rowsWithRequest } from "../../../apps/runner/src/agent/requestRows.js";
+import { taskMemory } from "../../../apps/runner/src/agent/taskMemory.js";
 
 const URL = process.env.WORKLOG_TEST_DATABASE_URL ?? "";
 if (!URL && process.env.REQUIRE_DB_TESTS === "true") throw new Error("REQUIRE_DB_TESTS is set but no WORKLOG_TEST_DATABASE_URL was given");
@@ -68,5 +70,42 @@ describe("work log in Postgres", () => {
   test("other chats' logs are never returned", async () => {
     const other = await runMemoryTool("work_log", {}, { db, thread: "project:999999" });
     expect(other.output).toMatch(/No earlier requests/);
+  });
+
+  test("a long request (hundreds of steps) isn't forgotten: the owner's words, the checklist and the first files stay", async () => {
+    const long = `project:${(Date.now() % 100000) + 200000}`;
+    const put = (rows: { role: string; content?: string; kind?: string; data?: Record<string, unknown> }[]) =>
+      db.insert(projectMessages).values(rows.map((r) => ({ thread: long, projectId: 1, role: r.role, kind: r.kind ?? "text", content: r.content ?? "", data: r.data ?? null })));
+    const step = (id: string, path: string) => [
+      { role: "assistant", data: { toolCalls: [{ id, type: "function", function: { name: "write_file", arguments: JSON.stringify({ path }) } }] } },
+      { role: "tool", kind: "tool", content: "ok", data: { toolCallId: id, name: "write_file", summary: `Wrote ${path}`, ok: true } },
+    ];
+    await put([{ role: "user", content: "An older request" }, { role: "user", content: "Redesign it like Adobe" }, { role: "assistant", kind: "todo", content: "list" }, ...step("first", "app/first.js")]);
+    await recordWork(db, long, 1, "in_progress");
+    await put(Array.from({ length: 260 }, (_, i) => step(`s${i}`, `app/f${i % 7}.js`)).flat());
+    // "continue" and app notes in between don't count as the request.
+    await put([{ role: "user", content: "continue" }, { role: "user", kind: "event", content: "Secrets saved" }, ...step("last", "app/last.js")]);
+
+    const { rows, outOfView } = await rowsWithRequest(db, long, 300);
+    expect(outOfView).toBe(true);
+    expect(rows).toHaveLength(302);
+    expect(rows[0]).toMatchObject({ role: "user", content: "Redesign it like Adobe" });
+    expect(rows[1]!.kind).toBe("todo");
+    expect(taskMemory(rows).task).toBe("Redesign it like Adobe");
+
+    await recordWork(db, long, 1, "done");
+    const log = await recentWork(db, long);
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ request: "Redesign it like Adobe", status: "done" });
+    const files = log[0]!.files.map((f) => f.path);
+    expect(files[0]).toBe("app/first.js");
+    expect(files[files.length - 1]).toBe("app/last.js");
+    expect(new Set(files).size).toBe(files.length);
+  });
+
+  test("a short chat is read as it is", async () => {
+    const { rows, outOfView } = await rowsWithRequest(db, thread, 300);
+    expect(outOfView).toBe(false);
+    expect(rows[0]!.content).toBe("Add !tp for moderators");
   });
 });

@@ -12,6 +12,7 @@ import type { Database } from "@kojyai/db";
 import { agentWorkLog, projectMessages } from "@kojyai/db/schema";
 import type { ToolSpec } from "./groq.js";
 import { deniesCapability, requestIndex } from "./taskMemory.js";
+import { rowsWithRequest } from "./requestRows.js";
 
 export type WorkStatus = "done" | "waiting_for_owner" | "in_progress" | "paused" | "stopped" | "error";
 
@@ -93,15 +94,31 @@ export function summarizeWork(rows: WorkRow[]): WorkSummary | null {
   };
 }
 
+/** A long request's newest steps joined to what its entry already had (each file once, the newest change last). */
+export function withEarlierWork(work: WorkSummary, before: Pick<WorkSummary, "files" | "actions" | "failed" | "summary">): WorkSummary {
+  const now = new Set(work.files.map((f) => f.path));
+  const join = (earlier: string[], newer: string[], max: number) => [...earlier.filter((x) => !newer.includes(x)), ...newer].slice(-max);
+  return {
+    ...work,
+    files: [...before.files.filter((f) => !now.has(f.path)), ...work.files],
+    actions: join(before.actions, work.actions, ACTIONS_MAX),
+    failed: join(before.failed, work.failed, FAILED_MAX),
+    summary: work.summary || before.summary,
+  };
+}
+
 /** Writes (or updates) the log entry for the thread's current request. Never throws. */
 export async function recordWork(db: Database, thread: string, projectId: number, status: WorkStatus): Promise<void> {
   try {
-    const rowsDesc = await db.select({
-      id: projectMessages.id, role: projectMessages.role, kind: projectMessages.kind,
-      content: projectMessages.content, data: projectMessages.data, createdAt: projectMessages.createdAt,
-    }).from(projectMessages).where(eq(projectMessages.thread, thread)).orderBy(desc(projectMessages.id)).limit(400);
-    const work = summarizeWork(rowsDesc.reverse().filter((r) => r.kind !== "error"));
+    const { rows, outOfView } = await rowsWithRequest(db, thread, 400);
+    let work = summarizeWork(rows.filter((r) => r.kind !== "error"));
     if (!work) return;
+    if (outOfView) {
+      // A long request: its first steps aren't in these rows any more, but the entry written earlier has them.
+      const [before] = await db.select().from(agentWorkLog)
+        .where(and(eq(agentWorkLog.thread, thread), eq(agentWorkLog.requestMessageId, work.requestMessageId))).limit(1);
+      if (before) work = withEarlierWork(work, { ...before, files: before.files as FileChange[] });
+    }
     const values = {
       thread, projectId, requestMessageId: work.requestMessageId, request: work.request, status,
       summary: work.summary, files: work.files, actions: work.actions, failed: work.failed, startedAt: work.startedAt,

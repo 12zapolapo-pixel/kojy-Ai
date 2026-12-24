@@ -27,7 +27,7 @@
  */
 
 import { Worker } from "node:worker_threads";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -39,6 +39,7 @@ import type { ToolContext, ToolResult } from "./tools.js";
 import type { CodeToolHelpers } from "./codeTools.js";
 import { CODEINTEL, PERFTOOLS, VENVS_DIR } from "../supervisor.js";
 import { grantDir, sandboxUid } from "../sandbox.js";
+import { copyProject } from "./copyProject.js";
 import { mypyArgs, mypyMissing } from "./sureBugs.js";
 import { untrusted } from "./prompt.js";
 
@@ -93,8 +94,7 @@ async function perf(ctx: ToolContext, h: CodeToolHelpers, mode: "profile" | "ben
   const uid = sandboxUid(ctx.project.id);
   const work = mkdtempSync(path.join(tmpdir(), "kojy-perf-"));
   try {
-    cpSync(dir, work, { recursive: true, filter: (src) => !/[/\\](\.git|node_modules|__pycache__|venv|\.venv)$/.test(src) });
-    grantDir(work, uid);
+    await copyProject(dir, work, uid);
     return await h.runCapture(uid, "timeout", ["-k", "5", String(timeoutS), python, PERFTOOLS, mode, JSON.stringify(spec)], work,
       { ...await placeholderSecrets(ctx), PATH: process.env.PATH, HOME: work, PYTHONPATH: work, PYTHONDONTWRITEBYTECODE: "1", TERM: "dumb" }, (timeoutS + 10) * 1000);
   } finally {

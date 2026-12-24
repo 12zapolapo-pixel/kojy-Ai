@@ -32,6 +32,7 @@ import { startGitWatch } from "./gitWatch.js";
 import { runJobNow, startJobs } from "./jobs.js";
 import { AlertWatcher } from "./alerts.js";
 import { diskUse, startTidy, type TidyResult } from "./tidy.js";
+import { startAccessSweep } from "./openAccess.js";
 import { setReportRedHook } from "./agent/checkup.js";
 import { resourcesAction } from "./resourcesPanel.js";
 import { botProjects as botProjectsTable } from "@kojyai/db/schema";
@@ -197,6 +198,7 @@ async function main(): Promise<void> {
   alerts.start();
   setReportRedHook((projectId, detail) => alerts.raise(projectId, "report_red", detail));
   startGitWatch({ redis, git, check: (uuid, branch, message) => agent.checkPulled(uuid, branch, message) }); // step 27: Watch this branch
+  startAccessSweep(db); // what bots made private stays readable for Kojy and the backups
   startEgressWatch(db); // security S0/S4: bots that hit the egress firewall
   log.info("Runner ready");
 

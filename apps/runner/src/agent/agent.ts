@@ -39,6 +39,9 @@ import { TOOL_SPECS, runTool, loadMemories, loadSecrets, projectCodeFiles, disco
 import { diagnoseDiscord, isDiscordSetupError, type DiscordDiagnosis } from "./discord.js";
 import { systemPrompt, fixPrompt, studioPrompt, jsBotPrompt, untrusted, projectKind } from "./prompt.js";
 import { taskMemory, taskMemoryPrompt, continuesAutomatically, requestIndex, announcesNextStep, deniesCapability, MAX_NUDGES, MAX_DENIALS, NUDGE, CAPABILITY_NUDGE, STUDIO_CAPABILITY_NUDGE, APP_NOTE_KINDS, type PartOutcome } from "./taskMemory.js";
+import { rowsWithRequest } from "./requestRows.js";
+import { openToKojy } from "../openAccess.js";
+import { sandboxUid } from "../sandbox.js";
 import { MEMORY_TOOL_NAMES, MEMORY_TOOL_SPECS, recentWork, recentWorkPrompt, recordWork, runMemoryTool, type WorkStatus } from "./workLog.js";
 import { STUDIO_TOOL_SPECS, runStudioTool, studioSnapshot, type StudioContext } from "./studioTools.js";
 import { JS_TOOL_SPECS, runJsTool, type JsContext } from "./jsTools.js";
@@ -300,8 +303,7 @@ export class Agent {
 
   private async resumeAfterRestart(uuid: string, projectId: number): Promise<void> {
     const scope = { thread: `project:${projectId}`, projectId };
-    const rows = (await this.db.select({ id: projectMessages.id, role: projectMessages.role, kind: projectMessages.kind, content: projectMessages.content, createdAt: projectMessages.createdAt })
-      .from(projectMessages).where(eq(projectMessages.thread, scope.thread)).orderBy(desc(projectMessages.id)).limit(300)).reverse();
+    const { rows } = await rowsWithRequest(this.db, scope.thread, 300);
     const request = rows[requestIndex(rows)];
     const lastActive = rows[rows.length - 1]?.createdAt.getTime() ?? 0;
     if (!request || Date.now() - lastActive > RESUME_WITHIN_MS) return;
@@ -414,6 +416,8 @@ export class Agent {
     }
     const [project] = await this.db.select().from(botProjects).where(eq(botProjects.uuid, key)).limit(1);
     if (!project) return null;
+    // What the bot made private since: Kojy must be able to list, read and copy its files.
+    await openToKojy(projectDir(project.uuid), sandboxUid(project.id));
     // One undo snapshot per request, shared by all its parts (an automatic fix takes it before the run).
     const shared = this.runShared.get(key) ?? { snapshotted: false };
     const ctx: ToolContext = {
@@ -743,12 +747,12 @@ export class Agent {
    * user message so tool calls and their results stay paired.
    */
   private async buildMessages(scope: Scope, historyTokens: number, automated: AutomatedKind | null = null): Promise<ChatMessage[]> {
-    const [rowsDesc, log] = await Promise.all([
-      // More than the history window: the task memory looks further back for the owner's request.
-      this.db.select().from(projectMessages).where(eq(projectMessages.thread, scope.thread)).orderBy(desc(projectMessages.id)).limit(300),
+    const [{ rows: newest }, log] = await Promise.all([
+      // More than the history window, and always the owner's request, however long ago it was asked.
+      rowsWithRequest(this.db, scope.thread, 300),
       recentWork(this.db, scope.thread, 8).catch(() => []),
     ]);
-    const stored = rowsDesc.reverse().filter((r) => r.kind !== "error");
+    const stored = newest.filter((r) => r.kind !== "error");
     const memory = taskMemory(stored.map((r) => {
       const d = (r.data ?? {}) as { summary?: string; ok?: boolean };
       return { role: r.role, kind: r.kind, content: r.content, summary: d.summary, ok: d.ok };

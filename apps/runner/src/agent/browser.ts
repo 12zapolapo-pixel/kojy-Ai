@@ -57,11 +57,51 @@ export function startStaticServer(root: string): Promise<{ port: number; close: 
   });
 }
 
-/** Not passed either way: they describe one hop, not the request. */
-const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-authorization", "proxy-connection", "te", "trailer", "host", "content-length", "content-encoding"]);
+/** Not passed either way: they describe one hop, not the request. (content-encoding does go along: the body is passed on as it came.) */
+const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-authorization", "proxy-connection", "te", "trailer", "host", "content-length"]);
 
 /** What a request outside the bot's address gets: on the real site it reaches KojyAI's website, not the bot. */
 export const OUTSIDE_BOT_ADDRESS = "Not found: this is outside the bot's web address";
+
+/**
+ * Sends one request on and passes its answer back. A bot's server can break
+ * off half-way or send a malformed answer (more bytes than its Content-Length,
+ * a bad chunk): Node then reports an error while part of the answer is still
+ * on its way to the page. Ending the reply there as well writes after the end,
+ * an uncaught error that stopped the whole runner, and every bot with it
+ * (2026-12-19). So: nothing sent yet, an error page; half sent, the
+ * connection is cut, as it would be for a visitor; all received, it's left to finish.
+ */
+function relay(req: http.IncomingMessage, res: http.ServerResponse, options: http.RequestOptions, headersFor: (r: http.IncomingMessage) => http.OutgoingHttpHeaders, sorry: string): void {
+  let answer: http.IncomingMessage | null = null;
+  const out = http.request(options, (r) => {
+    answer = r;
+    r.on("error", () => res.destroy());
+    try {
+      res.writeHead(r.statusCode ?? 502, headersFor(r));
+    } catch { // a status or header Node won't send on
+      r.resume();
+      if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
+      res.end(sorry);
+      return;
+    }
+    r.pipe(res);
+  });
+  out.on("timeout", () => out.destroy(new Error("timeout")));
+  out.on("error", () => {
+    if (answer?.complete || res.destroyed || res.writableEnded) return;
+    if (res.headersSent) { res.destroy(); return; }
+    res.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
+    res.end(sorry);
+  });
+  // The page went away: no reason to keep the bot busy with it. (Its own errors end here, never in the runner.)
+  res.on("error", () => out.destroy());
+  res.on("close", () => { if (!res.writableFinished) out.destroy(); });
+  req.on("error", () => out.destroy());
+  req.pipe(out);
+}
+
+const NOT_ANSWERING = "The bot isn't answering on its web port.";
 
 /**
  * The bot's web server as the owner sees it at its real link: under
@@ -86,18 +126,15 @@ export function startBotMirror(botPort: number, key: string | null): Promise<{ p
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && !HOP.has(k)) headers[k] = v;
     headers["x-forwarded-prefix"] = prefix;
-    const out = http.request({ host: "127.0.0.1", port: botPort, path: url.pathname.slice(prefix.length) + url.search, method: req.method, headers, timeout: 30_000 }, (r) => {
+    const target = { host: "127.0.0.1", port: botPort, path: url.pathname.slice(prefix.length) + url.search, method: req.method, headers, timeout: 30_000 };
+    relay(req, res, target, (r) => {
       const back: Record<string, string | string[]> = {};
       for (const [k, v] of Object.entries(r.headers)) if (v !== undefined && !HOP.has(k) && !DROP_FROM_BOT.has(k)) back[k] = v;
       Object.assign(back, BOT_PAGE_HEADERS, BOT_PAGE_CORS);
       const loc = typeof back.location === "string" ? back.location : "";
       if (loc.startsWith("/") && !loc.startsWith("//")) back.location = `${prefix}${loc}`;
-      res.writeHead(r.statusCode ?? 502, back);
-      r.pipe(res);
-    });
-    out.on("timeout", () => out.destroy(new Error("timeout")));
-    out.on("error", () => { if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain; charset=utf-8" }); res.end("The bot isn't answering on its web port."); });
-    req.pipe(out);
+      return back;
+    }, NOT_ANSWERING);
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -117,16 +154,11 @@ function startOwnSiteMirror(botPort: number): Promise<{ port: number; close: () 
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && !HOP.has(k)) headers[k] = v;
     headers["x-forwarded-proto"] = "https";
-    const out = http.request({ host: "127.0.0.1", port: botPort, path: req.url ?? "/", method: req.method, headers, timeout: 30_000 }, (r) => {
+    relay(req, res, { host: "127.0.0.1", port: botPort, path: req.url ?? "/", method: req.method, headers, timeout: 30_000 }, (r) => {
       const back: Record<string, string | string[]> = {};
       for (const [k, v] of Object.entries(r.headers)) if (v !== undefined && !HOP.has(k) && !DROP_AT_OWN_SITE.has(k)) back[k] = v;
-      Object.assign(back, BOT_SITE_HEADERS);
-      res.writeHead(r.statusCode ?? 502, back);
-      r.pipe(res);
-    });
-    out.on("timeout", () => out.destroy(new Error("timeout")));
-    out.on("error", () => { if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain; charset=utf-8" }); res.end("The bot isn't answering on its web port."); });
-    req.pipe(out);
+      return Object.assign(back, BOT_SITE_HEADERS);
+    }, NOT_ANSWERING);
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -163,12 +195,7 @@ export function startEgressProxy(localPorts: Set<number>, allow: (ip: string) =>
     if (why) { blocked.push(`${u.hostname}: ${why}`); res.writeHead(403).end("Blocked"); return; }
     const local = isLoopbackHost(u.hostname.toLowerCase());
     const headers = { ...req.headers }; delete headers["proxy-connection"];
-    const out = http.request({ host: local ? "127.0.0.1" : u.hostname, port, path: u.pathname + u.search, method: req.method, headers, ...(local ? {} : { lookup: lookup }), timeout: 20_000 }, (r) => {
-      res.writeHead(r.statusCode ?? 502, r.headers); r.pipe(res);
-    });
-    out.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
-    out.on("timeout", () => out.destroy());
-    req.pipe(out);
+    relay(req, res, { host: local ? "127.0.0.1" : u.hostname, port, path: u.pathname + u.search, method: req.method, headers, ...(local ? {} : { lookup: lookup }), timeout: 20_000 }, (r) => r.headers, "");
   });
   server.on("connection", track);
   server.on("connect", (req, client: net.Socket, head) => {

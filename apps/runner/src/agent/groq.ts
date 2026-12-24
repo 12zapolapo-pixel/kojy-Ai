@@ -340,6 +340,20 @@ const readyAt = (lane: Lane, size: number) => Math.max(coolUntil.get(lane.id) ??
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let lastMistralAt = 0;
 
+/** What the AI is told when the conversation ends on its own words. */
+export const CARRY_ON = "[app] Carry on with the owner's request from here.";
+
+/**
+ * The conversation must end on something to answer. After "part 2 of 8,
+ * continuing" or "KojyAI restarted…" it ends on Kojy's own words, and Gemini
+ * refuses that ("Requests ending with a model turn are not supported", 400),
+ * so every Gemini lane was skipped and a weaker AI did the work. Mistral
+ * refuses it too.
+ */
+export function endOnQuestion(messages: ChatMessage[]): ChatMessage[] {
+  return messages[messages.length - 1]?.role === "assistant" ? [...messages, { role: "user", content: CARRY_ON }] : messages;
+}
+
 /**
  * Gemini 3 refuses a conversation whose tool calls carry no thought
  * signature (400 "Function call is missing a thought_signature") — which is
@@ -767,6 +781,7 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
   let LANES = lanesForCode(lanesFor(opts.job ?? "think"), opts.job ?? "think").filter((l) => !opts.avoidProviders?.includes(l.provider));
   if (!LANES.length && opts.avoidProviders?.length) throw new AiUnavailableError("No other AI provider is set up.");
   if (opts.preferNot?.length) LANES = [...LANES.filter((l) => !opts.preferNot!.includes(l.provider)), ...LANES.filter((l) => opts.preferNot!.includes(l.provider))];
+  opts = { ...opts, messages: endOnQuestion(opts.messages) };
   // Screenshots go only to AIs that can see; with none, they become a note.
   if (opts.messages.some((m) => m.images?.length)) {
     const seeing = LANES.filter((l) => canSee(l.model));

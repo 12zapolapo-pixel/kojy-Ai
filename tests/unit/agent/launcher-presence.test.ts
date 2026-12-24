@@ -46,7 +46,8 @@ class BaseBot:
 class Highrise:
     pass
 `);
-  // ROOM: "listed" (the room's users include the bot), "unlisted" (only someone else), "listed-then-gone".
+  // ROOM: "listed" (the room's users include the bot), "unlisted" (only someone else), "listed-then-gone",
+  // "people-leave" (listed while someone is there; then the room is empty and so is the list).
   writeFileSync(path.join(dir, "highrise", "__main__.py"), `
 import asyncio, os, time
 import aiohttp
@@ -75,7 +76,9 @@ class Chat(Highrise):
     ws = Socket()
     async def get_room_users(self):
         mode = os.environ.get("ROOM", "listed")
-        bot_there = mode == "listed" or (mode == "listed-then-gone" and time.monotonic() - STARTED < 2.5)
+        if mode == "people-leave" and time.monotonic() - STARTED >= 2.5:
+            return Answer([])
+        bot_there = mode in ("listed", "people-leave") or (mode == "listed-then-gone" and time.monotonic() - STARTED < 2.5)
         return Answer([(User("visitor"), None)] + ([(User("bot-1"), None)] if bot_there else []))
     async def get_room_privilege(self, user_id):
         class Rights:
@@ -147,6 +150,17 @@ describe("presence", () => {
     expect(r.events.filter((e) => e.k === "presence" && e.listed === false).length).toBe(3);
     expect(r.events.at(-1)).toMatchObject({ k: "crash", type: "NotInRoom" });
   }, 20_000);
+
+  test("alone in an empty room is fine: Highrise's list is empty then, the bot included, so nobody is missing", async () => {
+    const r = await launch("presencebot:Fine", { ROOM: "people-leave", KOJY_EXPECT_LISTED: "1" }, 9000);
+    expect(r.code).toBeNull(); // still running when the test stopped it, after more than 3 empty lists
+    expect(r.out).not.toContain("Watchdog:");
+    const all = r.events.filter((e) => e.k === "presence");
+    const presence = all.slice(all.findIndex((e) => e.why === "connected"));
+    expect(presence.some((e) => e.listed === true)).toBe(true);
+    expect(presence.filter((e) => e.listed === undefined && e.why === undefined).length).toBeGreaterThanOrEqual(4);
+    expect(presence.every((e) => e.in_room === true)).toBe(true);
+  }, 15_000);
 
   test("never restarted on a guess: never listed, and not known that Highrise lists bots — reported, but left running", async () => {
     const r = await launch("presencebot:Fine", { ROOM: "unlisted" }, 5000);

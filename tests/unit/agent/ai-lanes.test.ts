@@ -26,6 +26,13 @@ beforeAll(async () => {
       seen.push({ auth, model });
       times.push(Date.now());
       bodies.push(JSON.parse(body || "{}"));
+      // Gemini's own rule (seen 2026-12-19): the conversation can't end on the AI's own words.
+      const said = (JSON.parse(body || "{}") as { messages?: { role: string }[] }).messages ?? [];
+      if (said[said.length - 1]?.role === "assistant") {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { code: 400, message: "Requests ending with a model turn are not supported." } }));
+        return;
+      }
       if (rejectModels.has(model)) {
         res.writeHead(400, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: { code: 400, message: "Function call is missing a thought_signature" } }));
@@ -73,6 +80,17 @@ const ask = (ai: typeof import("../../../apps/runner/src/agent/groq.js")) =>
 beforeEach(() => { seen = []; times = []; bodies = []; mode = "normal"; rejectModels = new Set(); });
 
 describe("coder AI lanes", () => {
+  it("a chat that ends on Kojy's own words (part 2 of 8, a restart) is still answered by the first AI", async () => {
+    const ai = await load();
+    const r = await ai.chat({ messages: [
+      { role: "user", content: "Redesign it" }, { role: "assistant", content: "Still on it — part 2 of 8 of this request. Continuing." },
+    ], tools: [] });
+    expect(r.message.content).toBe("hello from model-a");
+    const sent = bodies[bodies.length - 1]!.messages as { role: string; content: string }[];
+    expect(sent.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+    expect(sent[2]!.content).toMatch(/^\[app\] Carry on/);
+  });
+
   it("tries Mistral first, then Gemini, one lane per key and model", async () => {
     const ai = await load(true);
     expect(ai.configuredLanes()).toEqual([

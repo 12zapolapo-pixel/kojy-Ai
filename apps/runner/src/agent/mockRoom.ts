@@ -11,8 +11,9 @@
  */
 
 import { holeForBot } from "../egress.js";
-import { grantDir, spawnAs } from "../sandbox.js";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { spawnAs } from "../sandbox.js";
+import { copyProject } from "./copyProject.js";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
@@ -180,8 +181,7 @@ export async function startLiveRoom(opts: LiveRoomOptions): Promise<LiveRoom> {
   const present = new Map<string, ReturnType<typeof userOf>>([["tester", userOf("tester")]]);
 
   const work = mkdtempSync(path.join(tmpdir(), "kojy-test-"));
-  cpSync(opts.projectDir, work, { recursive: true, filter: (src) => !/[/\\](\.git|node_modules|__pycache__|\.venv)$/.test(src) });
-  grantDir(work, opts.uid);
+  await copyProject(opts.projectDir, work, opts.uid);
 
   const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   await new Promise<void>((r) => wss.once("listening", () => r()));

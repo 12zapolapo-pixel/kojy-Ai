@@ -125,7 +125,7 @@ function FullStatus() {
   const js = data.bots.js as Record<string, number>;
   const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
   const backupStale = backup?.ok && Date.now() - backup.at > 36 * 3600_000;
-  const botBackup = data.botBackup as null | { ok: boolean; at: number; night?: string; bots?: number; saved?: number; bytes?: number; empty?: number; unsteady?: string[]; copiedToCloud?: boolean; error?: string };
+  const botBackup = data.botBackup as null | { ok: boolean; at: number; night?: string; bots?: number; saved?: number; bytes?: number; empty?: number; unsteady?: string[]; unreadable?: string[]; copiedToCloud?: boolean; error?: string };
 
   return (
     <div className="h-full overflow-y-auto">
@@ -210,6 +210,9 @@ function FullStatus() {
             )}
             {botBackup?.ok && !!botBackup.unsteady?.length && (
               <p className="text-xs text-amber-700">Kept changing while copied (saved anyway): {botBackup.unsteady.slice(0, 5).join(", ")}{botBackup.unsteady.length > 5 ? "…" : ""}</p>
+            )}
+            {botBackup?.ok && !!botBackup.unreadable?.length && (
+              <p className="text-xs text-amber-700">Private to the bot, so not in its copy: {botBackup.unreadable.slice(0, 5).join(", ")}{botBackup.unreadable.length > 5 ? "…" : ""}</p>
             )}
             {botBackup && !botBackup.ok && <p className="text-xs text-red-700">Bot backup FAILED {ago(botBackup.at)}: {botBackup.error}</p>}
           </section>

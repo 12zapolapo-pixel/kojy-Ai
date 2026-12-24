@@ -627,6 +627,7 @@ function BackupsSection({ project }: { project: Project }) {
                 <p className="text-ink-3 truncate">
                   {b.files} file{b.files === 1 ? "" : "s"} · {sizeText(b.size)}{b.databases.length ? ` · ${b.databases.join(", ")}` : ""}
                   {b.skipped.length ? ` · left out (too big): ${b.skipped.join(", ")}` : ""}
+                  {b.unreadable.length ? ` · left out (private to the bot): ${b.unreadable.join(", ")}` : ""}
                 </p>
               </div>
               <button className={`${ghostBtn} text-xs py-1`} type="button" disabled={busy === b.id} onClick={() => void download(b.id)}>

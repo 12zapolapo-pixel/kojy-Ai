@@ -709,7 +709,10 @@ class Watchdog:
     Whether Highrise lists a bot among its own room's users isn't documented,
     so a missing bot only counts once that's known: the bot was seen in the
     list earlier in this run, or in an earlier run (KojyAI passes
-    KOJY_EXPECT_LISTED=1). A healthy bot is never restarted on a guess.
+    KOJY_EXPECT_LISTED=1). And only when Highrise lists somebody else: in a
+    room with no people in it Highrise's list is empty, the bot included, so
+    an empty list says nothing (bots were restarted every 3 minutes, all
+    night, for being alone). A healthy bot is never restarted on a guess.
 
     KOJY_WATCHDOG=off turns it off (the fake test room does).
     """
@@ -850,14 +853,16 @@ class Watchdog:
                     self.seen_listed = True
                     missing = 0
                     send_presence(self.channel, True, listed=True)
-                elif listed is False and (self.expect_listed or self.seen_listed):
+                elif listed is False and users and (self.expect_listed or self.seen_listed):
                     missing += 1
                     send_presence(self.channel, False, f"Highrise doesn't list the bot among the room's users ({missing} check{'s' if missing > 1 else ''} in a row)", listed=False)
                     if missing >= self.MISSING_ALLOWED:
                         self._restart(f"Highrise didn't list the bot among the room's users {missing} checks in a row, so it isn't really in the room")
                 else:
-                    # Connected and Highrise answers; whether it lists bots isn't known yet.
-                    send_presence(self.channel, True, listed=listed)
+                    # Connected and Highrise answers, but the list proves nothing: nobody is
+                    # in the room, or whether Highrise lists bots isn't known yet.
+                    missing = 0
+                    send_presence(self.channel, True, listed=listed if users else None)
             except Exception as error:  # the watchdog itself must never take the bot down
                 print(f"[kojy] Watchdog check failed: {error}", flush=True)
 
@@ -911,6 +916,8 @@ class StartupWatch:
         last_report = 0.0
         while not STATE.connected and not STATE.exiting:
             time.sleep(0.5)
+            if STATE.connected or STATE.exiting:
+                return  # it got in during that half second: nothing to report (or to restart) any more
             now = time.monotonic()
             waited = now - STATE.started
             if STATE.refusals >= self.refusals_allowed:

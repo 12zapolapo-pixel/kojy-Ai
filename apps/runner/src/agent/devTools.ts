@@ -22,7 +22,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -34,6 +34,7 @@ import type { ToolContext, ToolResult } from "./tools.js";
 import type { CodeToolHelpers } from "./codeTools.js";
 import { CODEINTEL, TESTRUNNER, VENVS_DIR } from "../supervisor.js";
 import { grantDir, sandboxUid } from "../sandbox.js";
+import { copyProject } from "./copyProject.js";
 import { fetchPublic } from "./webFetch.js";
 import { untrusted } from "./prompt.js";
 import { projectFrames } from "./crashContext.js";
@@ -276,8 +277,7 @@ export async function runDevTool(name: string, args: Args, ctx: ToolContext, h: 
       const uid = sandboxUid(ctx.project.id);
       const work = mkdtempSync(path.join(tmpdir(), "kojy-unit-"));
       try {
-        cpSync(dir, work, { recursive: true, filter: (src) => !/[/\\](\.git|node_modules|__pycache__|venv|\.venv)$/.test(src) });
-        grantDir(work, uid);
+        await copyProject(dir, work, uid);
         // Placeholder values for its secrets: tests never get the real ones, and code that reads them on import still loads.
         const env = { ...await placeholderSecrets(ctx), PATH: process.env.PATH, HOME: work, PYTHONPATH: work, PYTHONDONTWRITEBYTECODE: "1", KOJY_TEST: "1" };
         const match = s(args.match).replace(/[^\w -]/g, "").slice(0, 60);

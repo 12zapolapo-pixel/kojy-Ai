@@ -706,7 +706,7 @@ export const projectsRouter = router({
   backups: permittedProc("bots:read").input(projectId).query(async ({ ctx, input }) => {
     const project = await loadProject(ctx, input.id);
     return files(() => listBotBackups(project.uuid)).map((b) => ({
-      id: b.id, kind: b.kind, at: b.at, size: b.size, files: b.files, databases: b.databases, skipped: b.skipped, unsteady: b.unsteady,
+      id: b.id, kind: b.kind, at: b.at, size: b.size, files: b.files, databases: b.databases, skipped: b.skipped, unsteady: b.unsteady, unreadable: b.unreadable ?? [],
     }));
   }),
 

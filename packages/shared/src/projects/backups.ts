@@ -73,6 +73,8 @@ export interface BackupMeta {
   skipped: string[];
   /** Files that kept changing while they were copied (saved anyway). */
   unsteady: string[];
+  /** Files and folders the bot keeps private, so they couldn't be read (a folder ends in "/"). Missing in older copies. */
+  unreadable?: string[];
 }
 
 export interface BotBackup extends BackupMeta {
@@ -155,11 +157,12 @@ async function sqliteCopy(file: string): Promise<Uint8Array | null> {
 }
 
 /** Reads files until two passes in a row see them unchanged (5 tries). */
-async function steadyRead(files: string[]): Promise<{ data: Uint8Array[]; steady: boolean }> {
-  let data: Uint8Array[] = [];
+async function steadyRead(files: string[]): Promise<{ data: (Uint8Array | null)[]; steady: boolean }> {
+  let data: (Uint8Array | null)[] = [];
   for (let attempt = 0; attempt < 5; attempt++) {
     const before = files.map(signature);
-    data = await Promise.all(files.map(async (f) => new Uint8Array(await readFile(f).catch(() => Buffer.alloc(0)))));
+    // One that can't be read is null, never an empty file: putting that back would wipe the real one.
+    data = await Promise.all(files.map((f) => readFile(f).then((b) => new Uint8Array(b), () => null)));
     if (files.map(signature).join("|") === before.join("|")) return { data, steady: true };
     await sleep(200 * (attempt + 1));
   }
@@ -176,7 +179,13 @@ export async function botArchiveEntries(uuid: string, name = ""): Promise<{ entr
   const meta: BackupMeta = { uuid, name, at: Date.now(), files: 0, databases: [], skipped: [], unsteady: [] };
   const entries: Record<string, Uint8Array> = {};
   if (!existsSync(root)) return { entries, meta };
-  const all = listFiles(uuid).filter((f) => !f.isDir);
+  const unreadable: string[] = [];
+  const all = listFiles(uuid, unreadable).filter((f) => !f.isDir);
+  /** Keeps what was read; what's still there but private to the bot is named in the copy. */
+  const keep = (rel: string, data: Uint8Array | null): void => {
+    if (data) entries[rel] = data;
+    else if (existsSync(path.join(root, rel))) unreadable.push(rel);
+  };
   const present = new Set(all.map((f) => f.path));
   const tooMuch = overBudget(all.filter((f) => f.size <= MAX_FILE_BYTES));
   const done = new Set<string>();
@@ -196,24 +205,25 @@ export async function botArchiveEntries(uuid: string, name = ""): Promise<{ entr
       } else {
         const group = [f.path, ...companions];
         const { data, steady } = await steadyRead(group.map((p) => path.join(root, p)));
-        group.forEach((p, i) => { entries[p] = data[i]!; done.add(p); });
+        group.forEach((p, i) => { keep(p, data[i] ?? null); done.add(p); });
         if (!steady) meta.unsteady.push(f.path);
       }
-      meta.databases.push(f.path);
+      if (entries[f.path]) meta.databases.push(f.path);
       done.add(f.path);
       continue;
     }
     const { data, steady } = await steadyRead([abs]);
-    entries[f.path] = data[0]!;
+    keep(f.path, data[0] ?? null);
     if (!steady) meta.unsteady.push(f.path);
     done.add(f.path);
   }
   // Companions whose database file is missing: copy them as they are.
   for (const f of all) {
     if (done.has(f.path) || entries[f.path] || f.size > MAX_FILE_BYTES || tooMuch.has(f.path)) continue;
-    entries[f.path] = new Uint8Array(await readFile(path.join(root, f.path)).catch(() => Buffer.alloc(0)));
+    keep(f.path, await readFile(path.join(root, f.path)).then((b) => new Uint8Array(b), () => null));
   }
   meta.files = Object.keys(entries).length;
+  if (unreadable.length) meta.unreadable = unreadable;
   return { entries, meta };
 }
 
@@ -266,12 +276,14 @@ export interface NightlyResult {
   failed: { uuid: string; name: string; error: string }[];
   /** Files that kept changing while copied, per bot name. */
   unsteady: string[];
+  /** Files and folders a bot keeps private, so they aren't in its copy, per bot name. */
+  unreadable: string[];
   pruned: number;
 }
 
 /** Saves every bot into tonight's folder, then removes nights past the kept number. */
 export async function backupAllBots(bots: { uuid: string; name: string }[], at = Date.now()): Promise<NightlyResult> {
-  const result: NightlyResult = { night: nightOf(at), bots: bots.length, saved: 0, bytes: 0, empty: 0, failed: [], unsteady: [], pruned: 0 };
+  const result: NightlyResult = { night: nightOf(at), bots: bots.length, saved: 0, bytes: 0, empty: 0, failed: [], unsteady: [], unreadable: [], pruned: 0 };
   for (const bot of bots) {
     try {
       const saved = await backupBot(bot.uuid, bot.name, "nightly", at);
@@ -279,6 +291,7 @@ export async function backupAllBots(bots: { uuid: string; name: string }[], at =
       result.saved++;
       result.bytes += saved.size;
       for (const f of saved.unsteady) result.unsteady.push(`${bot.name || bot.uuid}: ${f}`);
+      for (const f of saved.unreadable ?? []) result.unreadable.push(`${bot.name || bot.uuid}: ${f}`);
     } catch (err) {
       result.failed.push({ uuid: bot.uuid, name: bot.name, error: err instanceof Error ? err.message.slice(0, 200) : String(err) });
     }
@@ -358,7 +371,9 @@ export async function restoreBotBackup(uuid: string, id: string, name = ""): Pro
   // What would change: files added since (removed), and files that differ or are gone (written).
   const exists = existsSync(projectDir(uuid));
   const current = exists ? listFiles(uuid).filter((f) => !f.isDir) : [];
-  const remove = current.map((f) => f.path).filter((p) => !(p in files) && !meta?.skipped.includes(p)); // too big to keep: leave it
+  const remove = current.map((f) => f.path)
+    .filter((p) => !(p in files) && !meta?.skipped.includes(p) // too big to keep: leave it
+      && !meta?.unreadable?.some((u) => p === u || (u.endsWith("/") && p.startsWith(u)))); // couldn't be read then: not in the copy, but not "added since" either
   const write: [string, string, Uint8Array][] = [];
   for (const [rel, data] of Object.entries(files)) {
     const target = resolveInside(uuid, rel);

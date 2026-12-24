@@ -26,6 +26,7 @@ export interface BotBackupStatus {
   empty?: number;
   failed?: NightlyResult["failed"];
   unsteady?: string[];
+  unreadable?: string[];
   copiedToCloud?: boolean;
   error?: string;
 }
@@ -76,7 +77,7 @@ export async function backupBotFolders(deps: BotBackupDeps): Promise<BotBackupSt
     const error = [failed, cloudError].filter(Boolean).join(" ");
     return {
       ok: !error, at: now(), night: result.night, bots: result.bots, saved: result.saved, bytes: result.bytes,
-      empty: result.empty, failed: result.failed, unsteady: result.unsteady, copiedToCloud,
+      empty: result.empty, failed: result.failed, unsteady: result.unsteady, unreadable: result.unreadable, copiedToCloud,
       ...(error ? { error } : {}),
     };
   } catch (err) {

@@ -14,7 +14,7 @@
  * OWNERSHIP: apps/runner/src/agent
  */
 
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -23,7 +23,8 @@ import { eq } from "drizzle-orm";
 import { roomTests } from "@kojyai/db/schema";
 import { RUNNER_REPLY_PREFIX, isStartCommand, projectDir } from "@kojyai/shared/projects";
 import { createLogger } from "../logger.js";
-import { grantDir, sandboxUid, spawnAs } from "../sandbox.js";
+import { sandboxUid, spawnAs } from "../sandbox.js";
+import { copyProject } from "./copyProject.js";
 import { DISCORDTEST, LAUNCHER, TELEGRAMTEST } from "../supervisor.js";
 import { normalizeEvents, startLiveRoom, type LiveRoom, type RoomEvent } from "./mockRoom.js";
 import { cleanDiscordSteps, cleanTelegramSteps, projectCodeFiles, pythonTarget, type DiscordStep, type ToolContext } from "./tools.js";
@@ -190,8 +191,7 @@ export class TestRooms {
       else Object.assign(env, { DISCORD_TOKEN: "kojy-test-token", DISCORD_BOT_TOKEN: "kojy-test-token", KOJY_DISCORD_TEST: JSON.stringify({ steps: [], serve: true }), PYTHONUNBUFFERED: "1" });
       delete env.KOJY_ENTRY;
       const work = mkdtempSync(path.join(tmpdir(), "kojy-discord-room-"));
-      cpSync(dir, work, { recursive: true, filter: (src) => !/[/\\](\.git|node_modules|__pycache__)$/.test(src) });
-      grantDir(work, uid);
+      await copyProject(dir, work, uid);
       const { child, kill } = spawnAs(uid, python, [platform === "telegram" ? TELEGRAMTEST : DISCORDTEST, ...pythonTarget(entry)!], { cwd: work, env: { ...env, HOME: work }, stdio: ["pipe", "pipe", "pipe"] });
       let buf = "";
       child.stdout?.on("data", (chunk: Buffer) => {
