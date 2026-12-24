@@ -10,7 +10,7 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { trpc, trpcClient } from "../../lib/trpc";
 import { useAuthStore } from "../../state/authStore";
 import { pendingIdea } from "../../lib/idea";
