@@ -2,8 +2,9 @@
  * Step 36: the alert watcher. Every 20 seconds it looks at every bot and
  * keeps one open alert per problem (down, keeps crashing, out of memory, a
  * secret refused). A new problem is sent to the owner's channels (Discord,
- * Telegram, email) once; it closes when the problem goes away, and "down"
- * says so when the bot is back. Quiet hours hold messages until they end
+ * Telegram, email) once, and one that comes and goes not again for a while;
+ * it closes when the problem goes away, and "down" says so when the bot is
+ * back. Quiet hours hold messages until they end
  * (a problem already gone by then isn't sent). Once a week, owners who asked
  * get a report of their bots' week.
  * OWNERSHIP: apps/runner
@@ -24,6 +25,15 @@ const TICK_MS = Number(process.env.KOJY_ALERT_TICK_MS ?? 20_000);
 /** Restarts within this window that make "keeps crashing". */
 const CRASH_WINDOW_MS = 10 * 60_000;
 const CRASH_LOOP_RESTARTS = 3;
+/**
+ * The same problem of the same bot, back again: the owner isn't told a second
+ * time within this long. A bot restarting every 3 minutes opened and closed
+ * "keeps crashing" all day: 3,400 notifications in ten days. A problem that's
+ * still there when the time is up is sent then.
+ */
+const REPEAT_AFTER_MS: Partial<Record<AlertKind, number>> = {
+  down: 30 * 60_000, crash_loop: 6 * 3_600_000, out_of_memory: 6 * 3_600_000, secret: 12 * 3_600_000,
+};
 /** An incident seen this recently is a live problem. */
 const INCIDENT_FRESH_MS = 10 * 60_000;
 /** No owner gets more than this many alert messages an hour (a server-wide outage mustn't flood them). */
@@ -52,6 +62,8 @@ export class AlertWatcher {
   private downSince = new Map<number, number>();
   private restarts = new Map<number, { at: number; count: number }[]>();
   private sentLog = new Map<number, number[]>();
+  /** When each bot last restarted by itself (at first: when it was first looked at); 0 once someone started it afresh. */
+  private lastRestart = new Map<number, number>();
   /** Bots start one at a time after KojyAI restarts: none is "down" in the first minutes. */
   private readonly bootedAt = Date.now();
 
@@ -115,14 +127,20 @@ export class AlertWatcher {
       } else {
         this.downSince.delete(r.id);
       }
-      const hist = (this.restarts.get(r.id) ?? []).filter((h) => now - h.at <= CRASH_WINDOW_MS);
+      const before = this.restarts.get(r.id) ?? [];
+      const last = before[before.length - 1]?.count;
+      if (last === undefined || r.restartCount > last) this.lastRestart.set(r.id, now);
+      // The count goes back to 0 when the owner or Kojy (re)starts it: earlier restarts say nothing about that.
+      const reset = last !== undefined && r.restartCount < last;
+      if (reset) this.lastRestart.set(r.id, 0);
+      const hist = reset ? [] : before.filter((h) => now - h.at <= CRASH_WINDOW_MS);
       if (!hist.length || hist[hist.length - 1]!.count !== r.restartCount) hist.push({ at: now, count: r.restartCount });
       this.restarts.set(r.id, hist);
       const rose = r.restartCount - hist[0]!.count;
       if (wanted && rose >= CRASH_LOOP_RESTARTS) put(r.id, "crash_loop", `It restarted ${rose} times in the last ${Math.round((now - hist[0]!.at) / 60_000) || 1} minutes.`);
     }
     for (const id of this.downSince.keys()) if (!ids.has(id)) this.downSince.delete(id);
-    for (const id of this.restarts.keys()) if (!ids.has(id)) this.restarts.delete(id);
+    for (const id of this.restarts.keys()) if (!ids.has(id)) { this.restarts.delete(id); this.lastRestart.delete(id); }
 
     const fresh = await this.db.select({ projectId: botIncidents.projectId, category: botIncidents.category, summary: botIncidents.summary })
       .from(botIncidents)
@@ -143,8 +161,12 @@ export class AlertWatcher {
     for (const a of open) {
       const kind = a.kind as AlertKind;
       const still = live.get(a.projectId)?.get(kind);
+      // "Keeps crashing" ends when the bot ran a whole crash window without a restart (or is stopped, or was started afresh),
+      // not when one of its restarts falls out of the count.
+      const calm = byId.get(a.projectId)?.desiredState !== "running" || now - (this.lastRestart.get(a.projectId) ?? now) >= CRASH_WINDOW_MS;
+      const ended = still === undefined && (kind !== "crash_loop" || calm);
       const gone = !byId.has(a.projectId)
-        || (CONDITION_KINDS.includes(kind) ? still === undefined : now - a.openedAt.getTime() > ONE_SHOT_ALERT_MS);
+        || (CONDITION_KINDS.includes(kind) ? ended : now - a.openedAt.getTime() > ONE_SHOT_ALERT_MS);
       if (gone) {
         await this.db.update(botAlerts).set({ closedAt: new Date(now) }).where(eq(botAlerts.id, a.id));
         const r = byId.get(a.projectId);
@@ -170,11 +192,20 @@ export class AlertWatcher {
       const r = byId.get(a.projectId);
       if (!r) continue;
       if (!r.alertsEnabled) { await this.db.update(botAlerts).set({ sentAt: new Date(now), sentTo: "" }).where(eq(botAlerts.id, a.id)); continue; }
+      const again = REPEAT_AFTER_MS[a.kind as AlertKind];
+      if (again && await this.toldSince(a.projectId, a.kind, new Date(now - again))) continue; // stays pending: sent later if it lasts
       const text = alertText(a.kind as AlertKind, r.name, a.detail);
       const result = await this.message(r, text, now, a.kind === "down" || a.kind === "crash_loop");
       if (result === "wait") continue;
       await this.db.update(botAlerts).set({ sentAt: new Date(now), sentTo: result.sent.join(", ").slice(0, 100), error: result.error?.slice(0, 300) ?? null }).where(eq(botAlerts.id, a.id));
     }
+  }
+
+  /** Whether the owner was already told about this kind of problem of this bot since then. */
+  private async toldSince(projectId: number, kind: string, since: Date): Promise<boolean> {
+    const [told] = await this.db.select({ id: botAlerts.id }).from(botAlerts)
+      .where(and(eq(botAlerts.projectId, projectId), eq(botAlerts.kind, kind), gte(botAlerts.sentAt, since))).limit(1);
+    return !!told;
   }
 
   /** One message to the owner. "wait": quiet hours or the hourly cap; it's tried again next tick. */
@@ -183,14 +214,15 @@ export class AlertWatcher {
     const ch = channelsOf(settingsRow);
     const recent = (this.sentLog.get(r.ownerId) ?? []).filter((t) => now - t < 3_600_000);
     // Held messages are tried again next tick, so nothing is sent before these checks.
-    if (ch && (inQuietHours(ch, new Date(now)) || recent.length >= MAX_PER_HOUR)) return "wait";
+    if ((ch && inQuietHours(ch, new Date(now))) || recent.length >= MAX_PER_HOUR) return "wait";
+    // The site's bell and the phone count too: they were the ones flooded.
+    this.sentLog.set(r.ownerId, [...recent, now]);
     // The site's bell (which also reaches their phone if they turned that on), or just the phone.
     if (siteToo) void notifyUser(this.db, r.ownerId, "bot_offline", text.title, text.body.slice(0, 900), `/studio/p/${r.uuid}`);
     else void pushToUser(this.db, r.ownerId, { title: text.title, body: text.body, url: `/studio/p/${r.uuid}` });
     if (!ch) return { sent: [] };
     const [owner] = await this.db.select({ email: users.email }).from(users).where(eq(users.id, r.ownerId)).limit(1);
     const res = await deliverAlert(ch, { ...text, link: this.appUrl ? `${this.appUrl.replace(/\/$/, "")}/studio/p/${r.uuid}` : undefined }, owner?.email);
-    if (res.sent.length) this.sentLog.set(r.ownerId, [...recent, now]);
     if (res.failed.length) log.warn({ owner: r.ownerId, failed: res.failed }, "An alert couldn't be sent");
     return { sent: res.sent, error: res.failed.map((f) => f.error).join("; ") || undefined };
   }

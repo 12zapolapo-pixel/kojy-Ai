@@ -14,7 +14,7 @@
 import type { Job }          from "bullmq";
 import { db, schema }        from "../db/client.js";
 import { getRedis, getRedisPublisher, publishBotEvent, publishBotControl } from "../services/redis.js";
-import { notifyUser, sendAlert } from "@kojyai/db";
+import { notifyUser, sendAlert, tidyNotifications } from "@kojyai/db";
 import { createLogger }      from "../services/logger.js";
 import { eq, and, lt, gte, inArray } from "drizzle-orm"; // FIX-20: gte added for analytics lower bound
 import { compressBatch, groupMemoriesForCompression } from "@kojyai/engine/memory";
@@ -410,6 +410,7 @@ export async function processBackupAutomation(job: Job): Promise<void> {
     // Analytics events older than 180 days (ANALYTICS_KEEP_DAYS) aren't shown anywhere.
     const keepActivity = Math.max(7, Number(process.env.ANALYTICS_KEEP_DAYS ?? 180) || 180);
     await db.delete(schema.botActivity).where(lt(schema.botActivity.createdAt, new Date(Date.now() - keepActivity * 86_400_000)));
+    await tidyNotifications(db);
   } catch (pruneErr) {
     // Best-effort: a prune failure must never fail a backup that succeeded.
     log.warn({ err: pruneErr }, "Backup prune failed (non-fatal)");

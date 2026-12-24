@@ -106,7 +106,7 @@ export function AlertsSection({ project }: Props) {
             <li key={a.id} className="flex flex-wrap gap-2">
               <span className={a.closedAt ? "text-ink-3" : "text-red-700"}>{a.closedAt ? "✓" : "●"} {a.title}</span>
               <span className="text-ink-3">{new Date(a.openedAt).toLocaleString()}{a.closedAt && ` – ${new Date(a.closedAt).toLocaleTimeString()}`}</span>
-              <span className="text-ink-3">{a.sentAt ? (a.sentTo ? `sent to ${a.sentTo}` : "not sent (no channel)") : a.closedAt ? "" : "waiting (quiet hours)"}</span>
+              <span className="text-ink-3">{a.sentAt ? (a.sentTo ? `sent to ${a.sentTo}` : "not sent (no channel)") : a.closedAt ? "" : "not sent again yet (quiet hours, or you were told recently)"}</span>
               {a.error && <span className="text-red-700">{a.error}</span>}
             </li>
           ))}

@@ -10,8 +10,9 @@
  */
 
 import { pushToUser } from "./push.js";
+import { lt, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
-import { botActivity, notifications } from "./schema.js";
+import { botActivity, botAlerts, notifications } from "./schema.js";
 
 export type ActivityRow = typeof botActivity.$inferInsert;
 
@@ -60,6 +61,20 @@ export async function notifyUser(
   } catch { /* a notification must never break the caller */ }
   // Step 40: and to their phone / browser, if they turned that on.
   await pushToUser(db, userId, { title, body, url: actionUrl ?? null });
+}
+
+/** Notifications kept for each person, and for how long; closed bot alerts as long. */
+export const NOTIFICATIONS_KEPT = 500;
+export const NOTIFICATIONS_KEEP_DAYS = 90;
+
+/** Daily: drops old notifications and long-closed bot alerts, which nobody can see in the site any more. */
+export async function tidyNotifications(db: Database, now = Date.now()): Promise<void> {
+  const old = new Date(now - NOTIFICATIONS_KEEP_DAYS * 86_400_000);
+  await db.delete(notifications).where(lt(notifications.createdAt, old));
+  await db.delete(botAlerts).where(lt(botAlerts.closedAt, old));
+  await db.execute(sql`DELETE FROM notifications n USING (
+    SELECT id, row_number() OVER (PARTITION BY user_id ORDER BY id DESC) AS nth FROM notifications
+  ) r WHERE r.id = n.id AND r.nth > ${NOTIFICATIONS_KEPT}`);
 }
 
 /** Posts to ALERT_WEBHOOK_URL (Discord/Slack-style `{content, text}`), if set. */
