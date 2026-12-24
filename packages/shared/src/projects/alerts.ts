@@ -9,6 +9,7 @@
  */
 
 import { isTimeZone, zonedParts } from "./cron.js";
+import { sendEmail } from "../email/index.js";
 
 /** What goes wrong with a bot, as one open alert each. */
 export const ALERT_KINDS = ["down", "crash_loop", "out_of_memory", "secret", "report_red"] as const;
@@ -114,13 +115,10 @@ export async function deliverAlert(ch: AlertChannels, msg: AlertMessage, ownerEm
   }
   if (ch.email && ownerEmail && process.env.RESEND_API_KEY) {
     const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-    jobs.push(go("Email", () => fetch(process.env.KOJY_RESEND_API ?? "https://api.resend.com/emails", {
-      ...json({
-        from: process.env.EMAIL_FROM ?? "KojyAI <alerts@kojyai.com>", to: [ownerEmail], subject: msg.title.slice(0, 200), text,
-        html: `<p><strong>${esc(msg.title)}</strong></p><p>${esc(msg.body).replace(/\n/g, "<br>")}</p>${msg.link ? `<p><a href="${esc(msg.link)}">Open the bot</a></p>` : ""}`,
-      }),
-      headers: { "content-type": "application/json", authorization: `Bearer ${process.env.RESEND_API_KEY}` },
-    })));
+    jobs.push(sendEmail({
+      to: ownerEmail, subject: msg.title, text,
+      html: `<p><strong>${esc(msg.title)}</strong></p><p>${esc(msg.body).replace(/\n/g, "<br>")}</p>${msg.link ? `<p><a href="${esc(msg.link)}">Open the bot</a></p>` : ""}`,
+    }).then((r) => { if (r.ok) out.sent.push("Email"); else out.failed.push({ channel: "Email", error: r.error }); }));
   }
   await Promise.all(jobs);
   return out;

@@ -103,7 +103,7 @@ export default function App() {
             <Route path="/login"      element={<LoginPage />} />
             <Route path="/bot/:slug"  element={<Suspense fallback={<PageLoader />}><PublicBotPage /></Suspense>} />
             <Route path="/auth/reset-password" element={<LoginPage />} />
-            <Route path="/onboarding" element={<AuthGuard><OnboardingPage /></AuthGuard>} />
+            <Route path="/onboarding" element={<AuthGuard><RouteWrapper><OnboardingPage /></RouteWrapper></AuthGuard>} />
 
             {/* Protected app routes — all wrapped in AppShell */}
             <Route

@@ -11,7 +11,8 @@
 import "./env.js";
 import os from "node:os";
 import { Redis } from "ioredis";
-import { createDb, runMigrations } from "@kojyai/db";
+import { createDb, readAppKey, runMigrations } from "@kojyai/db";
+import { EMAIL_SETTINGS_KEY, watchStoredEmail } from "@kojyai/shared/email";
 import { resolveRedisTls } from "@kojyai/shared/redis";
 import { verifyBotControlMessage } from "@kojyai/shared/crypto";
 import { createLogger } from "./logger.js";
@@ -74,6 +75,7 @@ async function main(): Promise<void> {
   // The API normally applies migrations; doing it here too means the runner
   // can start first without failing on a missing table.
   if (process.env.DB_AUTO_MIGRATE !== "false") await runMigrations(db);
+  await watchStoredEmail(() => readAppKey(db, EMAIL_SETTINGS_KEY)); // alerts by email: the key the owner added on the Status page
 
   const url = process.env.REDIS_URL ?? "redis://localhost:6379";
   const redisOptions = {

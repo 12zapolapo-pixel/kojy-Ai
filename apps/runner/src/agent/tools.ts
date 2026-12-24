@@ -25,6 +25,7 @@ import { runReport } from "./report.js";
 import { CommandListError } from "./commands.js";
 import { runRoomTest, normalizeEvents, chatToEvents, type RoomEvent, type RoomTestResult } from "./mockRoom.js";
 import { captureAs, grantDir, sandboxUid, unsandboxedCommandsAllowed } from "../sandbox.js";
+import { pageGuard } from "./pageGuard.js";
 import { copyProject } from "./copyProject.js";
 import { connectionReport, duration, formatConsole, stamp } from "./botHealth.js";
 import { IncidentLedger, describeIncidents } from "../incidents.js";
@@ -589,7 +590,7 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         const delta = r.text.split("\n").length - text.split("\n").length;
         const note = r.how === "exact" ? "" : ` (your old_text differed from the file only in ${r.how}; matched anyway — read the lines again before the next edit there)`;
         const syntax = await syntaxNote(file, rel, false);
-        return { ok: true, output: `Edited${r.count > 1 ? ` ${r.count} places` : ""}.${note}${syntax ?? ""}`, summary: `Edited ${rel}${delta ? ` (${delta > 0 ? "+" : ""}${delta} lines)` : ""}${syntax ? " — needs a fix" : ""}`, diff: changeDiff(text, r.text) };
+        return { ok: true, output: `Edited${r.count > 1 ? ` ${r.count} places` : ""}.${note}${syntax ?? ""}${pageGuard(rel, text, r.text)}`, summary: `Edited ${rel}${delta ? ` (${delta > 0 ? "+" : ""}${delta} lines)` : ""}${syntax ? " — needs a fix" : ""}`, diff: changeDiff(text, r.text) };
       }
 
       case "multi_edit": {
@@ -606,7 +607,7 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         ctx.changedFiles.add(rel);
         const n = (args.edits as unknown[]).length;
         const syntax = await syntaxNote(file, rel, false);
-        return { ok: true, output: `Made ${n} edit${n === 1 ? "" : "s"}.${syntax ?? ""}`, summary: `Edited ${rel} (${n} change${n === 1 ? "" : "s"})${syntax ? " — needs a fix" : ""}`, diff: changeDiff(text, r.text) };
+        return { ok: true, output: `Made ${n} edit${n === 1 ? "" : "s"}.${syntax ?? ""}${pageGuard(rel, text, r.text)}`, summary: `Edited ${rel} (${n} change${n === 1 ? "" : "s"})${syntax ? " — needs a fix" : ""}`, diff: changeDiff(text, r.text) };
       }
 
       case "append_file": {
@@ -667,7 +668,7 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         writeFileSync(file, content);
         ctx.changedFiles.add(rel);
         const syntax = await syntaxNote(file, rel, true);
-        return { ok: true, output: (existed ? "File replaced." : "File created.") + (syntax ?? ""), summary: `${existed ? "Rewrote" : "Created"} ${rel} (${content.split("\n").length} lines)${syntax && !syntax.includes("still writing") ? " — needs a fix" : ""}`, diff: changeDiff(before, content) };
+        return { ok: true, output: (existed ? "File replaced." : "File created.") + (syntax ?? "") + pageGuard(rel, before, content), summary: `${existed ? "Rewrote" : "Created"} ${rel} (${content.split("\n").length} lines)${syntax && !syntax.includes("still writing") ? " — needs a fix" : ""}`, diff: changeDiff(before, content) };
       }
 
       case "delete_file": {

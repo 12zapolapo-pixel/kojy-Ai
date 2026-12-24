@@ -3,7 +3,7 @@
  * OWNERSHIP: apps/web/src/features/bots
  */
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useId } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
@@ -109,7 +109,7 @@ export default function BotsPage() {
             <input
               value={filterSearch}
               onChange={(e) => setFilterSearch(e.target.value)}
-              placeholder="Search bots…"
+              placeholder="Search bots…" aria-label="Search bots"
               className="w-full bg-ink/[0.04] border border-line rounded-lg px-3 py-1.5 text-xs text-ink-2 placeholder:text-ink-3 outline-none focus:border-co/40 transition-colors"
             />
           </div>
@@ -237,10 +237,11 @@ function CreateBotModal({ onClose, onCreated }: { onClose: () => void; onCreated
 function ModalField({ label, value, onChange, placeholder, type = "text" }: {
   label: string; value: string; onChange: (v: string) => void; placeholder?: string; type?: string;
 }) {
+  const id = useId();
   return (
     <div>
-      <label className="text-xs text-ink-3 block mb-1.5">{label}</label>
-      <input type={type} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
+      <label htmlFor={id} className="text-xs text-ink-3 block mb-1.5">{label}</label>
+      <input id={id} type={type} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
         className="w-full bg-ink/[0.04] border border-line rounded-lg px-3 py-2.5 text-sm text-ink placeholder:text-ink-3 outline-none focus:border-co/40 transition-colors" />
     </div>
   );

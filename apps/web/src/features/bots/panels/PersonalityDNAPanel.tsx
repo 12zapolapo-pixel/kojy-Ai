@@ -106,7 +106,7 @@ export function PersonalityDNAPanel({ botId }: Props) {
                       style={{ width: `${value * 100}%` }}
                     />
                     <input
-                      type="range"
+                      type="range" aria-label={key}
                       min={0} max={1} step={0.01}
                       value={value}
                       onChange={(e) => setTrait(key, parseFloat(e.target.value))}
@@ -182,13 +182,13 @@ export function PersonalityDNAPanel({ botId }: Props) {
                   <input
                     value={rule.trigger}
                     onChange={(e) => { const r = [...rules]; r[i] = { ...r[i]!, trigger: e.target.value }; setRules(r); setIsDirty(true); }}
-                    placeholder="When user says…"
+                    placeholder="When user says…" aria-label="When user says"
                     className="bg-ink/[0.04] border border-line rounded-lg px-2.5 py-1.5 text-xs text-ink-2 placeholder:text-ink-3 outline-none focus:border-co/40"
                   />
                   <input
                     value={rule.action}
                     onChange={(e) => { const r = [...rules]; r[i] = { ...r[i]!, action: e.target.value }; setRules(r); setIsDirty(true); }}
-                    placeholder="Bot should…"
+                    placeholder="Bot should…" aria-label="Bot should"
                     className="bg-ink/[0.04] border border-line rounded-lg px-2.5 py-1.5 text-xs text-ink-2 placeholder:text-ink-3 outline-none focus:border-co/40"
                   />
                 </div>

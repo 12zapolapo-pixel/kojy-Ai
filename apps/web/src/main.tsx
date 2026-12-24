@@ -12,6 +12,17 @@ import { startErrorTracking } from "./lib/errorTracking";
 import { registerServiceWorker } from "./lib/push";
 import "./styles/globals.css";
 
+// The site was updated while this tab was open: the page it wants to load now has another
+// file name. One reload gets the new version (once a minute at most, so it can't loop).
+window.addEventListener("vite:preloadError", (e) => {
+  try {
+    if (Date.now() - Number(sessionStorage.getItem("kojy-reloaded") ?? 0) < 60_000) return;
+    sessionStorage.setItem("kojy-reloaded", String(Date.now()));
+  } catch { return; }
+  e.preventDefault();
+  window.location.reload();
+});
+
 // Initialize auth session before React renders
 // (synchronous store setup — async validation happens inside initialize())
 initializeAuth();

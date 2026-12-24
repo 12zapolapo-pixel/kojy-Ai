@@ -155,6 +155,19 @@ describe("requests too big for Groq's free plan", () => {
     expect(seen).not.toContain("groq-small");
   }, 10_000);
 
+  it("a timer that fires a hair early doesn't make it give up on the big AI", async () => {
+    mistralMode = "busy-1s";
+    const ai = await load();
+    // Node's timers may fire up to a millisecond before the clock says so; here it's 5 ms, every time.
+    const real = globalThis.setTimeout;
+    const early = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) =>
+      real(fn, ms && ms >= 1000 && ms < 5000 ? ms - 5 : ms, ...rest)) as typeof setTimeout);
+    try {
+      const out = await ask(ai, 2000);
+      expect(out.message.content).toBe("hello from mistral-large-4");
+    } finally { early.mockRestore(); }
+  }, 10_000);
+
   it("a model whose context is too small for the request is skipped, not fatal", async () => {
     mistralMode = "too-big";
     const ai = await load();

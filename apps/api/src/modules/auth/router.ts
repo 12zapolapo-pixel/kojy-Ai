@@ -63,6 +63,7 @@ import { checkRateLimit, RATE_LIMITS, lookupIpIntelligence } from "@kojyai/secur
 import { emitSecurityEvent } from "../../events/security.js";
 import { emitAuditLog } from "../../events/audit.js";
 import { issueCode, deliverCode, type CodePurpose } from "./codes.js";
+import { emailReady } from "@kojyai/shared/email";
 import {
   signInWaitMs, recordSignInFailure, clearSignIn, clearAllSignIn, waitMessage, SIGN_IN,
   codeAttempt, clearCodeAttempts, CODES_USED_UP, resetRequestAllowed,
@@ -224,6 +225,14 @@ export function deviceName(ua: string | null): string {
 export const authRouter = router({
 
   // ── Register ───────────────────────────────────────────────────────────────
+
+  /** What the sign-in page needs to know before anyone types: may people sign up here, and can codes be emailed? */
+  serverInfo: publicProc.query(async ({ ctx }) => {
+    if (process.env.SIGNUPS === "open") return { signupsOpen: true, email: emailReady() };
+    // Closed, except for the very first account (the server's owner).
+    const [anyone] = await ctx.db.select({ id: schema.users.id }).from(schema.users).limit(1);
+    return { signupsOpen: !anyone, email: emailReady() };
+  }),
 
   register: publicProc
     .input(RegisterInput)
@@ -708,7 +717,7 @@ export const authRouter = router({
       // The code travels in the reset link's query string; consuming it needs
       // the resetPassword mutation, so a mail scanner merely opening the link
       // can't burn it.
-      await deliverCode("password_reset", email.toLowerCase(), code);
+      await deliverCode("password_reset", email.toLowerCase(), code, { db: ctx.db, userId: user.id });
 
       log.info({ userId: user.id }, "Password reset requested");
       return GENERIC_OK;

@@ -241,9 +241,9 @@ function FlagsTab() {
       <div className="p-4 bg-white border border-line rounded-xl">
         <p className="text-[10px] font-mono tracking-widest text-ink-3 mb-3">CREATE NEW FLAG</p>
         <div className="flex gap-2">
-          <input value={newKey} onChange={(e) => setNewKey(e.target.value)} placeholder="flag_key_name"
+          <input value={newKey} onChange={(e) => setNewKey(e.target.value)} placeholder="flag_key_name" aria-label="Flag key"
             className="flex-1 bg-ink/[0.04] border border-line rounded-lg px-3 py-2 text-xs text-ink-2 placeholder:text-ink-3 outline-none focus:border-co/40 font-mono" />
-          <input value={newDesc} onChange={(e) => setNewDesc(e.target.value)} placeholder="Description"
+          <input value={newDesc} onChange={(e) => setNewDesc(e.target.value)} placeholder="Description" aria-label="Flag description"
             className="flex-1 bg-ink/[0.04] border border-line rounded-lg px-3 py-2 text-xs text-ink-2 placeholder:text-ink-3 outline-none focus:border-co/40" />
           <button onClick={() => createMutation.mutate()} disabled={!newKey || createMutation.isPending}
             className="px-4 py-2 bg-co/10 border border-co/30 text-co-ink text-xs rounded-lg hover:bg-co/20 transition-colors disabled:opacity-40">
@@ -260,7 +260,7 @@ function FlagsTab() {
               <p className="text-sm font-mono text-ink-2">{flag.key}</p>
               <p className="text-xs text-ink-3 mt-0.5">{flag.description ?? "No description"}</p>
               <div className="flex items-center gap-3 mt-1.5">
-                <input type="range" min={0} max={100} value={flag.rolloutPercentage}
+                <input type="range" aria-label={`Rollout of ${flag.key}`} min={0} max={100} value={flag.rolloutPercentage}
                   onChange={(e) => updateMutation.mutate({ key: flag.key, enabled: flag.enabled, rolloutPercentage: +e.target.value })}
                   className="w-24 h-1" />
                 <span className="text-[10px] font-mono text-ink-3">{flag.rolloutPercentage}% rollout</span>

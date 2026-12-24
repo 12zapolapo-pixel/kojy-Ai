@@ -10,8 +10,8 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useMutation } from "@tanstack/react-query";
-import { trpcClient } from "../../lib/trpc";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { trpc, trpcClient } from "../../lib/trpc";
 import { useAuthStore } from "../../state/authStore";
 import { pendingIdea } from "../../lib/idea";
 import { useMotionAllowed } from "../../lib/motion";
@@ -45,6 +45,11 @@ export default function LoginPage() {
   const { isAuthenticated, setSession } = useAuthStore();
   const motion = useMotionAllowed();
 
+  // Whether people may sign up here and whether codes can be emailed (until it's known, as if both work).
+  const info = trpc.auth.serverInfo.useQuery(undefined, { staleTime: 60_000, retry: 1 }).data;
+  const closed = info?.signupsOpen === false;
+  const noEmail = info?.email === false;
+
   // Already logged in — redirect
   useEffect(() => {
     if (isAuthenticated) navigate(firstStop(), { replace: true });
@@ -63,20 +68,21 @@ export default function LoginPage() {
     body = <VerifyScreen email={pendingEmail} onDone={(msg, session) => { if (signedIn(session)) return; setNotice(msg || null); setView("login"); }}
       onChangeEmail={() => { setNotice(null); setView("register"); }} />;
   } else if (view === "reset") {
-    body = <ResetScreen initialEmail={pendingEmail} initialCode={fromResetLink ? params.get("code") ?? "" : ""}
+    body = <ResetScreen noEmail={noEmail} initialEmail={pendingEmail} initialCode={fromResetLink ? params.get("code") ?? "" : ""}
       onDone={(msg) => { setNotice(msg || null); setView("login"); navigate("/login", { replace: true }); }} />;
   } else {
     body = (
       <>
-        <div className="au-segs" role="group" aria-label="Sign in or create an account">
+        {!closed && <div className="au-segs" role="group" aria-label="Sign in or create an account">
           <button type="button" className={`au-seg${view === "login" ? " is-on" : ""}`} aria-pressed={view === "login"}
             onClick={() => setView("login")}>Sign in</button>
           <button type="button" className={`au-seg${view === "register" ? " is-on" : ""}`} aria-pressed={view === "register"}
             onClick={() => setView("register")}>Create account</button>
-        </div>
+        </div>}
         {notice && <p className="or-note" role="status">{notice}</p>}
-        {view === "login"
-          ? <LoginForm
+        {closed && view === "register" ? <SignupsClosed onLogin={() => setView("login")} />
+          : view === "login"
+          ? <LoginForm canRegister={!closed}
               onSuccess={(token, user, remember) => { setSession(token, user, remember); navigate(firstStop()); }}
               onForgot={(email) => { setPendingEmail(email); setNotice(null); setView("reset"); }}
               onRegister={() => setView("register")} />
@@ -115,8 +121,8 @@ export default function LoginPage() {
 
 // ─── Login Form ───────────────────────────────────────────────────────────────
 
-function LoginForm({ onSuccess, onForgot, onRegister }: {
-  onSuccess: (token: string, user: any, remember: boolean) => void; onForgot: (email: string) => void; onRegister: () => void;
+function LoginForm({ onSuccess, onForgot, onRegister, canRegister }: {
+  canRegister: boolean; onSuccess: (token: string, user: any, remember: boolean) => void; onForgot: (email: string) => void; onRegister: () => void;
 }) {
   const [email,    setEmail]    = useState("");
   const [password, setPassword] = useState("");
@@ -181,8 +187,18 @@ function LoginForm({ onSuccess, onForgot, onRegister }: {
         disabled={mutation.isPending || !email || !password}>
         {mutation.isPending ? "Signing in…" : "Sign in"}
       </button>
-      <p className="au-foot">New here? <button type="button" className="or-linkbtn" onClick={onRegister}>Create an account</button></p>
+      {canRegister && <p className="au-foot">New here? <button type="button" className="or-linkbtn" onClick={onRegister}>Create an account</button></p>}
     </form>
+  );
+}
+
+/** Said before anyone fills in the form, not after. */
+function SignupsClosed({ onLogin }: { onLogin: () => void }) {
+  return (
+    <div className="au-form">
+      <Heading title="Sign-ups are closed" subtitle="This KojyAI is private, so new accounts can’t be made here right now. If you know the person who runs it, ask them to open sign-ups." />
+      <button type="button" className="or-btn or-btn--co or-btn--block" onClick={onLogin}>I have an account</button>
+    </div>
   );
 }
 
@@ -265,8 +281,8 @@ function VerifyScreen({ email, onDone, onChangeEmail }: { email: string; onDone:
 
 // ─── Forgot / Reset Password ──────────────────────────────────────────────────
 
-function ResetScreen({ initialEmail, initialCode, onDone }: {
-  initialEmail: string; initialCode: string; onDone: (message: string) => void;
+function ResetScreen({ initialEmail, initialCode, onDone, noEmail }: {
+  noEmail: boolean; initialEmail: string; initialCode: string; onDone: (message: string) => void;
 }) {
   const [email,       setEmail]       = useState(initialEmail);
   const [code,        setCode]        = useState(initialCode);
@@ -291,8 +307,12 @@ function ResetScreen({ initialEmail, initialCode, onDone }: {
       else if (code.length === 6 && newPassword.length >= 12) reset.mutate();
     }}>
       <Heading title="Reset your password"
-        subtitle={requested ? "Enter the 6-digit code from the email and choose a new password." : "We’ll email you a code. Then you pick a new password."} />
+        subtitle={requested ? `Enter the 6-digit code from the ${noEmail ? "message" : "email"} and choose a new password.`
+          : noEmail ? "We’ll send you a code. Then you pick a new password." : "We’ll email you a code. Then you pick a new password."} />
       <Field label="Email" type="email" value={email} onChange={setEmail} placeholder="you@example.com" autoFocus={!email} autoComplete="email" />
+      {noEmail && !initialCode && (
+        <p className="or-note" role="status">This site can’t send email yet. The code comes by Telegram if your bot alerts go to your own Telegram chat. If not, ask the person who runs this KojyAI for a reset link.</p>
+      )}
       {!requested ? (
         <>
           {request.isError && <ErrorBox message={(request.error as any)?.message ?? "We couldn’t send the code."} />}
@@ -311,7 +331,7 @@ function ResetScreen({ initialEmail, initialCode, onDone }: {
             disabled={reset.isPending || code.length !== 6 || newPassword.length < 12}>
             {reset.isPending ? "Saving…" : "Set new password"}
           </button>
-          <p className="au-foot">No email? Check spam, or ask the site’s administrator.</p>
+          {!noEmail && <p className="au-foot">No email? Check spam, or ask the site’s administrator.</p>}
         </>
       )}
       <div className="au-links">

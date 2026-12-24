@@ -41,7 +41,10 @@ import { configureErrorReporting, flushErrors, installCrashReporting } from "@ko
 import { resolveClientIp, getTrustedProxies } from "./utils/clientIp.js";
 // NOTE: initJobQueues lives in apps/worker — the API process only enqueues jobs,
 // it never initialises queue workers. Removing the dead import prevents a boot crash.
-import { connectDB } from "./db/client.js";
+import { connectDB, db } from "./db/client.js";
+import { readAppKey } from "@kojyai/db";
+import { fullBackupRoutes } from "./modules/system/fullBackupRoute.js";
+import { EMAIL_SETTINGS_KEY, emailReady, watchStoredEmail } from "@kojyai/shared/email";
 import { connectRedis, getRedis } from "./utils/redis.js";
 import { FOLDER_KEY, PROJECTS_DIR, folderId, type FolderAnnouncement } from "@kojyai/shared/projects";
 import { handleStripeWebhook } from "./modules/billing/webhook.js";
@@ -159,16 +162,6 @@ if (process.env.ENCRYPTION_KEY && process.env.ENCRYPTION_KEY.length < 64) {
 // anonymous user resolves to the LB's IP and shares ONE rate-limit bucket
 // (legit users lock each other out; a credential-stuffer hides in the crowd).
 // That failure is completely silent, so surface it loudly at startup.
-// V-08: without email, verification and password-reset codes can't reach
-// anyone (they're no longer written to the log in production).
-if (process.env.NODE_ENV === "production" && !process.env.RESEND_API_KEY) {
-  log.warn(
-    process.env.LOG_EMAIL_CODES === "true"
-      ? "RESEND_API_KEY is not set and LOG_EMAIL_CODES=true — verification and password-reset codes are written to this log. Anyone who can read it can reset any password. Set RESEND_API_KEY and remove LOG_EMAIL_CODES."
-      : "RESEND_API_KEY is not set — email verification and password reset won't work (codes are not sent or logged). Set RESEND_API_KEY.",
-  );
-}
-
 if (process.env.NODE_ENV === "production" && !process.env.TRUSTED_PROXY_IPS) {
   log.warn(
     { defaultTrusted: [...getTrustedProxies()] },
@@ -300,6 +293,7 @@ app.get("/client-config", (c) => c.json({ sentryDsn: (process.env.SENTRY_DSN_WEB
 app.route("/radio", radioRoutes);
 app.route("/b", botWebRoutes); // step 34: bots' web addresses
 app.route("/media", mediaRoutes);
+app.route("/full-backup", fullBackupRoutes); // the owner's copy of everything (a one-time link from the Status page)
 app.route("/uploads", uploadRoutes(getClientIp)); // big bot zips, streamed to disk (then projects.uploadZip) // pictures and videos Kojy made (signed links, shown in the chat)
 
 // Health check — used by load balancer and k8s readiness probe
@@ -316,6 +310,14 @@ app.get("/health", async (c) => {
 async function main() {
   // DB
   await connectDB();
+  // The email key the owner added on the Status page (when .env has none).
+  await watchStoredEmail(() => readAppKey(db, EMAIL_SETTINGS_KEY));
+  if (process.env.NODE_ENV === "production" && !emailReady()) {
+    // V-08: without email, codes can't reach anyone (they're no longer written to the log in production).
+    log.warn(process.env.LOG_EMAIL_CODES === "true"
+      ? "Email isn't set up and LOG_EMAIL_CODES=true — verification and password-reset codes are written to this log. Anyone who can read it can reset any password. Add a Resend key on the Status page and remove LOG_EMAIL_CODES."
+      : "Email isn't set up — verification codes can't be sent, and password resets only reach people who get their alerts on Telegram. Add a (free) Resend key on the Status page, or RESEND_API_KEY in .env.");
+  }
 
   // Redis
   try {

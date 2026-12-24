@@ -59,7 +59,7 @@ export function DataTab({ projectId, hostLabel }: { projectId: string; hostLabel
       </aside>
       <section className="flex-1 min-w-0 flex flex-col min-h-0">
         <form className="p-2 flex gap-2 border-b border-line" onSubmit={(e) => { e.preventDefault(); setOffset(0); setQuery(search.trim()); }}>
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search this table"
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search this table" aria-label="Search this table"
             className="flex-1 bg-ink/[0.03] border border-line rounded-lg px-3 py-1 text-xs text-ink focus:outline-none" />
           <span className="text-xs text-ink-3 self-center">Read-only · refreshes every 15s</span>
         </form>

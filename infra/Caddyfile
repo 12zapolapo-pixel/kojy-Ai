@@ -33,12 +33,23 @@
 		reverse_proxy api:3001
 	}
 
+	# Built files: kept by browsers for a year, since every version has its own
+	# names. One that's gone (a tab still open from before an update) is a plain
+	# 404: the page itself, sent and kept for a year in its place, broke that tab.
+	handle /assets/* {
+		root * /srv
+		@built file
+		header @built Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
 	# The website: a single-page app, so unknown paths fall back to index.html.
 	handle {
 		root * /srv
-		@assets path /assets/*
-		header @assets Cache-Control "public, max-age=31536000, immutable"
+		header Cache-Control "no-cache"
 		try_files {path} /index.html
+		# Fills in the site's own address in the link preview (see the Dockerfile's web stage).
+		templates
 		file_server
 	}
 

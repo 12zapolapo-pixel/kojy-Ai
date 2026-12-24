@@ -40,7 +40,9 @@ COPY packages/ui/package.json         packages/ui/
 RUN pnpm install --frozen-lockfile
 
 COPY . .
-RUN pnpm build
+RUN pnpm build \
+ # The website's source maps hold its whole source code: never shipped with it.
+ && find apps/web/dist -name '*.map' -delete
 
 # Standalone, production-only installs for each Node service.
 RUN pnpm --filter @kojyai/api deploy --prod /out/api \
@@ -142,6 +144,9 @@ CMD ["node", "--enable-source-maps", "dist/boot.js"]
 FROM caddy:2-alpine AS web
 COPY infra/Caddyfile /etc/caddy/Caddyfile
 COPY --from=build /src/apps/web/dist /srv
+# Link previews need the picture's full address; Caddy fills in the site's own (templates).
+RUN sed -i 's|content="/og.png"|content="{{placeholder "http.request.scheme"}}://{{.Host}}/og.png"|' /srv/index.html \
+ && grep -q 'http.request.scheme' /srv/index.html
 
 # ── allinone (Railway) ────────────────────────────────────────────────────────
 # Website + API + worker + Python runner in ONE container, for hosts where a

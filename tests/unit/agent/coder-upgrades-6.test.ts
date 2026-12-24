@@ -288,9 +288,15 @@ describe("before and after, on a slow and messy bot", () => {
     out.leaderboardPerRun = /^([\d.]+ (?:s|ms|µs)) per run/m.exec(lb.output)?.[1];
     const q = await run("benchmark", { setup: QUERY_SETUP, code: "result = [recent_tips(db, f'p{i}') for i in range(0, 3000, 30)]", seconds: 1 });
     out.tipQueries100PerRun = /^([\d.]+ (?:s|ms|µs)) per run/m.exec(q.output)?.[1];
-    const prof = await run("profile_code", { code: "import asyncio, sqlite3\nfrom bot import on_chat\ndb = sqlite3.connect('data/bot.db')\nplayers = {'amy': 5}\nawait on_chat(db, players, 'amy', '!coins')" });
-    out.profile = prof.summary;
-    out.eventLoopBlocks = num(/BLOCKED THE EVENT LOOP (\d+)/, prof.output) || 0;
+    // What the bot's own code blocks, it blocks on every run; a stall of a busy
+    // machine lands in one run or another. So the fewest of three runs is the code's own.
+    const blocks: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const prof = await run("profile_code", { code: "import asyncio, sqlite3\nfrom bot import on_chat\ndb = sqlite3.connect('data/bot.db')\nplayers = {'amy': 5}\nawait on_chat(db, players, 'amy', '!coins')" });
+      out.profile = prof.summary;
+      blocks.push(num(/BLOCKED THE EVENT LOOP (\d+)/, prof.output) || 0);
+    }
+    out.eventLoopBlocks = Math.min(...blocks);
     const metrics = await run("code_metrics", {});
     out.qualityScore = num(/Quality score (\d+)\/100/, metrics.output);
     out.avgComplexity = num(/Average complexity (\d+(?:\.\d+)?)\./, metrics.output);
@@ -339,9 +345,8 @@ describe("before and after, on a slow and messy bot", () => {
     report.indexes = idx.output.split("\n").filter((l) => l.startsWith("Created ") || l.startsWith("Time per run") || / → .*faster/.test(l));
 
     const { out: after } = await measure("after");
-    // A busy CI machine can stall any program once; the slow bot blocked many times.
-    expect(after.eventLoopBlocks as number).toBeLessThan(before.eventLoopBlocks as number);
-    expect(after.eventLoopBlocks as number).toBeLessThanOrEqual(1);
+    expect(before.eventLoopBlocks as number).toBeGreaterThan(0);
+    expect(after.eventLoopBlocks as number).toBe(0);
     expect(after.queriesScanningEveryRow).toBeLessThan(before.queriesScanningEveryRow as number);
     expect(after.qualityScore as number).toBeGreaterThan(before.qualityScore as number);
     expect(after.maxComplexity as number).toBeLessThan(before.maxComplexity as number);

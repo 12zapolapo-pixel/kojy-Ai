@@ -107,7 +107,7 @@ function GitHubAccount({ connected, login, loading }: { connected: boolean; logi
             <li>Paste it here. It's checked with GitHub and stored encrypted; it's never shown again.</li>
           </ol>
           <div className="flex gap-2">
-            <input className={input} type="password" autoComplete="off" placeholder="ghp_… or github_pat_…" value={token} onChange={(e) => setToken(e.target.value)} />
+            <input className={input} type="password" autoComplete="off" placeholder="ghp_… or github_pat_…" aria-label="GitHub token" value={token} onChange={(e) => setToken(e.target.value)} />
             <button className={primaryBtn} disabled={connect.isPending || token.trim().length < 20}>{connect.isPending ? "Checking…" : "Save"}</button>
             <button type="button" className={ghostBtn} onClick={() => setOpen(false)}>Cancel</button>
           </div>
@@ -179,7 +179,7 @@ function ConnectRepo({ projectId, canCreate, hasRepo, onDone, onError }: {
       {mode === "existing" ? (
         <div className="space-y-2">
           <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void linkExisting(url); }}>
-            <input className={input} placeholder="https://github.com/you/your-bot" value={url} onChange={(e) => setUrl(e.target.value)} />
+            <input className={input} placeholder="https://github.com/you/your-bot" aria-label="Repository address" value={url} onChange={(e) => setUrl(e.target.value)} />
             <button className={primaryBtn} disabled={busy || !url.trim()}>Link</button>
           </form>
           {canCreate && (
@@ -200,7 +200,7 @@ function ConnectRepo({ projectId, canCreate, hasRepo, onDone, onError }: {
         </div>
       ) : canCreate ? (
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); void createAndPush(); }}>
-          <input className={input} placeholder="my-highrise-bot" value={name} onChange={(e) => setName(e.target.value)} />
+          <input className={input} placeholder="my-highrise-bot" aria-label="New repository's name" value={name} onChange={(e) => setName(e.target.value)} />
           <label className="flex items-center gap-2 text-sm text-ink-2">
             <input type="checkbox" checked={priv} onChange={(e) => setPriv(e.target.checked)} /> Private
           </label>
@@ -263,7 +263,7 @@ function Repo({ projectId, status, canPush, onDone, onError, refreshing, onRefre
               ))}
             </ul>
             <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (canPush) push.mutate({ id: projectId, message }); else commit.mutate({ id: projectId, message }); }}>
-              <input className={input} placeholder="What changed? e.g. Add a !dance command" value={message} onChange={(e) => setMessage(e.target.value)} maxLength={2000} />
+              <input className={input} placeholder="What changed? e.g. Add a !dance command" aria-label="What changed" value={message} onChange={(e) => setMessage(e.target.value)} maxLength={2000} />
               <div className="flex gap-2">
                 <button className={primaryBtn} disabled={busy || !message.trim()}>
                   {canPush ? (push.isPending ? "Pushing…" : "Commit & push") : (commit.isPending ? "Committing…" : "Commit")}

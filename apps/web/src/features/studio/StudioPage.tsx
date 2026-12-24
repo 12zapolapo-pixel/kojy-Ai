@@ -342,7 +342,7 @@ function KojyMemory() {
     <div className="h-full overflow-y-auto p-4 space-y-3">
       <p className="text-xs text-ink-3">Kojy saves short lessons as it works and reads them before every task. What you teach and what you pin (📌) is always read; Kojy's own notes are read newest first until there's no more room. Remove anything wrong, or teach it something yourself.</p>
       <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (note.trim()) add.mutate({ content: note.trim() }); }}>
-        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} placeholder="e.g. My room's theme is a beach club; keep messages short and fun."
+        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} aria-label="Teach Kojy something" placeholder="e.g. My room's theme is a beach club; keep messages short and fun."
           className="flex-1 bg-ink/[0.03] border border-line rounded-lg px-3 py-1.5 text-sm text-ink focus:outline-none focus:border-co/40" />
         <button disabled={!note.trim() || add.isPending} className="px-3 rounded-lg bg-co text-white text-xs font-semibold disabled:opacity-40">Teach</button>
       </form>

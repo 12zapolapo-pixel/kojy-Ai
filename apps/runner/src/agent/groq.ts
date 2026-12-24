@@ -837,7 +837,9 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
         attempt--; // a wait isn't a try
         const wait = Math.max(1, Math.ceil(soonest / 1000));
         opts.onWait?.(wait, "AI rate limit");
-        await sleep(wait * 1000);
+        // A bit past the moment it's free: a timer may fire a millisecond early, and
+        // then the wait counted as used up and the chat was cut short for nothing.
+        await sleep(wait * 1000 + 50);
         continue;
       }
       if (smallerNow) {

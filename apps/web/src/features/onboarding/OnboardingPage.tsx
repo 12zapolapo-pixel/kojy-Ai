@@ -3,7 +3,7 @@
  * OWNERSHIP: apps/web/src/features/onboarding
  */
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useId } from "react";
 import { useNavigate }         from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
@@ -321,10 +321,11 @@ function StepLaunch({ botId: _botId, onFinish }: { botId: string | null; onFinis
 
 /* ─── Primitives ─────────────────────────────────────────────────────────── */
 function Field({ label, value, onChange, placeholder, type = "text", autoFocus }: any) {
+  const id = useId();
   return (
     <div>
-      <label className="text-xs text-ink-3 block mb-1.5">{label}</label>
-      <input type={type} value={value} onChange={(e: any) => onChange(e.target.value)} placeholder={placeholder} autoFocus={autoFocus}
+      <label htmlFor={id} className="text-xs text-ink-3 block mb-1.5">{label}</label>
+      <input id={id} type={type} value={value} onChange={(e: any) => onChange(e.target.value)} placeholder={placeholder} autoFocus={autoFocus}
         className="w-full bg-ink/[0.04] border border-line rounded-lg px-3 py-2.5 text-sm text-ink placeholder:text-ink-3 outline-none focus:border-co/40 transition-colors" />
     </div>
   );

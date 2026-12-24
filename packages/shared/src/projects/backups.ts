@@ -19,12 +19,12 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import type * as SqliteModule from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
-import { strFromU8, unzipSync, zip } from "fflate";
+import { Zip, ZipDeflate, strFromU8, unzipSync, zip } from "fflate";
 import { defaultDataDir } from "./folders.js";
 import { ensureProjectDir, isPersistentData, listFiles, projectDir, ProjectFileError, resolveInside } from "./files.js";
 
@@ -56,6 +56,8 @@ export function overBudget(files: { path: string; size: number }[], budget = MAX
   return out;
 }
 const META = ".kojy-backup.json";
+/** How much of a file is compressed at a time. */
+const ZIP_PIECE = 1024 * 1024;
 
 const NIGHT = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -170,20 +172,22 @@ async function steadyRead(files: string[]): Promise<{ data: (Uint8Array | null)[
 }
 
 /**
- * Everything of one bot as zip entries: code, data/ and databases (consistent
- * copies). Leaves out what listFiles never shows (venvs, caches, .git).
+ * Hands over every file of one bot, one at a time: code, data/ and databases
+ * (consistent copies). Leaves out what listFiles never shows (venvs, caches,
+ * .git). What `add` gets isn't held on to, so a big bot needs the memory of
+ * its biggest file, not of all of them.
  */
-export async function botArchiveEntries(uuid: string, name = ""): Promise<{ entries: Record<string, Uint8Array>; meta: BackupMeta }> {
+async function eachBotFile(uuid: string, name: string, add: (rel: string, data: Uint8Array) => void | Promise<void>): Promise<BackupMeta> {
   checkUuid(uuid);
   const root = projectDir(uuid);
   const meta: BackupMeta = { uuid, name, at: Date.now(), files: 0, databases: [], skipped: [], unsteady: [] };
-  const entries: Record<string, Uint8Array> = {};
-  if (!existsSync(root)) return { entries, meta };
+  if (!existsSync(root)) return meta;
   const unreadable: string[] = [];
   const all = listFiles(uuid, unreadable).filter((f) => !f.isDir);
   /** Keeps what was read; what's still there but private to the bot is named in the copy. */
-  const keep = (rel: string, data: Uint8Array | null): void => {
-    if (data) entries[rel] = data;
+  const kept = new Set<string>();
+  const keep = async (rel: string, data: Uint8Array | null): Promise<void> => {
+    if (data) { kept.add(rel); await add(rel, data); }
     else if (existsSync(path.join(root, rel))) unreadable.push(rel);
   };
   const present = new Set(all.map((f) => f.path));
@@ -200,30 +204,37 @@ export async function botArchiveEntries(uuid: string, name = ""): Promise<{ entr
       const copy = await sqliteCopy(abs);
       if (copy) {
         // SQLite's copy already holds what was in the -wal file.
-        entries[f.path] = copy;
+        await keep(f.path, copy);
         companions.forEach((c) => done.add(c));
       } else {
         const group = [f.path, ...companions];
         const { data, steady } = await steadyRead(group.map((p) => path.join(root, p)));
-        group.forEach((p, i) => { keep(p, data[i] ?? null); done.add(p); });
+        for (const [i, p] of group.entries()) { await keep(p, data[i] ?? null); done.add(p); }
         if (!steady) meta.unsteady.push(f.path);
       }
-      if (entries[f.path]) meta.databases.push(f.path);
+      if (kept.has(f.path)) meta.databases.push(f.path);
       done.add(f.path);
       continue;
     }
     const { data, steady } = await steadyRead([abs]);
-    keep(f.path, data[0] ?? null);
+    await keep(f.path, data[0] ?? null);
     if (!steady) meta.unsteady.push(f.path);
     done.add(f.path);
   }
   // Companions whose database file is missing: copy them as they are.
   for (const f of all) {
-    if (done.has(f.path) || entries[f.path] || f.size > MAX_FILE_BYTES || tooMuch.has(f.path)) continue;
-    keep(f.path, await readFile(path.join(root, f.path)).then((b) => new Uint8Array(b), () => null));
+    if (done.has(f.path) || kept.has(f.path) || f.size > MAX_FILE_BYTES || tooMuch.has(f.path)) continue;
+    await keep(f.path, await readFile(path.join(root, f.path)).then((b) => new Uint8Array(b), () => null));
   }
-  meta.files = Object.keys(entries).length;
+  meta.files = kept.size;
   if (unreadable.length) meta.unreadable = unreadable;
+  return meta;
+}
+
+/** Everything of one bot as zip entries, all in memory. */
+export async function botArchiveEntries(uuid: string, name = ""): Promise<{ entries: Record<string, Uint8Array>; meta: BackupMeta }> {
+  const entries: Record<string, Uint8Array> = {};
+  const meta = await eachBotFile(uuid, name, (rel, data) => { entries[rel] = data; });
   return { entries, meta };
 }
 
@@ -240,12 +251,46 @@ export async function botArchive(uuid: string, name = "", withNotes = true): Pro
   return { zip: await zipAsync(entries), meta };
 }
 
-/** Writes a file so a reader never sees half of it (temp file, then rename). */
-function writeWhole(file: string, data: Uint8Array): void {
+/**
+ * One bot as a zip, written to `file` piece by piece: the nightly copy of
+ * every bot used to hold each one in memory twice (its files and its zip).
+ * Written under another name first, so a reader never sees half of it.
+ */
+async function writeBotArchive(uuid: string, name: string, file: string): Promise<{ meta: BackupMeta; size: number }> {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.part`;
-  writeFileSync(tmp, data, { mode: 0o600 });
-  renameSync(tmp, file);
+  const out = await open(tmp, "w", 0o600);
+  let size = 0;
+  try {
+    let chunks: Uint8Array[] = [];
+    let failed: Error | null = null;
+    const archive = new Zip((err, chunk) => { if (err) failed = err; else chunks.push(chunk); });
+    const write = async (): Promise<void> => {
+      if (failed) throw failed;
+      const now = chunks; chunks = [];
+      for (const c of now) { await out.write(c); size += c.length; }
+    };
+    const add = async (rel: string, data: Uint8Array): Promise<void> => {
+      const entry = new ZipDeflate(rel, { level: 6 });
+      archive.add(entry);
+      // In pieces, with a breath between them: other jobs keep running during a big file.
+      for (let i = 0; i < data.length || i === 0; i += ZIP_PIECE) {
+        entry.push(data.subarray(i, i + ZIP_PIECE), i + ZIP_PIECE >= data.length);
+        await write();
+      }
+    };
+    const meta = await eachBotFile(uuid, name, add);
+    await add(META, new TextEncoder().encode(JSON.stringify(meta)));
+    archive.end();
+    await write();
+    await out.close();
+    renameSync(tmp, file);
+    return { meta, size };
+  } catch (err) {
+    await out.close().catch(() => undefined);
+    rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 /**
@@ -255,15 +300,14 @@ function writeWhole(file: string, data: Uint8Array): void {
 export async function backupBot(uuid: string, name = "", kind: "nightly" | "before-restore" = "nightly", at = Date.now()): Promise<BotBackup | null> {
   checkUuid(uuid);
   if (!existsSync(projectDir(uuid))) return null;
-  const { zip: bytes, meta } = await botArchive(uuid, name);
   const id = kind === "nightly" ? nightOf(at) : `r${at}`;
-  writeWhole(backupFile(uuid, id), bytes);
+  const { meta, size } = await writeBotArchive(uuid, name, backupFile(uuid, id));
   if (kind === "before-restore") {
     const dir = path.join(BOT_BACKUP_DIR, BEFORE_RESTORE, uuid);
     const old = readdirSync(dir).filter((n) => /^\d+\.zip$/.test(n)).sort((a, b) => Number(a.slice(0, -4)) - Number(b.slice(0, -4)));
     for (const n of old.slice(0, Math.max(0, old.length - KEEP_BEFORE_RESTORE))) rmSync(path.join(dir, n), { force: true });
   }
-  return { ...meta, id, kind, size: bytes.length };
+  return { ...meta, id, kind, size };
 }
 
 export interface NightlyResult {

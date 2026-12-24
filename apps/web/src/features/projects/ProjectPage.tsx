@@ -221,7 +221,7 @@ export function CodeTab({ project, initialFile }: { project: Project; initialFil
     <div className="h-full flex min-h-0">
       <aside className="w-64 shrink-0 border-r border-line flex flex-col min-h-0">
         <div className="p-2 flex gap-1">
-          <input className={`${input} py-1 text-xs`} placeholder="Filter files" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <input className={`${input} py-1 text-xs`} placeholder="Filter files" aria-label="Filter files" value={filter} onChange={(e) => setFilter(e.target.value)} />
           <button className={`${ghostBtn} text-xs px-2`} onClick={newFile} title="New file">+</button>
         </div>
         <div className="flex-1 overflow-y-auto pb-4 text-xs font-mono">
@@ -363,7 +363,7 @@ export function ConsoleTab({ project, onAskKojy }: { project: Project; onAskKojy
     <div className="h-full flex flex-col min-h-0 p-3 gap-2">
       <ResourcesBar projectId={project.id} running={project.status === "running"} />
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <input className={`${input} py-1 text-xs flex-1 min-w-[8rem]`} placeholder="Search the console" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input className={`${input} py-1 text-xs flex-1 min-w-[8rem]`} placeholder="Search the console" aria-label="Search the console" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <label className="flex items-center gap-1.5 text-ink-2 cursor-pointer">
           <input type="checkbox" checked={errorsOnly} onChange={(e) => setErrorsOnly(e.target.checked)} /> Errors only
         </label>
@@ -408,7 +408,7 @@ export function ConsoleTab({ project, onAskKojy }: { project: Project; onAskKojy
         })}
       </div>
       <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (!text) return; send.mutate({ id: project.id, text }); setText(""); }}>
-        <input className={`${input} font-mono`} placeholder={project.status === "running" ? "Type into the bot's console and press Enter" : "The bot isn't running"}
+        <input className={`${input} font-mono`} aria-label="Type into the bot's console" placeholder={project.status === "running" ? "Type into the bot's console and press Enter" : "The bot isn't running"}
           value={text} onChange={(e) => setText(e.target.value)} disabled={project.status !== "running"} maxLength={2000} />
         <button className={ghostBtn} type="button" onClick={() => setLines([])}>Clear</button>
       </form>
@@ -472,8 +472,8 @@ export function SecretsTab({ project }: { project: Project }) {
           <p className="text-xs text-amber-700">Needed to connect: {missing.map((k) => <button key={k} className="font-mono underline mr-2" onClick={() => setKey(k)}>{k}</button>)}</p>
         )}
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); set.mutate({ id: project.id, key: key.trim(), value }); }}>
-          <input className={`${input} font-mono`} placeholder="NAME (e.g. GROQ_API_KEY)" value={key} onChange={(e) => setKey(e.target.value)} maxLength={100} />
-          <input className={`${input} font-mono`} type="password" placeholder="value" value={value} onChange={(e) => setValue(e.target.value)} autoComplete="off" />
+          <input className={`${input} font-mono`} placeholder="NAME (e.g. GROQ_API_KEY)" aria-label="Secret name" value={key} onChange={(e) => setKey(e.target.value)} maxLength={100} />
+          <input className={`${input} font-mono`} type="password" placeholder="value" aria-label="Secret value" value={value} onChange={(e) => setValue(e.target.value)} autoComplete="off" />
           {set.isError && <p className="text-xs text-red-700">{set.error.message}</p>}
           <div className="flex flex-wrap gap-2">
             <button className={primaryBtn} disabled={!key.trim() || set.isPending} onClick={() => setThenRestart(false)}>{set.isPending && !thenRestart ? "Saving…" : "Save secret"}</button>
@@ -687,7 +687,7 @@ export function SettingsTab({ project }: { project: Project }) {
             A .zip of your bot (up to {MAX_ZIP_MB} MB). Files with the same name are replaced; the bot's <span className="font-mono">data/</span> folder
             and database files already here are always kept.
           </p>
-          <input type="file" accept=".zip,application/zip" disabled={uploadPct !== null}
+          <input type="file" aria-label="Your bot's .zip" accept=".zip,application/zip" disabled={uploadPct !== null}
             className="text-sm text-ink-2 file:mr-3 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-ink/[0.06] file:text-ink"
             onChange={async (e) => {
               const f = e.target.files?.[0];

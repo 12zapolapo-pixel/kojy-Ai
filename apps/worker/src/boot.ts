@@ -13,7 +13,9 @@
  */
 
 import "./env.js"; // MUST stay first — loads .env before any other module reads process.env at import time
-import { connectDB, getPool }              from "./db/client.js";
+import { connectDB, db, getPool }          from "./db/client.js";
+import { readAppKey }                      from "@kojyai/db";
+import { EMAIL_SETTINGS_KEY, watchStoredEmail } from "@kojyai/shared/email";
 import { connectRedis, getRedis,
          getRedisPublisher }               from "./services/redis.js";
 import { initJobQueues, closeAllQueues }   from "./queues/jobQueues.js";
@@ -53,6 +55,7 @@ async function main() {
   // Postgres — worker-owned pool (5 connections)
   await connectDB();
   log.info("Postgres connected");
+  await watchStoredEmail(() => readAppKey(db, EMAIL_SETTINGS_KEY)); // the key the owner added on the Status page
 
   // Redis — worker-owned clients (main + publisher)
   await connectRedis();

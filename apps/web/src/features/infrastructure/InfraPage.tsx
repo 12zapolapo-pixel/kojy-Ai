@@ -6,6 +6,7 @@
  * restore drill, job queues). Refreshes every 15s.
  */
 
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
 import clsx from "clsx";
@@ -104,7 +105,80 @@ export default function InfraPage() {
   return <FullStatus />;
 }
 
+const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? "/api";
+const smallInput = "h-8 px-2 rounded-lg border border-line-strong bg-transparent text-xs text-ink min-w-0";
+const smallBtn = "h-8 px-3 rounded-lg bg-co text-white text-xs font-semibold disabled:opacity-50";
+const quietBtn = "h-8 px-3 rounded-lg border border-line text-xs text-ink-2 disabled:opacity-50";
+
+/** The owner's own copy of everything, to keep off this server. */
+function DownloadEverything() {
+  const { data } = trpc.system.fullBackup.useQuery();
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const link = trpc.system.fullBackupLink.useMutation({
+    onSuccess: (r) => { setOpen(false); setPassword(""); window.location.assign(`${API_BASE}${r.path}`); },
+  });
+  if (!data) return null;
+  const old = !data.downloadedAt || Date.now() - data.downloadedAt > 30 * 86_400_000;
+  return (
+    <div className="pt-2 border-t border-line space-y-2">
+      <p className={clsx("text-xs", old ? "text-amber-700" : "text-ink-3")}>
+        {data.downloadedAt ? `You downloaded a copy ${ago(data.downloadedAt)}.` : "You haven't downloaded a copy yet."}
+        {old && " These backups are on this server's own disk, so keep one on your computer too."}
+      </p>
+      {data.problem ? <p className="text-xs text-ink-3">{data.problem}</p> : !open ? (
+        <button type="button" className={quietBtn} onClick={() => setOpen(true)}>Download everything ({Math.max(1, Math.round(data.bytes / 1048576))} MB)</button>
+      ) : (
+        <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); link.mutate({ password }); }}>
+          <input className={`${smallInput} flex-1`} type="password" autoComplete="current-password" autoFocus value={password}
+            onChange={(e) => setPassword(e.target.value)} placeholder="Your password" aria-label="Your password" />
+          <button className={smallBtn} disabled={!password || link.isPending}>{link.isPending ? "Checking…" : "Download"}</button>
+          <button type="button" className={quietBtn} onClick={() => { setOpen(false); setPassword(""); link.reset(); }}>Cancel</button>
+        </form>
+      )}
+      {link.error && <p className="text-xs text-red-700" role="alert">{link.error.message}</p>}
+      {open && <p className="text-xs text-ink-3">One zip with the database and all {data.bots} bots. Keep it private. The server's encryption key isn't in it, and the notes inside explain how to put it back.</p>}
+    </div>
+  );
+}
+
+/** Email for password resets and alerts: a free Resend key, added here instead of on the server. */
+function EmailCard() {
+  const utils = trpc.useUtils();
+  const { data } = trpc.system.email.useQuery();
+  const [key, setKey] = useState("");
+  const [from, setFrom] = useState("");
+  const done = () => { setKey(""); setFrom(""); void utils.system.email.invalidate(); };
+  const save = trpc.system.saveEmail.useMutation({ onSuccess: done });
+  const remove = trpc.system.removeEmail.useMutation({ onSuccess: () => { save.reset(); done(); } });
+  if (!data) return null;
+  return (
+    <section className="bg-ink/[0.02] border border-line rounded-xl p-4 space-y-2">
+      <h2 className="text-sm text-ink-2">Email</h2>
+      {data.source ? (
+        <>
+          <p className="text-xs text-ink-2">On, sent from {data.from}.{data.source === "env" ? " Set in the server's .env file." : ""}</p>
+          {!data.ownDomain && <p className="text-xs text-ink-3">Without your own domain, it only reaches the address you signed up to Resend with. That's enough for your own password resets and alerts.</p>}
+          {save.isSuccess && <p className="text-xs text-co-ink" role="status">Test email sent to {save.data.sentTo}.</p>}
+          {data.source === "site" && <button type="button" className={quietBtn} disabled={remove.isPending} onClick={() => remove.mutate()}>Turn off</button>}
+        </>
+      ) : (
+        <>
+          <p className="text-xs text-ink-3">Off, so a forgotten password can't be reset by email. It's free: sign up at <a className="text-co-ink hover:underline" href="https://resend.com/signup" target="_blank" rel="noreferrer">resend.com</a> with {data.you}, make an API key and paste it here.</p>
+          <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); save.mutate({ key: key.trim(), from: from.trim() || null }); }}>
+            <input className={`${smallInput} w-full`} type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="re_…" aria-label="Resend API key" />
+            <input className={`${smallInput} w-full`} value={from} onChange={(e) => setFrom(e.target.value)} placeholder="Sender (only with your own domain): kojy@yourdomain.com" aria-label="Sender address, only with your own domain" />
+            <button className={smallBtn} disabled={!key.trim() || save.isPending}>{save.isPending ? "Sending a test…" : "Save and send me a test"}</button>
+          </form>
+        </>
+      )}
+      {(save.error ?? remove.error) && <p className="text-xs text-red-700" role="alert">{(save.error ?? remove.error)!.message}</p>}
+    </section>
+  );
+}
+
 function FullStatus() {
+  const role = useAuthStore((s) => s.user?.role);
   const ws = useWsStore((s) => ({ connected: s.connected, latency: s.latencyMs }));
   const { data, isLoading, isError, error } = useQuery({
     queryKey: getQueryKey(trpc.system.status, undefined, "query"),
@@ -215,7 +289,9 @@ function FullStatus() {
               <p className="text-xs text-amber-700">Private to the bot, so not in its copy: {botBackup.unreadable.slice(0, 5).join(", ")}{botBackup.unreadable.length > 5 ? "…" : ""}</p>
             )}
             {botBackup && !botBackup.ok && <p className="text-xs text-red-700">Bot backup FAILED {ago(botBackup.at)}: {botBackup.error}</p>}
+            {role === "superadmin" && <DownloadEverything />}
           </section>
+          {role === "superadmin" && <EmailCard />}
         </div>
 
         <section className="bg-ink/[0.02] border border-line rounded-xl p-4 overflow-x-auto">

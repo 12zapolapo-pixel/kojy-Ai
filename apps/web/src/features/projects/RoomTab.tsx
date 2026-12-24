@@ -98,7 +98,7 @@ export function RoomTab({ projectId, running }: { projectId: string; running: bo
         <section className="border border-line rounded-xl bg-white">
           <header className="px-3 py-2 border-b border-line text-sm font-semibold text-ink">Emotes</header>
           <div className="p-2 space-y-1">
-            <input className={`${field} w-full`} placeholder="Find an emote" value={emoteFilter} onChange={(e) => setEmoteFilter(e.target.value)} />
+            <input className={`${field} w-full`} placeholder="Find an emote" aria-label="Find an emote" value={emoteFilter} onChange={(e) => setEmoteFilter(e.target.value)} />
             <ul className="max-h-60 overflow-y-auto space-y-0.5">
               {emotes.map(([id, name]) => (
                 <li key={id} className="flex items-center gap-1 text-xs">

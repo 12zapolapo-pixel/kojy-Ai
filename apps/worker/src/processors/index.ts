@@ -14,7 +14,8 @@
 import type { Job }          from "bullmq";
 import { db, schema }        from "../db/client.js";
 import { getRedis, getRedisPublisher, publishBotEvent, publishBotControl } from "../services/redis.js";
-import { notifyUser, sendAlert, tidyNotifications } from "@kojyai/db";
+import { notifyUser, readAppKey, sendAlert, tidyNotifications, writeAppKey, type Database } from "@kojyai/db";
+import { emailReady, sendEmail } from "@kojyai/shared/email";
 import { createLogger }      from "../services/logger.js";
 import { eq, and, lt, gte, inArray } from "drizzle-orm"; // FIX-20: gte added for analytics lower bound
 import { compressBatch, groupMemoriesForCompression } from "@kojyai/engine/memory";
@@ -269,6 +270,25 @@ export async function processModerationScan(job: Job): Promise<void> {
 
 const BACKUP_FILE = /^kojyai-(\d{4}-\d{2}-\d{2})T\d{2}-\d{2}-\d{2}-\d{3}Z\.dump$/;
 
+/**
+ * The nightly copies are on the server's own disk. When the owner hasn't
+ * taken one off it for a month (Status page → Download everything), they get
+ * a reminder in the bell, once a month.
+ */
+export async function remindToDownload(db: Database, now = Date.now()): Promise<boolean> {
+  const month = 30 * 86_400_000;
+  const [taken, reminded] = await Promise.all([readAppKey(db, "full_backup_downloaded"), readAppKey(db, "full_backup_reminded")]);
+  if (now - Math.max(Number(taken) || 0, Number(reminded) || 0) < month) return false;
+  const owners = await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.role, "superadmin"));
+  if (!owners.length) return false;
+  for (const o of owners) {
+    await notifyUser(db, o.id, "system", "Keep a copy of KojyAI somewhere else",
+      `${taken ? "It's been over a month since you downloaded" : "You haven't downloaded"} a full backup. The nightly copies are on the same server as everything else, so they'd be lost with it. Status page → Download everything.`, "/infrastructure");
+  }
+  await writeAppKey(db, "full_backup_reminded", String(now));
+  return true;
+}
+
 export async function processBackupAutomation(job: Job): Promise<void> {
   // No shell anywhere: every external command is spawned array-form, and the
   // database password only ever travels in the child's environment.
@@ -380,6 +400,7 @@ export async function processBackupAutomation(job: Job): Promise<void> {
         await execFileAsync("dropdb", [...conn, "--if-exists", scratch], { env: pgEnv }).catch((e) => log.warn({ err: e }, "Couldn't drop restore-check database"));
       }
     }
+    if (!bucket) await remindToDownload(db).catch((err) => log.warn({ err }, "Couldn't send the backup reminder"));
     await getRedis()?.set("backup:last", JSON.stringify({ ok: true, file: fileName, size, at: Date.now(), entries, drill, drillAt: drill ? Date.now() : null }));
   } catch (err) {
     try { unlinkSync(dumpFile); } catch { /* nothing written */ }
@@ -561,38 +582,16 @@ export async function processEmailSend(job: Job): Promise<void> {
     return;
   }
 
-  const RESEND_API_KEY = process.env.RESEND_API_KEY;
-  if (!RESEND_API_KEY) {
-    throw new Error("RESEND_API_KEY is not set — email delivery is disabled. Set it in .env");
-  }
+  if (!emailReady()) throw new Error("Email isn't set up: add a Resend key on the Status page, or RESEND_API_KEY in .env");
 
   const tpl = buildTemplate(type, data ?? {});
 
   log.info({ type, to: email, subject: tpl.subject }, "Sending email");
 
-  const response = await fetch("https://api.resend.com/emails", {
-    method:  "POST",
-    headers: {
-      "Content-Type":  "application/json",
-      "Authorization": `Bearer ${RESEND_API_KEY}`,
-    },
-    body: JSON.stringify({
-      from:    "KOJYAI <noreply@kojyai.com>",
-      to:      [email],
-      subject: tpl.subject,
-      html:    tpl.html,
-      text:    tpl.text,
-    }),
-  });
-
-  if (!response.ok) {
-    const body = await response.text().catch(() => "unknown");
-    // Throw so BullMQ retries the job
-    throw new Error(`Resend API error ${response.status}: ${body}`);
-  }
-
-  const result = await response.json() as { id?: string };
-  log.info({ type, to: email, messageId: result.id }, "Email sent successfully");
+  const sent = await sendEmail({ to: email, subject: tpl.subject, html: tpl.html, text: tpl.text });
+  // Throw so BullMQ retries the job
+  if (!sent.ok) throw new Error(sent.error);
+  log.info({ type, to: email, messageId: sent.id }, "Email sent successfully");
 }
 
 // ─── Bot Lifecycle ────────────────────────────────────────────────────────────

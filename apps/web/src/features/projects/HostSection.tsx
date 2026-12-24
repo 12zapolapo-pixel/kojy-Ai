@@ -94,7 +94,7 @@ function ConnectHost({ providers, onConnected }: { providers: Provider[]; onConn
         <select className={`${input} max-w-[12rem]`} value={provider} onChange={(e) => setProvider(e.target.value)}>
           {providers.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
         </select>
-        <input className={`${input} font-mono`} type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="API key" />
+        <input className={`${input} font-mono`} type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="API key" aria-label="API key" />
         <button className={primaryBtn} disabled={connect.isPending || !key.trim()}>{connect.isPending ? "Checking…" : "Connect"}</button>
       </div>
       {help && <p className="text-xs text-ink-3">{help} The key is checked with the host and stored encrypted; it is never shown again.</p>}

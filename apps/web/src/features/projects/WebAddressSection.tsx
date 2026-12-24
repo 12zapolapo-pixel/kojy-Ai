@@ -55,7 +55,7 @@ export function WebAddressSection({ project }: Props) {
             {setName_.error && <p className="text-xs text-red-700">{setName_.error.message}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={project.web.locked ? "New password" : "Password (optional)"} minLength={6}
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={project.web.locked ? "New password" : "Password (optional)"} aria-label="Password for the website" minLength={6}
               className="px-3 py-1.5 rounded-lg border border-line-strong bg-transparent" />
             <button type="button" disabled={password.length < 6 || set.isPending} onClick={() => set.mutate({ id: project.id, on: true, password })}
               className="px-3 py-1.5 rounded-lg border border-line-strong disabled:opacity-50">{project.web.locked ? "Change password" : "Set password"}</button>

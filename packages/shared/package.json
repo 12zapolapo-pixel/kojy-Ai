@@ -55,6 +55,9 @@
     "./error-reporting": {
       "import": "./src/error-reporting/index.ts"
     },
+    "./email": {
+      "import": "./src/email/index.ts"
+    },
     "./bothost": {
       "import": "./src/bothost/index.ts"
     }

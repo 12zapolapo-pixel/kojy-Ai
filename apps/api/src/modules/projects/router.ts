@@ -35,6 +35,7 @@ import { listDatabases, describeDatabase, readTable } from "./data.js";
 import { listThread, addToThread, addOwnerMessage, attachmentsInput, agentProgress, noteOwnerEdit } from "./chat.js";
 import { hostError, loadHost } from "./hosts.js";
 import { importRepo } from "./git.js";
+import { emailReady } from "@kojyai/shared/email";
 import { normalizeGitHubUrl, isSafeBranch, entrypointProblem, PYTHON_VERSIONS, isStartCommand as isStartCmd, botWebPath, botWebPort, botSiteDomain, botSiteUrl, hashWebPassword, webNameProblem, webNameOf, parseCron, nextRun, isTimeZone, alertText, deliverAlert, starterCommands, missingSecrets, publicSlugOf, PUBLIC_SLUG_RE, discordWebhookProblem, telegramProblem, timeZoneProblem, type AlertKind, type BotCommands, type BotReport } from "@kojyai/shared/projects";
 import { askRunner, inspectBot, reportAfterUpload, testRoom } from "./runner.js";
 import { discardUpload, uploadedZip } from "./uploads.js";
@@ -377,7 +378,7 @@ export const projectsRouter = router({
   alertSettings: permittedProc("bots:read").query(async ({ ctx }) => {
     const [row] = await ctx.db.select().from(schema.alertSettings).where(eq(schema.alertSettings.userId, ctx.user.id)).limit(1);
     return {
-      email: row?.email ?? false, emailAvailable: Boolean(process.env.RESEND_API_KEY),
+      email: row?.email ?? false, emailAvailable: emailReady(),
       discord: row?.discordWebhook ? `…${row.discordWebhook.slice(-6)}` : null,
       telegram: row?.telegramToken && row.telegramChatId ? { chatId: row.telegramChatId } : null,
       quietStart: row?.quietStart ?? null, quietEnd: row?.quietEnd ?? null, timeZone: row?.timeZone ?? "UTC", weeklyReport: row?.weeklyReport ?? false,

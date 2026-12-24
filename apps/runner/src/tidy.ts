@@ -7,14 +7,16 @@
  * OWNERSHIP: apps/runner
  */
 
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import path from "node:path";
 import { sendAlert, type Database } from "@kojyai/db";
 import { botProjects } from "@kojyai/db/schema";
+import { pruneSnapshots } from "@kojyai/shared/projects";
 import { folderMb } from "./limits.js";
 import { createLogger } from "./logger.js";
 import { markedUid, removeTree } from "./removeTree.js";
+import { sandboxUid } from "./sandbox.js";
 
 const log = createLogger("tidy");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -60,6 +62,37 @@ export async function tidyLeftovers(db: Database, venvsDir: string, now = Date.n
   return { at: now, removed, freedMb: Math.round(freedMb) };
 }
 
+/** Download caches in a bot's folder: they only save a re-download, and can be hundreds of MB. */
+const CACHES = [".npm/_cacache", ".cache/pip"];
+/** Smaller than this isn't worth downloading again. */
+const CACHE_MB = 50;
+
+/**
+ * Per bot: undo copies over their limit (a bot nobody changes any more never
+ * made a new one, which is when they're trimmed), and package download caches
+ * that haven't been used for a day.
+ */
+export async function tidyBots(bots: { id: number; uuid: string }[], projectsDir: string, now = Date.now()): Promise<{ copiesMb: number; cachesMb: number }> {
+  let copies = 0, caches = 0;
+  for (const bot of bots) {
+    try { copies += pruneSnapshots(bot.uuid); } catch (err) { log.warn({ err, bot: bot.uuid }, "Couldn't trim a bot's undo copies"); }
+    for (const rel of CACHES) {
+      const dir = path.join(projectsDir, bot.uuid, rel);
+      try {
+        // Really inside the bot's folder: a link there could point anywhere.
+        if (realpathSync(dir) !== path.join(realpathSync(projectsDir), bot.uuid, rel)) continue;
+        const used = Math.max(...["", "tmp", "index-v5", "content-v2"].map((n) => { try { return statSync(path.join(dir, n)).mtimeMs; } catch { return 0; } }));
+        if (now - used < DAY) continue;
+        const mb = folderMb(dir);
+        if (mb >= CACHE_MB && await removeTree(dir, sandboxUid(bot.id))) caches += mb;
+      } catch { /* there's no such cache, or it's private to the bot */ }
+    }
+  }
+  const freed = { copiesMb: Math.round(copies / 1048576), cachesMb: Math.round(caches) };
+  if (freed.copiesMb || freed.cachesMb) log.info(freed, "Tidied bots' undo copies and download caches");
+  return freed;
+}
+
 /** The bots' disk: how full, and whether that's worth a warning. */
 export async function diskUse(dir: string): Promise<{ totalGb: number; freeGb: number; usedShare: number; warn: boolean } | null> {
   try {
@@ -79,6 +112,7 @@ export function startTidy(db: Database, venvsDir: string, projectsDir: string, o
   const run = async (): Promise<void> => {
     try {
       onResult(await tidyLeftovers(db, venvsDir, Date.now(), [projectsDir, path.join(projectsDir, ".snapshots")]));
+      await tidyBots(await db.select({ id: botProjects.id, uuid: botProjects.uuid }).from(botProjects), projectsDir);
       const disk = await diskUse(projectsDir);
       if (disk?.warn && Date.now() - warnedAt > DAY) {
         warnedAt = Date.now();

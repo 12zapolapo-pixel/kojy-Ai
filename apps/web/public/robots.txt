@@ -1,0 +1,11 @@
+# The home page and public bot pages may be found by search engines; the app itself is private.
+User-agent: *
+Allow: /$
+Allow: /bot/
+Disallow: /api/
+Disallow: /b/
+Disallow: /studio
+Disallow: /bots
+Disallow: /settings
+Disallow: /login
+Disallow: /auth/
