@@ -113,11 +113,21 @@ is fetched automatically on first visit (give it a minute).
 **Create your account:** click *Register*. The first account on a new
 server becomes the **owner** and can sign in right away, with no email needed.
 After that, sign-ups are closed (set `SIGNUPS=open` in `.env` to allow others).
-Email verification for other people's sign-ups and password resets need a
-Resend key (`RESEND_API_KEY`). For safety the codes are not written to the
-logs. In an emergency, such as a server without email where you're locked out
-of a password, set `LOG_EMAIL_CODES=true` for a moment, read the code with
-`docker compose logs api`, then remove it.
+Email (password resets, bot alerts, other people's sign-ups) needs a free
+Resend key: add it on the **Status** page, or as `RESEND_API_KEY` in `.env`.
+
+**Forgot your password?** With email, use *Forgot password?* on the sign-in
+page. Without it, the code goes to your own Telegram chat if your bot alerts
+go there. Otherwise, make a reset link on the server:
+
+```bash
+docker compose exec api node dist-cli/reset-link.js you@example.com
+```
+
+**Keep a copy of everything somewhere else.** The nightly backups are on the
+server's own disk. Status page → *Download everything* gives you one zip with
+the database and every bot. Keep `ENCRYPTION_KEY` from `.env` with it: bot
+tokens can't be read without it.
 
 ## Your bots: Bot Studio
 

@@ -93,27 +93,9 @@ function createRedisConnection(): Redis {
   return redis;
 }
 
-/**
- * Adapts our ioredis `Redis` instance for BullMQ's `connection` option.
- *
- * This is a real but harmless cross-package type-declaration mismatch, not a
- * runtime bug: BullMQ's own `ConnectionOptions` type references ioredis's
- * `Redis` class via BullMQ's internal `import IORedis from "ioredis"`
- * (default-import style). Our code imports the same class via ioredis's
- * named `{ Redis }` export instead — required here because the default-import
- * style triggers a separate, genuine `tsc` resolution bug under this
- * project's `module: NodeNext` setting ("Cannot use namespace as a type").
- * Both imports resolve to the identical underlying class at runtime (ioredis
- * ships exactly one `Redis` implementation), which is why BullMQ has
- * connected and processed jobs correctly in every successful worker boot
- * this session — this is purely TypeScript treating two import paths to the
- * same class as nominally distinct types, not an actual incompatibility.
- *
- * Centralized here so every call site shares one explained cast instead of
- * repeating an unexplained `as unknown as ConnectionOptions`.
- */
+/** Our ioredis client as BullMQ's `connection` option (one place, should their types ever differ again). */
 function toBullMQConnection(client: Redis): ConnectionOptions {
-  return client as unknown as ConnectionOptions;
+  return client;
 }
 
 // ─── Queue Registry ───────────────────────────────────────────────────────────

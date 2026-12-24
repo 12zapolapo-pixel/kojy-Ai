@@ -64,7 +64,8 @@ USER node
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.API_PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-CMD ["node", "--enable-source-maps", "--no-node-snapshot", "dist/boot.js"]
+# The memory cap: a leak restarts this service instead of taking the whole server down with it.
+CMD ["node", "--enable-source-maps", "--no-node-snapshot", "--max-old-space-size=640", "dist/boot.js"]
 
 # ── worker ────────────────────────────────────────────────────────────────────
 FROM ${NODE_IMAGE} AS worker
@@ -89,7 +90,8 @@ COPY --from=build --chown=node:node /out/worker ./
 # /app/projects: the nightly backup copies every bot's folder from it.
 RUN mkdir -p /app/data/sqlite /app/backups /app/projects && chown -R node:node /app/data /app/backups /app/projects
 USER node
-CMD ["node", "--enable-source-maps", "--no-node-snapshot", "dist/boot.js"]
+# The memory cap: a leak restarts this service instead of taking the whole server down with it.
+CMD ["node", "--enable-source-maps", "--no-node-snapshot", "--max-old-space-size=448", "dist/boot.js"]
 
 # ── web ───────────────────────────────────────────────────────────────────────
 # ── runner ────────────────────────────────────────────────────────────────────
@@ -138,7 +140,8 @@ WORKDIR /app
 COPY --from=build --chown=node:node /out/runner ./
 RUN mkdir -p /app/projects /app/venvs && chown -R node:node /app/projects /app/venvs
 USER node
-CMD ["node", "--enable-source-maps", "dist/boot.js"]
+# The memory cap: a leak restarts this service instead of taking the whole server down with it.
+CMD ["node", "--enable-source-maps", "--max-old-space-size=640", "dist/boot.js"]
 
 # ── web ───────────────────────────────────────────────────────────────────────
 FROM caddy:2-alpine AS web

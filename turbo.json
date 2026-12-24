@@ -1,7 +1,7 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "tasks": {
-    "build":     { "outputs": ["dist/**"] },
+    "build":     { "outputs": ["dist/**", "dist-cli/**"] },
     "typecheck": {},
     "lint":      {},
     "test":      { "outputs": ["coverage/**"] },

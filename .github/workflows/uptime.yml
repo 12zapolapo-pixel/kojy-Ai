@@ -1,0 +1,35 @@
+# Is the site up? Looks every 15 minutes from outside the server (which can't
+# say it's down itself). When it isn't, this run fails and GitHub emails the
+# repository's owner. Free for public repositories.
+#
+# Needs the site's address once: repository Settings → Secrets and variables →
+# Actions → Variables → SITE_URL, for example https://kojy.example.com
+name: Is the site up?
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    if: vars.SITE_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SITE_URL: ${{ vars.SITE_URL }}
+    steps:
+      - name: The website and its API answer
+        run: |
+          # Three tries over about 4 minutes: a restart or an update isn't an outage.
+          for try in 1 2 3; do
+            page=$(curl -sS -o /dev/null -m 20 -w '%{http_code}' "$SITE_URL/" || true)
+            api=$(curl -sS -o /dev/null -m 20 -w '%{http_code}' "$SITE_URL/api/health" || true)
+            echo "Try $try: website $page, API $api"
+            if [ "$page" = 200 ] && [ "$api" = 200 ]; then exit 0; fi
+            [ "$try" = 3 ] || sleep 120
+          done
+          echo "::error::KojyAI is down: website answered $page, API answered $api."
+          exit 1

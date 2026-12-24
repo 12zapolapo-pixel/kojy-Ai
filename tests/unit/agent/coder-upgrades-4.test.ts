@@ -116,8 +116,10 @@ describe("rename_symbol", () => {
   });
 
   it("reports names inside f-strings (Python 3.11 keeps them as one piece) or renames them (3.12+)", async () => {
+    // From the original file: on 3.11 the f-string still has the old name after the rename above.
+    files.writeProjectFile(uuid, "shop.py", SHOP);
     const shop = read("shop.py");
-    const r = await run("rename_symbol", { old_name: "item_price", new_name: "price_of" });
+    const r = await run("rename_symbol", { old_name: "price", new_name: "price_of" });
     expect(r.ok).toBe(true);
     const after = read("shop.py");
     // Either the f-string was renamed by the tokenizer, or Kojy is told where it is.
