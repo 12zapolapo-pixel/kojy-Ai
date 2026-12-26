@@ -24,3 +24,7 @@ Colours: claret #5E1224, sky #9CCBE8, milk #FBF7EE.
 - `source/`: Python that draws the logos and renders the mockups. Font paths expect the Fontsource packages in `f/node_modules`.
 
 Lettering is based on Bevan, Sofia Sans Extra Condensed, League Spartan, Archivo, Cairo and Big Shoulders Display, all from Google Fonts under the SIL Open Font License.
+
+## Poster
+
+`poster/` holds the "wait for us" teaser at A3, as PDF (vector lettering) and 300 dpi JPG. `star-academy-poster` uses the wording as briefed (إنتظرونا); `-standard-spelling` uses انتظرونا. No bleed is included.

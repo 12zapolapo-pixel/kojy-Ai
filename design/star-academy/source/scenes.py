@@ -136,6 +136,84 @@ elif which=='crest2':
     fm=M(Base_Color=lin('#b5daf0'),Roughness=.7);tube(fz,.0007,fm,0)
     world('studio',.24,1.2);light((-4.0,3.0,2.7),(0,0,0),1.1,410,(1,.97,.93));light((4,-2.5,3.5),(0,0,0),3.5,105,(.9,.95,1));light((1.5,4.5,1.6),(0,0,0),1.0,60,(1,1,1))
     cam((.42,-2.75,4.75),(.03,-.03,0),67,1600,1300,5.0,(0,-.15,.05),math.radians(6))
+elif which=='poster':
+    Z=np.load('ballmesh.npz');n,m=Z['shape'];p=Z['p'];d=Z['d'];kk=Z['k'];P0=Z['P']
+    groove=np.exp(-(d/.013)**2);soft=np.exp(-(d/.06)**2);r_=1-.020*groove-.012*soft
+    q=p*r_[:,None]
+    cols=np.tile(np.array(lin('#f7f5f0')),(len(p),1))
+    ring=[i for i in range(12) if .3<P0[i][2]<.9];ring.sort(key=lambda i:math.atan2(P0[i][1],P0[i][0]))
+    for i in range(12):
+        c_='#6b1128' if (i in ring and ring.index(i)%2==0) or (i not in ring and P0[i][2]<.3) else '#8fc6ea'
+        if P0[i][2]>.9: continue
+        cols[kk==i+1]=lin(c_)
+    cols[:,:3]*=(1-.75*np.exp(-(d/.0075)**2))[:,None]
+    sh=lambda a:a.reshape(n,m)
+    e=M(Roughness=.34,Coat_Weight=.12,Coat_Roughness=.3,Specular_IOR_Level=.32)
+    me=grid(sh(q[:,0]),sh(q[:,1]),sh(q[:,2]),e,sh(p[:,0])*.5+.5,sh(p[:,1])*.5+.5)
+    at=me.data.color_attributes.new('c','FLOAT_COLOR','POINT');at.data.foreach_set('color',cols.astype(np.float32).ravel())
+    fr=me.data.attributes.new('front','FLOAT','POINT');fr.data.foreach_set('value',(p[:,2]>.2).astype(np.float32))
+    va=e.n('VertexColor');va.layer_name='c';fa=e.n('Attribute');fa.attribute_name='front'
+    # crest printed on the front: local x,y in -1..1 -> decal square
+    uv=e.n('TexCoord');mp=e.n('Mapping');mp.vector_type='POINT';w_=.615;mp.inputs['Scale'].default_value=(1/w_,1/w_,1);mp.inputs['Location'].default_value=(.5-.5/w_,.5-.5/w_,0)
+    e.l(uv.outputs['UV'],mp.inputs[0]);dc=e.img('decal.png');dc.extension='CLIP';e.l(mp.outputs[0],dc.inputs[0])
+    mu=e.n('Math',operation='MULTIPLY');e.l(dc.outputs[1],mu.inputs[0]);e.l(fa.outputs['Fac'],mu.inputs[1])
+    mx=e.n('MixRGB');e.l(mu.outputs[0],mx.inputs[0]);e.l(va.outputs[0],mx.inputs[1]);e.l(dc.outputs[0],mx.inputs[2]);e.l(mx.outputs[0],e.b.inputs['Base Color'])
+    vo=e.n('TexVoronoi');vo.inputs['Scale'].default_value=62;e.l(uv.outputs['Object'],vo.inputs['Vector']);bp=e.bump(vo.outputs['Distance'],.10,.010)
+    ns=e.n('TexNoise');ns.inputs['Scale'].default_value=7;ns.inputs['Detail'].default_value=9;e.l(uv.outputs['Object'],ns.inputs['Vector'])
+    rr=e.n('MapRange');rr.inputs['From Min'].default_value=.35;rr.inputs['From Max'].default_value=.7;rr.inputs['To Min'].default_value=.26;rr.inputs['To Max'].default_value=.48;e.l(ns.outputs[0],rr.inputs[0]);e.l(rr.outputs[0],e.b.inputs['Roughness'])
+    me.rotation_mode='XYZ';me.rotation_euler=(math.radians(90-5),0,0);me.location=(0,0,.93)
+    from mathutils import Matrix
+    me.matrix_world=Matrix.Translation((0,0,.93))@Matrix.Rotation(math.radians(6),4,'Y')@Matrix.Rotation(math.radians(84),4,'X')@Matrix.Rotation(math.radians(0),4,'Z')
+    # ---- turf
+    g=M(Roughness=.45,Specular_IOR_Level=.35,Subsurface_Weight=0)
+    geo=g.n('NewGeometry');oi=g.n('ObjectInfo');sp=g.n('SeparateXYZ');g.l(geo.outputs['Position'],sp.inputs[0])
+    va=g.n('VertexColor');va.layer_name='c'
+    # chalk line: arc of the centre circle passing just behind the ball
+    vd=g.n('VectorMath',operation='DISTANCE');vd.inputs[1].default_value=(0,83,0);cb=g.n('CombineXYZ');g.l(sp.outputs[0],cb.inputs[0]);g.l(sp.outputs[1],cb.inputs[1]);g.l(cb.outputs[0],vd.inputs[0])
+    sb=g.n('Math',operation='SUBTRACT');g.l(vd.outputs['Value'],sb.inputs[0]);sb.inputs[1].default_value=82.6;ab=g.n('Math',operation='ABSOLUTE');g.l(sb.outputs[0],ab.inputs[0])
+    nn=g.n('TexNoise');nn.inputs['Scale'].default_value=5;g.l(geo.outputs['Position'],nn.inputs['Vector']);ad=g.n('Math',operation='MULTIPLY_ADD');g.l(nn.outputs[0],ad.inputs[0]);ad.inputs[1].default_value=.30;g.l(ab.outputs[0],ad.inputs[2])
+    lt=g.n('Math',operation='LESS_THAN');g.l(ad.outputs[0],lt.inputs[0]);lt.inputs[1].default_value=.62
+    mx=g.n('MixRGB');g.l(lt.outputs[0],mx.inputs[0]);g.l(va.outputs[0],mx.inputs[1]);mx.inputs[2].default_value=(.8,.8,.77,1);g.l(mx.outputs[0],g.b.inputs['Base Color'])
+    tr=g.n('BsdfTranslucent');g.l(mx.outputs[0],tr.inputs[0]);ms_=g.n('MixShader');ms_.inputs[0].default_value=.32;out=next(x for x in g.t.nodes if x.type=='OUTPUT_MATERIAL');g.l(g.b.outputs[0],ms_.inputs[1]);g.l(tr.outputs[0],ms_.inputs[2]);g.l(ms_.outputs[0],out.inputs[0])
+    def patch(N,seed,k=1):
+        R_=np.random.default_rng(seed);x=R_.uniform(-1,1,N);y=R_.uniform(-1,1,N);h=R_.normal(.27,.055,N).clip(.12,.42)*k;a=R_.uniform(0,6.283,N);b=(R_.beta(2,3,N)*.32);w=R_.uniform(.008,.014,N);seg=5
+        vs=np.zeros((N,seg*2,3));tw=a+1.57+R_.normal(0,.4,N)
+        for j in range(seg):
+            t=j/(seg-1);cx=x+np.cos(a)*b*t*t;cy=y+np.sin(a)*b*t*t;cz=h*t*(1-.25*(b/.32)*t);ww=w*(1-t**2.2)+.0008
+            for s_,o_ in((-1,0),(1,1)): vs[:,j*2+o_]=np.stack([cx+s_*np.cos(tw)*ww,cy+s_*np.sin(tw)*ww,cz],-1)
+        f=[];base=np.arange(N)*seg*2
+        fs=np.concatenate([np.stack([base+j*2,base+j*2+1,base+j*2+3,base+j*2+2],-1) for j in range(seg-1)])
+        me_=bpy.data.meshes.new('gr');me_.from_pydata(vs.reshape(-1,3).tolist(),[],fs.tolist())
+        A_,B_,C_=[np.array(lin(z)) for z in('#2c5a1e','#5f8f2c','#8a8f45')]
+        mixv=R_.random(N)[:,None];cc=A_*(1-mixv)+B_*mixv;dry=R_.random(N)<.05;cc[dry]=C_
+        cc=np.repeat(cc[:,None],seg*2,1);cc[...,:3]*=np.repeat(np.linspace(.35,1.1,seg),2)[None,:,None]
+        at=me_.color_attributes.new('c','FLOAT_COLOR','POINT');at.data.foreach_set('color',cc.astype(np.float32).ravel());me_.materials.append(g.m);me_.shade_smooth();return me_
+    PT=[patch(5200,i) for i in range(4)];PF=[patch(1500,9+i,1.05) for i in range(3)]
+    for iy in range(-4,30):
+        half=2+int((iy+5)*.55)
+        for ix in range(-half,half+1):
+            o=bpy.data.objects.new('t',(PT if iy<8 else PF)[rng.integers(0,4 if iy<8 else 3)]);sc.collection.objects.link(o);o.location=(ix*2+rng.uniform(-.1,.1),iy*2,0);o.rotation_euler[2]=rng.integers(0,4)*math.pi/2
+    so=M(Base_Color=lin('#1a2410'),Roughness=1);bpy.ops.mesh.primitive_plane_add(size=400,location=(0,150,0));bpy.context.object.data.materials.append(so.m)
+    # ---- stadium at night, far out of focus
+    def em(c_,s_):
+        k_=M();k_.b.inputs['Emission Color'].default_value=lin(c_);k_.b.inputs['Emission Strength'].default_value=s_;k_.b.inputs['Base Color'].default_value=(0,0,0,1);return k_
+    fl=em('#d6ecff',70);far=em('#ffd9c0',9);bl=em('#9ccbe8',9)
+    def dot(x,y,z,r,mat):
+        o=bpy.data.objects.new('d',DM[mat]);sc.collection.objects.link(o);o.location=(x,y,z);o.scale=(r,r,r)
+    DM={}
+    for nm,mt in(('f',fl),('w',far),('b',bl)):
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=1,segments=12,ring_count=6,location=(0,-90,0));o=bpy.context.object;o.data.materials.append(mt.m);DM[nm]=o.data
+    for sx in(-1,1):
+        for a in range(8):
+            for b in range(3): dot(sx*(9.6+a*.98),92,11.9+b*.86+a*.07,.12,'f')
+    for _ in range(900):
+        x=rng.uniform(-34,34);z=rng.beta(1.3,2.2)*8+1.8;dot(x,95,z,rng.uniform(.03,.10),'w' if rng.random()<.6 else 'b')
+    st=M(Base_Color=lin('#3a0c17'),Roughness=1);bpy.ops.mesh.primitive_cube_add(size=1,location=(0,99,5));o=bpy.context.object;o.scale=(120,6,10.5);o.data.materials.append(st.m)
+    w=bpy.data.worlds.new('w');sc.world=w;w.use_nodes=True;N_=w.node_tree.nodes;Lk=w.node_tree.links;bg=next(x for x in N_ if x.type=='BACKGROUND')
+    tcw=N_.new('ShaderNodeTexCoord');sx_=N_.new('ShaderNodeSeparateXYZ');rp=N_.new('ShaderNodeValToRGB');Lk.new(tcw.outputs['Generated'],sx_.inputs[0]);Lk.new(sx_.outputs[2],rp.inputs[0]);Lk.new(rp.outputs[0],bg.inputs[0])
+    el=rp.color_ramp.elements;el[0].position=0;el[0].color=lin('#a3243f');el[1].position=.42;el[1].color=lin('#3d0815');z_=el.new(.17);z_.color=lin('#74142b');bg.inputs[1].default_value=1.0
+    light((-6.5,-5.0,6.5),(0,0,.9),4.0,740,(1,.985,.96));light((6.5,7,5),(0,0,1),1.6,1500,(.80,.90,1));light((-7,8,5.5),(0,0,1),1.6,1500,(.86,.93,1));light((3.5,-9,1.8),(0,0,1),4,150,(.88,.94,1))
+    cam((0,-8.35,1.35),(0,0,1.35),70,2100,2970);cc=sc.camera.data;cc.shift_y=.128;cc.dof.use_dof=True;cc.dof.focus_distance=7.45;cc.dof.aperture_fstop=1.0;cc.dof.aperture_blades=0
 elif which=='pin':
     # wool
     n=500;X,Y=np.meshgrid(np.linspace(-6,6,n),np.linspace(-6,6,n));Z=.10*np.sin(.7*X+.5*Y)+.05*np.sin(1.3*Y-.8*X)-.12
