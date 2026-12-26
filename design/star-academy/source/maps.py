@@ -13,25 +13,25 @@ def rast(items,W,H,vw,vh,pad=0):
 def hexc(c): return np.array([int(c[i:i+2],16) for i in(1,3,5)],np.float32)/255
 rng=np.random.default_rng(4)
 def crest():
-    w,h,ly,c=armband();W=2400;S=W/1000;H=int(1240*S)
+    w,h,ly,c=armband('cairo');W=3600;Q=W/2400;S=W/1000;H=int(1240*S)
     ms=rast(ly,W,H,1000,1240)
     yy,xx=np.mgrid[0:H,0:W].astype(np.float32)
     col=np.zeros((H,W,3),np.float32);hgt=np.zeros((H,W),np.float32)
     ang=[90,45,62,20,-20,90,90,0,90,90,90,90,90]
     for i,((q,_),m) in enumerate(zip(ly,ms)):
-        a=np.radians(ang[i%len(ang)]);T=5.2   # thread pitch px
+        a=np.radians(ang[i%len(ang)]);T=5.2*Q   # thread pitch px
         n=nd.gaussian_filter(rng.normal(size=(H//40+2,W//40+2)),1);n=nd.zoom(n,40,order=1)[:H,:W]*3
         u=xx*np.cos(a)+yy*np.sin(a)+n; v=-xx*np.sin(a)+yy*np.cos(a)
         # u runs along the stitch, v across it
         k=np.floor(v/T).astype(int);k-=k.min();r=rng.random(k.max()+1)
         round_=np.sqrt(np.clip(1-((v/T-np.floor(v/T))*2-1)**2,0,1))
-        L=70;ph=(u/L+r[k]*1.0+ (k%3)/3)%1
-        dip=1-np.exp(-((np.minimum(ph,1-ph)*L)/3.2)**2) if m.sum()>4e5 else 1
-        d=nd.distance_transform_edt(m>.5);puff=np.sqrt(np.clip(1-(1-np.clip(d/14,0,1))**2,0,1))
-        base=nd.gaussian_filter(hgt,3)
+        L=70*Q;ph=(u/L+r[k]*1.0+ (k%3)/3)%1
+        dip=1-np.exp(-((np.minimum(ph,1-ph)*L)/(3.2*Q))**2) if m.sum()>4e5 else 1
+        d=nd.distance_transform_edt(m>.5);puff=np.sqrt(np.clip(1-(1-np.clip(d/(14*Q),0,1))**2,0,1))
+        base=nd.gaussian_filter(hgt,3*Q)
         nh=base*.75+.30*puff+.075*round_*(.35+.65*dip)
         tone=(.90+.13*r[k])*(.72+.28*round_)*(.86+.14*dip if not np.isscalar(dip) else 1)
-        e=m[...,None];col=col*(1-e)+hexc(q)*tone[...,None]*e;hgt=hgt*(1-m)+nh*m
+        e=m[...,None];col=col*(1-e)+hexc('#76132C' if q==c[0] else q)*tone[...,None]*e;hgt=hgt*(1-m)+nh*m
     al=ms[0]*0
     for m in ms: al=np.maximum(al,m)
     Image.fromarray((np.dstack([np.clip(col,0,1),al])*255).astype(np.uint8)).save('crest_col.png')
@@ -61,5 +61,5 @@ def pin():
     Image.fromarray((np.clip(metal,0,1)*65535).astype(np.uint16)).save('pin_metal.png')
     Image.fromarray((np.clip(hgt,0,1)*65535).astype(np.uint16)).save('pin_h.png')
 if __name__=='__main__':
-    crest();pin()
+    crest()
     open('p.svg','w').write(open('out/pennant.svg').read())

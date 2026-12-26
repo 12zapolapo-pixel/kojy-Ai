@@ -3,7 +3,8 @@ from geo import *
 os.makedirs('out',exist_ok=True)
 NAME='MOHAMMED ABDELSALAM'
 # ---------------------------------------------------------------- 1 ARMBAND
-def armband():
+NAME_AR='محمد عبد السلام'
+def armband(ar=None):
     CL,SK,WH='#5E1224','#9CCBE8','#FBF7EE'
     cx=500
     # shield: arched head, straight shoulders, long point
@@ -12,13 +13,13 @@ def armband():
         return P([[(l,t),((l+230,t-52),(r-230,t-52),(r,t)),line((r,t),(r,690)),((r,930-i*.6),(690-i*.3,1050-i*.8),(500,1160-i*1.25)),((310+i*.3,1050-i*.8),(l,930-i*.6),(l,690)),line((l,690),(l,t))]])
     S=shield();I=shield(20);C=shield(34)
     sag=lambda x,s:s*(1-((x-cx)/400)**2)
-    by=586;bh=140;bs=34          # band top at edge, height, sag
+    by,bh,bs=(580,158,34) if ar else (586,140,34)          # band top at edge, height, sag
     band=lambda a,b,ex:P([[(cx-ex,a),((cx-ex/2.0,a+bs*1.33),(cx+ex/2.0,a+bs*1.33),(cx+ex,a)),line((cx+ex,a),(cx+ex,b)),((cx+ex/2.0,b+bs*1.33),(cx-ex/2.0,b+bs*1.33),(cx-ex,b)),line((cx-ex,b),(cx-ex,a))]])
     B=band(by,by+bh,402)
     ly=[(CL,S),(SK,I),(CL,C)]
     # stripes below the band
     low=P([[(0,by+60),line((0,by+60),(1000,by+60)),line((1000,by+60),(1000,1300)),line((1000,1300),(0,1300)),line((0,1300),(0,by+60))]])
-    ST=star(cx,915,142)
+    ST=star(cx,922,138) if ar else star(cx,915,142)
     left=poly([(0,0),(cx,0),(cx,1300),(0,1300)])
     ly.append((SK,inter(inter(I,low),left)))
     ly.append((CL,inter(ST,left)));ly.append((WH,minus(ST,left)))
@@ -34,8 +35,14 @@ def armband():
         x=x0+u*(x1-x0);t=mid+26;b=bot(x);return x,b+v*(b-t)
     ly.append((SK,a.warp(g)))
     # band + name
-    ly.append((CL,band(by-12,by+bh+12,402)));ly.append((WH,B))
+    ly.append((CL,band(by-12,by+bh+12,414 if ar else 402)));ly.append((WH,B))
     for y in(by+11,by+bh-19): ly.append((CL,band(y,y+8,402)))
+    if ar:
+        g,asp=arabic(NAME_AR,ar);
+        if ar=='cairo': g=merge(g+poly([(.232,-.5088),(.300,-.5088),(.300,-.3249),(.232,-.3249)]))   # level the seen's joint, notched in the font
+        nw=712;nh=nw/asp;mid_=by+bh/2+3
+        ly.append((CL,merge(g.warp(lambda u,v:(cx+(u-.5)*nw,mid_+nh/2+sag(cx+(u-.5)*nw,bs)+v*nh)))))
+        return 1000,1240,ly,(CL,SK,WH)
     nm,_=unit(text(NAME,'sofia',track=.07,wght=850))
     nx0,nx1=142,858
     def h(u,v):

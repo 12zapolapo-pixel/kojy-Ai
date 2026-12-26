@@ -9,6 +9,7 @@ FV='f/node_modules/@fontsource-variable/'; FS='f/node_modules/@fontsource/'
 FONTS=dict(archivo=FV+'archivo/files/archivo-latin-standard-normal.woff2',bigsh=FV+'big-shoulders-display/files/big-shoulders-display-latin-wght-normal.woff2',
  saira=FV+'saira/files/saira-latin-standard-normal.woff2',sofia=FV+'sofia-sans-extra-condensed/files/sofia-sans-extra-condensed-latin-wght-normal.woff2',
  spartan=FV+'league-spartan/files/league-spartan-latin-wght-normal.woff2',anybody=FV+'anybody/files/anybody-latin-standard-normal.woff2',
+ lalezar=FS+'lalezar/files/lalezar-arabic-400-normal.woff2',cairo=FS+'cairo/files/cairo-arabic-1000-normal.woff2',
  bevan=FS+'bevan/files/bevan-latin-400-normal.woff2',holt=FS+'holtwood-one-sc/files/holtwood-one-sc-latin-400-normal.woff2')
 @functools.lru_cache(None)
 def font(name,axes):
@@ -120,3 +121,15 @@ def svg(w,h,layers,bg=None,x=0,y=0):
     if bg:o+=f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{bg}"/>'
     for col,p in layers: o+=f'<path fill="{col}" fill-rule="nonzero" d="{p.d()}"/>'
     return o+'</svg>'
+
+def merge(p):
+    """weld overlapping outlines (joined Arabic letters) into single clean shapes"""
+    q=pathops.Path();p.draw(q.getPen());q.simplify(fix_winding=True);return frompath(q)
+def arabic(s,name,gap=.3):
+    """shaped right-to-left words, welded, set with an optical word gap (in x-units of total height);
+    box normalised to x 0..1, y -1..0; returns aspect too"""
+    x=0;out=P()
+    ws=[merge(text(w,name)) for w in s.split()];hts=[w.box() for w in ws];H=max(b[3] for b in hts)-min(b[1] for b in hts)
+    for w,b in reversed(list(zip(ws,hts))):      # last word sits leftmost
+        out=out+w.move(x-b[0]);x+=b[2]-b[0]+gap*H
+    p=out;x0,y0,x1,y1=p.box();return p.map(lambda a,b:((a-x0)/(x1-x0),(b-y1)/(y1-y0))),(x1-x0)/(y1-y0)
