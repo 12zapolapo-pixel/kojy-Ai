@@ -96,6 +96,46 @@ if which=='crest':
     grid(X,Y,fold(X,Y)+.012+.055*H2,c,U,V)
     world('studio',.28,1.2);light((-4.2,3.2,3.2),(0,0,0),1.6,330,(1,.96,.9));light((4,-2,4),(0,0,0),4,60,(.85,.92,1))
     cam((.55,-3.1,4.6),(.06,-.02,0),64,1600,1300,3.2,(0,-.2,.05),math.radians(7))
+elif which=='crest2':
+    from PIL import Image
+    from scipy import ndimage as nd
+    Image.MAX_IMAGE_PIXELS=None
+    def fold(x,y):
+        z=0
+        for ax,ay,off,w,h in((.86,.5,-1.12,.2,.13),(.95,.3,1.2,.17,.15),(.6,.8,1.55,.22,.13),(-.45,.9,1.6,.2,.1),(.98,-.2,-1.75,.25,.16)):
+            d=ax*x+ay*y-off+.09*np.sin(1.7*(ay*x-ax*y)+off);z=z+h*np.exp(-(d/w)**2)
+        return z+.03*np.sin(1.5*x+.6*y+.4)+.006*np.sin(4*x-3*y)
+    # ---- crest relief
+    H=np.asarray(Image.open('st_h.png'),np.float32)/65535;A=np.asarray(Image.open('st_col.png').getchannel('A'),np.float32)/255
+    ny,nx=1240,1000;zz=lambda a,s:nd.zoom(nd.gaussian_filter(a,s),(ny/a.shape[0],nx/a.shape[1]),order=1)[::-1]
+    H2=zz(H,3);A2=zz(A,2)
+    # ---- shirt: jersey knit, puckered where the badge is sewn down
+    X,Y=np.meshgrid(np.linspace(-3.4,3.4,900),np.linspace(-3,3,800))
+    dist=nd.distance_transform_edt(A2<.5)/500.;D=nd.map_coordinates(np.pad(dist,400,mode='linear_ramp',end_values=1.2),[(Y/2.48+.5)*(ny-1)+400,(X/2+.5)*(nx-1)+400],order=1,mode='nearest')
+    ang=np.arctan2(Y,X);puck=-.022*np.exp(-(D/.05)**2)+.006*np.sin(ang*31+4*np.sin(ang*3)+2.5*np.sin(ang*7+1))*(.55+.45*np.sin(ang*4+2))*np.exp(-((D-.08)/.07)**2)
+    f=M(Roughness=.85,Sheen_Weight=.18,Sheen_Roughness=.5,Specular_IOR_Level=.2)
+    tc=f.n('TexCoord');mp=f.n('Mapping');mp.inputs['Scale'].default_value=(1/.028,1/.0215,1);mp.inputs['Rotation'].default_value[2]=.05;f.l(tc.outputs['Object'],mp.inputs[0])
+    k=f.img('knit.png',True);f.l(mp.outputs[0],k.inputs[0]);f.bump(k.outputs[0],.9,.011)
+    r=f.n('MixRGB');r.inputs[1].default_value=lin('#4d86ad');r.inputs[2].default_value=lin('#a3d0ec');f.l(k.outputs[0],r.inputs[0]);f.l(r.outputs[0],f.b.inputs['Base Color'])
+    grid(X,Y,fold(X,Y)+puck,f)
+    U,V=np.meshgrid(np.linspace(0,1,nx),np.linspace(0,1,ny));X=(U-.5)*2.0;Y=(V-.5)*2.48
+    c=M(Roughness=.40,Specular_IOR_Level=.38,Anisotropic=.4);t=c.img('st_col.png');c.l(t.outputs[0],c.b.inputs['Base Color']);c.l(t.outputs[1],c.b.inputs['Alpha']);c.l(t.outputs[0],c.b.inputs['Specular Tint'])
+    h=c.img('st_h.png',True);c.bump(h.outputs[0],1.0,.05)
+    edge=np.clip(nd.distance_transform_edt(A2>.5)/500/.02,0,1)
+    grid(X,Y,fold(X,Y)-.012+.030*np.sqrt(1-(1-edge)**2)+.055*H2,c,U,V)
+    # ---- stray fibres
+    fz=[]
+    for _ in range(2600):
+        x,y=rng.uniform(-1.9,1.9),rng.uniform(-1.9,1.8);a=rng.uniform(0,6.28);L_=rng.uniform(.02,.055);b=rng.normal()*1.6
+        inside=abs(x)<1 and abs(y)<1.24 and A2[int((y/2.48+.5)*(ny-1)),int((x/2+.5)*(nx-1))]>.5
+        if inside: continue
+        pts=[]
+        for q in np.linspace(0,1,6):
+            aa=a+b*q;x+=L_/6*math.cos(aa);y+=L_/6*math.sin(aa);pts.append((x,y,fold(x,y)+.004+.016*math.sin(math.pi*q)))
+        fz.append(pts)
+    fm=M(Base_Color=lin('#b5daf0'),Roughness=.7);tube(fz,.0007,fm,0)
+    world('studio',.24,1.2);light((-4.0,3.0,2.7),(0,0,0),1.1,410,(1,.97,.93));light((4,-2.5,3.5),(0,0,0),3.5,105,(.9,.95,1));light((1.5,4.5,1.6),(0,0,0),1.0,60,(1,1,1))
+    cam((.42,-2.75,4.75),(.03,-.03,0),67,1600,1300,5.0,(0,-.15,.05),math.radians(6))
 elif which=='pin':
     # wool
     n=500;X,Y=np.meshgrid(np.linspace(-6,6,n),np.linspace(-6,6,n));Z=.10*np.sin(.7*X+.5*Y)+.05*np.sin(1.3*Y-.8*X)-.12
@@ -199,4 +239,5 @@ elif which=='pennant':
     bpy.ops.mesh.primitive_plane_add(size=30,location=(0,.2,0),rotation=(math.pi/2,0,0));bpy.context.object.data.materials.append(wall.m)
     world('studio',.22,.8);light((-3.2,-3.4,2.2),(0,0,-1.1),1.1,260,(1,.94,.84));light((3.5,-3,-1),(0,0,-1.3),2.5,45,(.9,.95,1))
     cam((1.15,-7.5,-1.25),(.02,0,-1.1),57,1600,1700)
+if which=='crest2': sc.view_settings.exposure=.28
 sc.render.image_settings.file_format='PNG';sc.render.filepath=os.path.abspath(f'r_{which}.png');bpy.ops.render.render(write_still=True)

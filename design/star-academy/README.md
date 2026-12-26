@@ -6,11 +6,13 @@ Four logo designs for Star Academy, Captain Mohammed Abdelsalam's football club.
 
 `final/` holds the approved crest, with the captain's name in Arabic (Cairo Black, with one joint redrawn). Each file is SVG, vector PDF and 5000 px transparent PNG.
 
-- `star-academy-crest`: use this one by default
+- `star-academy-crest-detailed`: the main crest, with faceted star, shaded lettering and armband (6000 px PNG)
+- `star-academy-crest-detailed-on-dark`: the same with a light outline for dark backgrounds
+- `star-academy-crest`: flat three-colour version, for embroidery, small prints and simple uses
 - `-on-dark`: adds a light outline for dark backgrounds
 - `-black`: one ink
 - `-small`: no lettering, for about 50 px and under
-- `-on-shirt`: 3D render of the crest embroidered on a sky shirt (PNG only)
+- `-on-shirt`: 3D render of the crest embroidered on a sky shirt (3200 px JPG)
 
 Colours: claret #5E1224, sky #9CCBE8, milk #FBF7EE.
 
