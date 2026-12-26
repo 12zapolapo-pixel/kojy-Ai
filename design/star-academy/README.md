@@ -28,3 +28,5 @@ Lettering is based on Bevan, Sofia Sans Extra Condensed, League Spartan, Archivo
 ## Poster
 
 `poster/` holds the "wait for us" teaser at A3, as PDF (vector lettering) and 300 dpi JPG. `star-academy-poster` uses the wording as briefed (إنتظرونا); `-standard-spelling` uses انتظرونا. No bleed is included.
+
+The version with the player's photo is built by `source/cutout.py`, `player.py` and `poster2.py`. The photo and the finished poster are deliberately not stored here, because this repository is public.

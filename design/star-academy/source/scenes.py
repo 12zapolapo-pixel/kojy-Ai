@@ -136,7 +136,7 @@ elif which=='crest2':
     fm=M(Base_Color=lin('#b5daf0'),Roughness=.7);tube(fz,.0007,fm,0)
     world('studio',.24,1.2);light((-4.0,3.0,2.7),(0,0,0),1.1,410,(1,.97,.93));light((4,-2.5,3.5),(0,0,0),3.5,105,(.9,.95,1));light((1.5,4.5,1.6),(0,0,0),1.0,60,(1,1,1))
     cam((.42,-2.75,4.75),(.03,-.03,0),67,1600,1300,5.0,(0,-.15,.05),math.radians(6))
-elif which=='poster':
+elif which in('poster','poster2'):   # poster2: room for the player, floodlights on masts
     Z=np.load('ballmesh.npz');n,m=Z['shape'];p=Z['p'];d=Z['d'];kk=Z['k'];P0=Z['P']
     groove=np.exp(-(d/.013)**2);soft=np.exp(-(d/.06)**2);r_=1-.020*groove-.012*soft
     q=p*r_[:,None]
@@ -205,15 +205,23 @@ elif which=='poster':
         bpy.ops.mesh.primitive_uv_sphere_add(radius=1,segments=12,ring_count=6,location=(0,-90,0));o=bpy.context.object;o.data.materials.append(mt.m);DM[nm]=o.data
     for sx in(-1,1):
         for a in range(8):
-            for b in range(3): dot(sx*(9.6+a*.98),92,11.9+b*.86+a*.07,.12,'f')
+            for b in range(3 if which=='poster' else 4):
+                if which=='poster': dot(sx*(9.6+a*.98),92,11.9+b*.86+a*.07,.12,'f')
+                else: dot(sx*(12.6+a*.92),92,32.6+b*.92+a*.10,.13,'f')
     for _ in range(900):
         x=rng.uniform(-34,34);z=rng.beta(1.3,2.2)*8+1.8;dot(x,95,z,rng.uniform(.03,.10),'w' if rng.random()<.6 else 'b')
     st=M(Base_Color=lin('#3a0c17'),Roughness=1);bpy.ops.mesh.primitive_cube_add(size=1,location=(0,99,5));o=bpy.context.object;o.scale=(120,6,10.5);o.data.materials.append(st.m)
+    if which=='poster2':
+        mt=M(Base_Color=lin('#1a0308'),Roughness=1)
+        for sx in(-1,1):
+            for x,y_,z,a_,b_ in((15.4,94,16,.42,32),(15.8,93.2,34.1,8.6,4.3)):
+                bpy.ops.mesh.primitive_cube_add(size=1,location=(sx*x,y_,z));o=bpy.context.object;o.scale=(a_,.4,b_);o.rotation_euler[1]=-sx*.1 if a_>1 else 0;o.data.materials.append(mt.m)
     w=bpy.data.worlds.new('w');sc.world=w;w.use_nodes=True;N_=w.node_tree.nodes;Lk=w.node_tree.links;bg=next(x for x in N_ if x.type=='BACKGROUND')
     tcw=N_.new('ShaderNodeTexCoord');sx_=N_.new('ShaderNodeSeparateXYZ');rp=N_.new('ShaderNodeValToRGB');Lk.new(tcw.outputs['Generated'],sx_.inputs[0]);Lk.new(sx_.outputs[2],rp.inputs[0]);Lk.new(rp.outputs[0],bg.inputs[0])
     el=rp.color_ramp.elements;el[0].position=0;el[0].color=lin('#a3243f');el[1].position=.42;el[1].color=lin('#3d0815');z_=el.new(.17);z_.color=lin('#74142b');bg.inputs[1].default_value=1.0
     light((-6.5,-5.0,6.5),(0,0,.9),4.0,740,(1,.985,.96));light((6.5,7,5),(0,0,1),1.6,1500,(.80,.90,1));light((-7,8,5.5),(0,0,1),1.6,1500,(.86,.93,1));light((3.5,-9,1.8),(0,0,1),4,150,(.88,.94,1))
     cam((0,-8.35,1.35),(0,0,1.35),70,2100,2970);cc=sc.camera.data;cc.shift_y=.128;cc.dof.use_dof=True;cc.dof.focus_distance=7.45;cc.dof.aperture_fstop=1.0;cc.dof.aperture_blades=0
+    if which=='poster2': cc.lens=60;cc.shift_y=.165
 elif which=='pin':
     # wool
     n=500;X,Y=np.meshgrid(np.linspace(-6,6,n),np.linspace(-6,6,n));Z=.10*np.sin(.7*X+.5*Y)+.05*np.sin(1.3*Y-.8*X)-.12
