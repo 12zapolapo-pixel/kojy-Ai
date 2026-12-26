@@ -10,6 +10,7 @@ Four logo designs for Star Academy, Captain Mohammed Abdelsalam's football club.
 - `-on-dark`: adds a light outline for dark backgrounds
 - `-black`: one ink
 - `-small`: no lettering, for about 50 px and under
+- `-on-shirt`: 3D render of the crest embroidered on a sky shirt (PNG only)
 
 Colours: claret #5E1224, sky #9CCBE8, milk #FBF7EE.
 
